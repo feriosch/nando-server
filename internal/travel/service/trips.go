@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,17 +22,17 @@ type TripsService struct {
 	fares    model.FaresRepository
 	verdicts model.PriceVerdictsRepository
 	alerts   model.FareAlertsRepository
+	stays    model.StaysRepository
 	settings *SettingsService
 	core     coremodel.CoreService
 }
 
-// NewTrips returns the TripsService. It deletes a deleted Trip's Fares and
-// Price Verdicts too,
-// and asks the SettingsService for where
-// Trips leave from by default.
+// NewTrips returns the TripsService. It deletes a deleted Trip's Fares,
+// Price Verdicts, Fare Alerts and Stays too, and asks the SettingsService
+// for where Trips leave from by default.
 func NewTrips(trips model.TripsRepository, fares model.FaresRepository, verdicts model.PriceVerdictsRepository, alerts model.FareAlertsRepository,
-	settings *SettingsService, core coremodel.CoreService) *TripsService {
-	return &TripsService{trips: trips, fares: fares, verdicts: verdicts, alerts: alerts, settings: settings, core: core}
+	stays model.StaysRepository, settings *SettingsService, core coremodel.CoreService) *TripsService {
+	return &TripsService{trips: trips, fares: fares, verdicts: verdicts, alerts: alerts, stays: stays, settings: settings, core: core}
 }
 
 // Tools are what the TripsService offers Connectors: reading and changing the
@@ -77,7 +78,7 @@ func (s *TripsService) Tools() []coremodel.Tool {
 		Handle: s.setTargetFare,
 	}, {
 		Name: "travel_delete_trip",
-		Description: "Deletes the Trip with id for good, with its Fares, Price Verdicts and Fare Alerts. Only on the Owner's yes in a later message: " +
+		Description: "Deletes the Trip with id for good, with its Fares, Stays, Price Verdicts and Fare Alerts. Only on the Owner's yes in a later message: " +
 			"a Trip they booked or no longer want is better set to booked or dropped.",
 		InputSchema: json.RawMessage(id),
 		Destructive: true,
@@ -97,12 +98,18 @@ func (s *TripsService) Tools() []coremodel.Tool {
 			if err := s.alerts.DeleteTrip(ctx, trip.ID); err != nil {
 				return nil, err
 			}
+			if err := s.stays.DeleteTrip(ctx, trip.ID); err != nil {
+				return nil, err
+			}
 			if err := s.trips.Delete(ctx, trip.ID); err != nil {
 				return nil, err
 			}
 			// Again, for any a Fare Check recorded, or a Fare Alert a run
 			// recorded about one, while the Trip was going.
 			if err := s.fares.DeleteTrip(ctx, trip.ID); err != nil {
+				return nil, err
+			}
+			if err := s.stays.DeleteTrip(ctx, trip.ID); err != nil {
 				return nil, err
 			}
 			if err := s.alerts.DeleteTrip(ctx, trip.ID); err != nil {
@@ -200,7 +207,15 @@ const tripSchema = `{"type":"object","properties":{` +
 	`"separateTickets":{"type":"boolean","description":"Whether Fares on Separate Tickets are welcome."},` +
 	`"parties":{"type":"array","items":{"type":"object","properties":{"key":{"type":"string","enum":["owner","with_companion"]},"adults":{"type":"integer"}}},` +
 	`"description":"One or two: the Owner alone (1 adult), and with the Companion (2 or more)."},` +
-	`"notes":{"type":"string"}}}`
+	`"notes":{"type":"string"},` +
+	`"stays":{"type":"boolean","description":"Whether the Trip needs a place to stay, so Stays are found for its Fares."},` +
+	`"stayStandard":{"type":"object","description":"The bar its Stays must meet; only the fields sent change.","properties":{` +
+	`"minStars":{"type":"number","description":"0 to 5, in halves."},` +
+	`"minScore":{"type":"number","description":"A review score out of 10, in tenths."},` +
+	`"minReviews":{"type":"integer"},` +
+	`"freeCancellation":{"type":"boolean","description":"Whether free cancellation is required."},` +
+	`"areas":{"type":"string"},"propertyTypes":{"type":"string"},` +
+	`"mustHaves":{"type":"array","items":{"type":"string"}},"niceToHaves":{"type":"array","items":{"type":"string"}}}}}}`
 
 // find returns the Trip whose id the arguments give.
 func (s *TripsService) find(ctx context.Context, arguments json.RawMessage) (model.Trip, error) {
@@ -332,6 +347,36 @@ func changedTrip(trip model.Trip, args model.SaveTripJSON) model.Trip {
 	if args.Notes != nil {
 		trip.Notes = *args.Notes
 	}
+	if args.Stays != nil {
+		trip.Stays = *args.Stays
+	}
+	if sent := args.StayStandard; sent != nil {
+		standard := &trip.StayStandard
+		if sent.MinStars != nil {
+			standard.MinStars = *sent.MinStars
+		}
+		if sent.MinScore != nil {
+			standard.MinScore = *sent.MinScore
+		}
+		if sent.MinReviews != nil {
+			standard.MinReviews = *sent.MinReviews
+		}
+		if sent.FreeCancellation != nil {
+			standard.FreeCancellation = *sent.FreeCancellation
+		}
+		if sent.Areas != nil {
+			standard.Areas = strings.TrimSpace(*sent.Areas)
+		}
+		if sent.PropertyTypes != nil {
+			standard.PropertyTypes = strings.TrimSpace(*sent.PropertyTypes)
+		}
+		if sent.MustHaves != nil {
+			standard.MustHaves = *sent.MustHaves
+		}
+		if sent.NiceToHaves != nil {
+			standard.NiceToHaves = *sent.NiceToHaves
+		}
+	}
 	return trip
 }
 
@@ -423,7 +468,25 @@ func toTripJSON(trip model.Trip) model.TripJSON {
 		StatusChangedOn: string(trip.StatusChangedOn),
 		Notes:           trip.Notes,
 		TargetFares:     targets,
+		Stays:           trip.Stays,
+		StayStandard:    toStayStandardJSON(trip.StayStandard),
 	}
+}
+
+func toStayStandardJSON(s model.StayStandard) model.StayStandardJSON {
+	return model.StayStandardJSON{
+		MinStars: s.MinStars, MinScore: s.MinScore, MinReviews: s.MinReviews, FreeCancellation: s.FreeCancellation,
+		Areas: s.Areas, PropertyTypes: s.PropertyTypes,
+		MustHaves: orEmpty(s.MustHaves), NiceToHaves: orEmpty(s.NiceToHaves),
+	}
+}
+
+// orEmpty is list, or an empty one for nil, so JSON answers [] and not null.
+func orEmpty(list []string) []string {
+	if list == nil {
+		return []string{}
+	}
+	return list
 }
 
 // The limits of what a Trip may be.
@@ -491,7 +554,38 @@ func checkTrip(trip model.Trip, args model.SaveTripJSON, settings model.Settings
 	if trip.MaxStops < 0 || trip.MaxStops > maxStops {
 		return fmt.Errorf("maxStops must be 0 to %d", maxStops)
 	}
+	if err := checkStayStandard(trip.StayStandard); err != nil {
+		return err
+	}
 	return checkParties(trip.Parties, settings.Companion, args.Parties != nil)
+}
+
+// The limits of a Stay Standard: stars out of 5, a review score out of 10.
+const (
+	maxStars = 5
+	maxScore = 10
+)
+
+// checkStayStandard explains what's wrong with a Stay Standard, if anything:
+// stars 0 to 5 in halves, a score 0 to 10 in tenths, and reviews 0 or more.
+func checkStayStandard(s model.StayStandard) error {
+	if s.MinStars < 0 || s.MinStars > maxStars || !inSteps(s.MinStars, 2) {
+		return fmt.Errorf("stayStandard.minStars must be 0 to %d, in halves", maxStars)
+	}
+	if s.MinScore < 0 || s.MinScore > maxScore || !inSteps(s.MinScore, 10) {
+		return fmt.Errorf("stayStandard.minScore must be a review score out of %d, in tenths: 0 to %d", maxScore, maxScore)
+	}
+	if s.MinReviews < 0 {
+		return errors.New("stayStandard.minReviews must be 0 or more")
+	}
+	return nil
+}
+
+// inSteps reports whether x is a whole number of 1/per steps, such as 3.5 in
+// halves (per 2) or 8.2 in tenths (per 10).
+func inSteps(x float64, per int) bool {
+	scaled := x * float64(per)
+	return math.Abs(scaled-math.Round(scaled)) < 1e-9
 }
 
 // coveredByAvoid reports whether the avoid ranges, alone or together, cover

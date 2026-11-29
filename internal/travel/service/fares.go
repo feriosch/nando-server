@@ -20,21 +20,22 @@ type FaresService struct {
 	checks model.FareChecksRepository
 	fares  model.FaresRepository
 	alerts model.FareAlertsRepository
+	stays  model.StaysRepository
 	trips  model.TripsRepository
 	core   coremodel.CoreService
 }
 
-// NewFares returns the FaresService. It reads Trips, to check each Fare
-// against its Trip.
+// NewFares returns the FaresService, which records Stays in Fare Checks too.
+// It reads Trips, to check each Fare and Stay against its Trip.
 func NewFares(checks model.FareChecksRepository, fares model.FaresRepository, alerts model.FareAlertsRepository,
-	trips model.TripsRepository, core coremodel.CoreService) *FaresService {
-	return &FaresService{checks: checks, fares: fares, alerts: alerts, trips: trips, core: core}
+	stays model.StaysRepository, trips model.TripsRepository, core coremodel.CoreService) *FaresService {
+	return &FaresService{checks: checks, fares: fares, alerts: alerts, stays: stays, trips: trips, core: core}
 }
 
 // Tools are what the FaresService offers Connectors: running a Fare Check,
-// and reading what the Fares say.
+// recording its Fares and Stays, and reading what they say.
 func (s *FaresService) Tools() []coremodel.Tool {
-	return []coremodel.Tool{{
+	return append([]coremodel.Tool{{
 		Name: "travel_start_fare_check",
 		Description: "Starts a Fare Check of kind daily, weekly or asked (one the Owner asked for in the chat). " +
 			"Answers its id, for travel_record_fares and travel_finish_fare_check, and lastFinished: when the last " +
@@ -59,10 +60,10 @@ func (s *FaresService) Tools() []coremodel.Tool {
 	}, {
 		Name: "travel_record_fare_alert",
 		Description: "Records that the Owner was just told about fareId, why (reasons: lowest_seen, low_verdict, " +
-			"big_drop, below_target, ending_soon) and whether it was urgent, sent at once. Call it after telling them, " +
-			"so a later run doesn't repeat it. Answers the alert.",
+			"big_drop, below_target, ending_soon, and lowest_trip_total for a Trip with Stays, once the Fare has one) " +
+			"and whether it was urgent, sent at once. Call it after telling them, so a later run doesn't repeat it. Answers the alert.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"fareId":{"type":"string"},` +
-			`"reasons":{"type":"array","items":{"type":"string","enum":["lowest_seen","low_verdict","big_drop","below_target","ending_soon"]}},` +
+			`"reasons":{"type":"array","items":{"type":"string","enum":["lowest_seen","low_verdict","big_drop","below_target","ending_soon","lowest_trip_total"]}},` +
 			`"urgent":{"type":"boolean"}},"required":["fareId","reasons"]}`),
 		Handle: s.recordAlert,
 	}, {
@@ -78,7 +79,7 @@ func (s *FaresService) Tools() []coremodel.Tool {
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"tripId":{"type":"string"},"party":{"type":"string","enum":["owner","with_companion"]}},"required":["tripId","party"]}`),
 		ReadOnly:    true,
 		Handle:      s.fareStats,
-	}}
+	}}, s.staysTools()...)
 }
 
 // recordFaresSchema is the JSON Schema of travel_record_fares' arguments.
@@ -183,15 +184,9 @@ func (s *FaresService) recordFares(ctx context.Context, arguments json.RawMessag
 	if err := json.Unmarshal(arguments, &args); err != nil {
 		return nil, errors.New("travel_record_fares' arguments don't fit its schema: " + err.Error())
 	}
-	check, err := s.checks.Find(ctx, args.CheckID)
-	if errors.Is(err, coreutils.ErrNotFound) {
-		return nil, errors.New("there is no Fare Check " + args.CheckID + ": start one with travel_start_fare_check")
-	}
+	check, err := s.openCheck(ctx, args.CheckID)
 	if err != nil {
 		return nil, err
-	}
-	if check.FinishedAt != nil {
-		return nil, errors.New("the Fare Check " + args.CheckID + " is finished: start another with travel_start_fare_check")
 	}
 	answer := model.RecordedFaresJSON{Recorded: []model.RecordedFareJSON{}, Refused: []model.RefusedFareJSON{}}
 	for i, j := range args.Fares {
@@ -212,6 +207,22 @@ func (s *FaresService) recordFares(ctx context.Context, arguments json.RawMessag
 		answer.Recorded = append(answer.Recorded, model.RecordedFareJSON{Index: i, ID: id})
 	}
 	return answer, nil
+}
+
+// openCheck is the unfinished Fare Check with id, which Fares and Stays are
+// recorded in.
+func (s *FaresService) openCheck(ctx context.Context, id string) (model.FareCheck, error) {
+	check, err := s.checks.Find(ctx, id)
+	if errors.Is(err, coreutils.ErrNotFound) {
+		return check, errors.New("there is no Fare Check " + id + ": start one with travel_start_fare_check")
+	}
+	if err != nil {
+		return check, err
+	}
+	if check.FinishedAt != nil {
+		return check, errors.New("the Fare Check " + id + " is finished: start another with travel_start_fare_check")
+	}
+	return check, nil
 }
 
 // fareFrom is the Fare j describes for trip, or why it can't be recorded.
@@ -364,10 +375,13 @@ func (s *FaresService) fareStats(ctx context.Context, arguments json.RawMessage)
 		return nil, fmt.Errorf("the Trip has no Party %q", args.Party)
 	}
 	stats, err := s.stats(ctx, trip, party)
+	if err != nil {
+		return nil, err
+	}
 	if i := slices.IndexFunc(trip.TargetFares, func(t model.TargetFare) bool { return t.Party == party }); i >= 0 {
 		stats.TargetFare = &trip.TargetFares[i].PerPerson
 	}
-	return stats, err
+	return stats, s.addTripTotals(ctx, trip, party, &stats)
 }
 
 // recordAlert records a Fare Alert the Travel Assistant sent.
@@ -381,11 +395,11 @@ func (s *FaresService) recordAlert(ctx context.Context, arguments json.RawMessag
 		return nil, errors.New("give fareId, reasons and urgent")
 	}
 	if len(args.Reasons) == 0 {
-		return nil, errors.New("reasons must name why: lowest_seen, low_verdict, big_drop, below_target or ending_soon")
+		return nil, errors.New("reasons must name why: " + reasonNames)
 	}
 	for i, r := range args.Reasons {
 		if !slices.Contains(model.FareAlertReasons, r) {
-			return nil, fmt.Errorf("reasons: %q must be lowest_seen, low_verdict, big_drop, below_target or ending_soon", r)
+			return nil, fmt.Errorf("reasons: %q must be %s", r, reasonNames)
 		}
 		if slices.Contains(args.Reasons[:i], r) {
 			return nil, fmt.Errorf("reasons has %s twice", r)
@@ -407,6 +421,11 @@ func (s *FaresService) recordAlert(ctx context.Context, arguments json.RawMessag
 	if reason := fitsTrip(fare, trip); reason != "" {
 		return nil, errors.New("the Fare no longer fits its Trip: " + reason)
 	}
+	if slices.Contains(args.Reasons, model.LowestTripTotal) {
+		if err := s.hasTripTotal(ctx, fare, trip); err != nil {
+			return nil, err
+		}
+	}
 	alert := model.FareAlert{
 		FareID: fare.ID, TripID: fare.TripID, Party: fare.Party,
 		Reasons: args.Reasons, Urgent: args.Urgent, SentAt: s.core.Now().UTC(),
@@ -416,6 +435,9 @@ func (s *FaresService) recordAlert(ctx context.Context, arguments json.RawMessag
 	}
 	return toFareAlertJSON(alert), nil
 }
+
+// reasonNames are the Fare Alert reasons, for refusals.
+const reasonNames = "lowest_seen, low_verdict, big_drop, below_target, ending_soon or lowest_trip_total"
 
 // alertsSince is how far back travel_list_fare_alerts looks by default.
 const alertsSince = 30 * 24 * time.Hour

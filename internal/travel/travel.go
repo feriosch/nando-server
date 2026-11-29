@@ -1,5 +1,6 @@
 // Package travel is the Module that watches flight prices for the Owner's
-// Trips, through the Travel Assistant (ADR 0013).
+// Trips, and the prices of places to stay for those that need one, through
+// the Travel Assistant (ADR 0013, ADR 0016).
 //
 // The Module is split in three layers: model declares its data and one
 // repository interface per collection, service handles Tools and validation,
@@ -61,10 +62,14 @@ func NewTravelModule(ctx context.Context, db *mongo.Database, core coremodel.Cor
 	if err != nil {
 		return nil, err
 	}
-	faresService := service.NewFares(repository.NewFareChecks(db), fares, alerts, trips, core)
+	stays, err := repository.NewStays(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	faresService := service.NewFares(repository.NewFareChecks(db), fares, alerts, stays, trips, core)
 	return &Module{
 		settings:      settings,
-		trips:         service.NewTrips(trips, fares, verdicts, alerts, settings, core),
+		trips:         service.NewTrips(trips, fares, verdicts, alerts, stays, settings, core),
 		fares:         faresService,
 		overview:      service.NewOverview(trips, verdicts, faresService, settings),
 		notifications: service.NewNotifications(settings, trips),
@@ -102,7 +107,7 @@ type toolProvider struct{ m *Module }
 // ToolsDescription says what the Module's Tools let a Connector do, for the
 // consent page.
 func (p toolProvider) ToolsDescription() string {
-	return "read and change your Travel settings, set up, change, close and delete your Trips, record and read the Fares found for them and the Fare Alerts sent, set Target Fares, and fetch Google's Price Verdicts on them"
+	return "read and change your Travel settings, set up, change, close and delete your Trips, record and read the Fares and Stays found for them and the Fare Alerts sent, set Target Fares, and fetch Google's Price Verdicts on them"
 }
 
 func (p toolProvider) Tools() []coremodel.Tool {

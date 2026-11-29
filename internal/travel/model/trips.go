@@ -32,6 +32,28 @@ type Trip struct {
 	// TargetFares are the prices per person, one per Party at most, below
 	// which the Owner wants to hear, which only SetTargetFares changes.
 	TargetFares []TargetFare `bson:"targetFares"`
+	// Stays is whether the Trip needs a place to stay, so Stays are found
+	// for its Fares (ADR 0016).
+	Stays bool `bson:"stays"`
+	// StayStandard is the bar the Trip's Stays must meet.
+	StayStandard StayStandard `bson:"stayStandard"`
+}
+
+// StayStandard is the bar a Trip's Stays must meet. Nando refuses a Stay
+// below MinStars, MinScore or MinReviews, or without free cancellation when
+// FreeCancellation is set; the Travel Assistant applies the rest, which is
+// free text.
+type StayStandard struct {
+	// MinStars is 0 to 5, in halves.
+	MinStars float64 `bson:"minStars"`
+	// MinScore is a review score out of 10, in tenths.
+	MinScore         float64  `bson:"minScore"`
+	MinReviews       int      `bson:"minReviews"`
+	FreeCancellation bool     `bson:"freeCancellation"`
+	Areas            string   `bson:"areas"`
+	PropertyTypes    string   `bson:"propertyTypes"`
+	MustHaves        []string `bson:"mustHaves"`
+	NiceToHaves      []string `bson:"niceToHaves"`
 }
 
 // TargetFare is the price per person below which the Owner wants to hear
@@ -142,6 +164,33 @@ type TripJSON struct {
 	StatusChangedOn string           `json:"statusChangedOn"`
 	Notes           string           `json:"notes"`
 	TargetFares     []TargetFareJSON `json:"targetFares"`
+	Stays           bool             `json:"stays"`
+	StayStandard    StayStandardJSON `json:"stayStandard"`
+}
+
+// StayStandardJSON is a Trip's Stay Standard as the Tools answer it.
+type StayStandardJSON struct {
+	MinStars         float64  `json:"minStars"`
+	MinScore         float64  `json:"minScore"`
+	MinReviews       int      `json:"minReviews"`
+	FreeCancellation bool     `json:"freeCancellation"`
+	Areas            string   `json:"areas"`
+	PropertyTypes    string   `json:"propertyTypes"`
+	MustHaves        []string `json:"mustHaves"`
+	NiceToHaves      []string `json:"niceToHaves"`
+}
+
+// SaveStayStandardJSON is the fields of a Stay Standard travel_save_trip is
+// sent to change. A field left out is nil.
+type SaveStayStandardJSON struct {
+	MinStars         *float64  `json:"minStars"`
+	MinScore         *float64  `json:"minScore"`
+	MinReviews       *int      `json:"minReviews"`
+	FreeCancellation *bool     `json:"freeCancellation"`
+	Areas            *string   `json:"areas"`
+	PropertyTypes    *string   `json:"propertyTypes"`
+	MustHaves        *[]string `json:"mustHaves"`
+	NiceToHaves      *[]string `json:"niceToHaves"`
 }
 
 // TargetFareJSON is a Party's Target Fare, per person in JPY, and the Day
@@ -181,17 +230,19 @@ type PartyJSON struct {
 // SaveTripJSON is what travel_save_trip is sent: a new Trip without an id,
 // or the fields to change of the Trip with id. A field left out is nil.
 type SaveTripJSON struct {
-	ID              string        `json:"id"`
-	Name            *string       `json:"name"`
-	Origins         *[]string     `json:"origins"`
-	Destinations    *[]string     `json:"destinations"`
-	Nights          *NightsJSON   `json:"nights"`
-	Windows         *[]WindowJSON `json:"windows"`
-	Avoid           *[]AvoidJSON  `json:"avoid"`
-	Cabin           *string       `json:"cabin"`
-	CheckedBags     *int          `json:"checkedBags"`
-	MaxStops        *int          `json:"maxStops"`
-	SeparateTickets *bool         `json:"separateTickets"`
-	Parties         *[]PartyJSON  `json:"parties"`
-	Notes           *string       `json:"notes"`
+	ID              string                `json:"id"`
+	Name            *string               `json:"name"`
+	Origins         *[]string             `json:"origins"`
+	Destinations    *[]string             `json:"destinations"`
+	Nights          *NightsJSON           `json:"nights"`
+	Windows         *[]WindowJSON         `json:"windows"`
+	Avoid           *[]AvoidJSON          `json:"avoid"`
+	Cabin           *string               `json:"cabin"`
+	CheckedBags     *int                  `json:"checkedBags"`
+	MaxStops        *int                  `json:"maxStops"`
+	SeparateTickets *bool                 `json:"separateTickets"`
+	Parties         *[]PartyJSON          `json:"parties"`
+	Notes           *string               `json:"notes"`
+	Stays           *bool                 `json:"stays"`
+	StayStandard    *SaveStayStandardJSON `json:"stayStandard"`
 }

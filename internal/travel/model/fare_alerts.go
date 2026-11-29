@@ -19,7 +19,12 @@ type FareAlert struct {
 }
 
 // FareAlertReasons are why a Fare is worth a Fare Alert (ADR 0013).
-var FareAlertReasons = []string{"lowest_seen", "low_verdict", "big_drop", "below_target", "ending_soon"}
+var FareAlertReasons = []string{"lowest_seen", "low_verdict", "big_drop", "below_target", "ending_soon", LowestTripTotal}
+
+// LowestTripTotal is the Fare Alert reason that a Fare and a Stay for its
+// dates make the lowest Trip Total seen: only for a Trip with Stays (ADR
+// 0016).
+const LowestTripTotal = "lowest_trip_total"
 
 // FareAlertsRepository reads and writes the fare_alerts collection.
 type FareAlertsRepository interface {
