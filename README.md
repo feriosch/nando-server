@@ -41,7 +41,7 @@ Imports follow the same direction. A Module may import what Core exports, such a
 
 ## Run locally
 
-Requires Go 1.25+, Docker, and poppler's programs (`pdfinfo`, `pdftotext`, `pdftoppm`, from `poppler-utils` on Debian or Ubuntu, `poppler` on Homebrew), with which Assistants read PDFs.
+Requires Go 1.26+, Docker, and poppler's programs (`pdfinfo`, `pdftotext`, `pdftoppm`, from `poppler-utils` on Debian or Ubuntu, `poppler` on Homebrew), with which Assistants read PDFs.
 
 ```sh
 docker compose up -d   # MongoDB on localhost:27017
