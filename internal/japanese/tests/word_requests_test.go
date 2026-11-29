@@ -25,6 +25,7 @@ type wordRequestJSON struct {
 	Suggestions []string `json:"suggestions"`
 	Question    *string  `json:"question"`
 	Choices     []string `json:"choices"`
+	Leech       *string  `json:"leech"`
 }
 
 // askFor sends a new Word Request from the web app and answers the Word

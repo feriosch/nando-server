@@ -29,6 +29,7 @@ type claimedRequestJSON struct {
 	Question *string  `json:"question"`
 	Choices  []string `json:"choices"`
 	Answer   *string  `json:"answer"`
+	Leech    *string  `json:"leech"`
 }
 
 func TestARunClaimsTheWordsTheOwnerAskedFor(t *testing.T) {

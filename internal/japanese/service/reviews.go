@@ -38,7 +38,9 @@ const (
 // new-card limit and the desired retention, and asks Core for the time and
 // the Owner Time Zone, to know the Review Day.
 type ReviewsService struct {
-	words    model.WordsRepository
+	words model.WordsRepository
+	// requests are the Word Requests, to link a Leech to the one asked for it.
+	requests model.WordRequestsRepository
 	cards    model.CardsRepository
 	reviews  model.ReviewsRepository
 	decks    model.DecksRepository
@@ -47,9 +49,9 @@ type ReviewsService struct {
 }
 
 // NewReviews returns the ReviewsService.
-func NewReviews(words model.WordsRepository, cards model.CardsRepository, reviews model.ReviewsRepository,
-	decks model.DecksRepository, settings *SettingsService, core coremodel.CoreService) *ReviewsService {
-	return &ReviewsService{words: words, cards: cards, reviews: reviews, decks: decks, settings: settings, core: core}
+func NewReviews(words model.WordsRepository, requests model.WordRequestsRepository, cards model.CardsRepository,
+	reviews model.ReviewsRepository, decks model.DecksRepository, settings *SettingsService, core coremodel.CoreService) *ReviewsService {
+	return &ReviewsService{words: words, requests: requests, cards: cards, reviews: reviews, decks: decks, settings: settings, core: core}
 }
 
 // scheduler is FSRS with its default parameters, aiming at retention.
@@ -143,6 +145,8 @@ func (s *ReviewsService) postReview(w http.ResponseWriter, r *http.Request) {
 	}
 	graded := card
 	graded.Schedule = info.Card
+	// Once a Leech, a Card stays one until Claude has improved its Word.
+	graded.Leech = card.Leech || model.BecomesLeech(card.Schedule.Lapses, info.Card.Lapses)
 	if graded.FirstReviewDay == "" {
 		graded.FirstReviewDay = day
 	}
@@ -465,10 +469,21 @@ func (s *ReviewsService) cardJSON(ctx context.Context, card model.Card, now time
 		gradesJSON[name] = model.GradeJSON{Due: due, Label: intervalLabel(due.Sub(now))}
 	}
 	front, back := cardSides(word, card.Deck)
-	return &model.CardJSON{
+	j := &model.CardJSON{
 		ID: card.ID, WordID: card.WordID, Deck: card.Deck, State: states[card.Schedule.State],
 		Grades: gradesJSON, Front: front, Back: back,
-	}, nil
+	}
+	if card.Leech {
+		j.Leech = &model.LeechJSON{}
+		asked, err := s.requests.GetOpenImprove(ctx, card.WordID)
+		if err != nil && !errors.Is(err, coreutils.ErrNotFound) {
+			return nil, err
+		}
+		if err == nil && asked.Leech == card.Deck {
+			j.Leech.WordRequest = &asked.ID
+		}
+	}
+	return j, nil
 }
 
 // intervalLabel writes d as Anki labels a grade's button: whole minutes,

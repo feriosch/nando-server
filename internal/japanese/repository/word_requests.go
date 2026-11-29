@@ -60,6 +60,7 @@ type wordRequestDocument struct {
 	Suggestions []string   `bson:"suggestions,omitempty"`
 	Question    string     `bson:"question,omitempty"`
 	Choices     []string   `bson:"choices,omitempty"`
+	Leech       string     `bson:"leech,omitempty"`
 	CreatedAt   time.Time  `bson:"createdAt"`
 	UpdatedAt   time.Time  `bson:"updatedAt"`
 	DismissedAt *time.Time `bson:"dismissedAt,omitempty"`
@@ -79,6 +80,7 @@ func (d wordRequestDocument) wordRequest() model.WordRequest {
 		Suggestions: d.Suggestions,
 		Question:    d.Question,
 		Choices:     d.Choices,
+		Leech:       model.Deck(d.Leech),
 		CreatedAt:   d.CreatedAt,
 		UpdatedAt:   d.UpdatedAt,
 	}
@@ -94,6 +96,7 @@ func (r wordRequests) InsertUnlessOpen(ctx context.Context, request model.WordRe
 		Kind:      string(request.Kind),
 		Group:     request.Group,
 		WordID:    request.WordID,
+		Leech:     string(request.Leech),
 		State:     string(request.State),
 		CreatedAt: request.CreatedAt,
 		UpdatedAt: request.UpdatedAt,
@@ -142,6 +145,21 @@ func (r wordRequests) GetListed(ctx context.Context, finishedAfter time.Time) ([
 	return requests, nil
 }
 
+func (r wordRequests) GetOpenImprove(ctx context.Context, wordID string) (model.WordRequest, error) {
+	var doc wordRequestDocument
+	err := r.collection.FindOne(ctx, bson.D{
+		{Key: "key", Value: askKey(model.WordRequest{Kind: model.ImproveWord, WordID: wordID})},
+		{Key: "state", Value: bson.D{{Key: "$in", Value: model.OpenStates}}},
+	}).Decode(&doc)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return model.WordRequest{}, coreutils.ErrNotFound
+	}
+	if err != nil {
+		return model.WordRequest{}, err
+	}
+	return doc.wordRequest(), nil
+}
+
 func (r wordRequests) Update(ctx context.Context, id string, from []model.WordRequestState, changes model.WordRequestChanges) (model.WordRequest, error) {
 	oid, err := bson.ObjectIDFromHex(id)
 	if err != nil {
@@ -174,6 +192,9 @@ func (r wordRequests) Update(ctx context.Context, id string, from []model.WordRe
 	}
 	if changes.DismissedAt != nil {
 		set = append(set, bson.E{Key: "dismissedAt", Value: *changes.DismissedAt})
+	}
+	if changes.Leech != nil {
+		set = append(set, bson.E{Key: "leech", Value: string(*changes.Leech)})
 	}
 	var doc wordRequestDocument
 	err = r.collection.FindOneAndUpdate(ctx,

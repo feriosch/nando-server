@@ -120,7 +120,7 @@ func (s *WordsService) cardJSONs(ctx context.Context, word model.Word) ([]model.
 		}
 		j := model.WordCardJSON{
 			Deck: card.Deck, State: states[card.Schedule.State], Lapses: card.Schedule.Lapses,
-			Reviews: reviews, Paused: paused,
+			Leech: card.Leech, Reviews: reviews, Paused: paused,
 		}
 		if card.Schedule.State != fsrs.New {
 			due := card.Schedule.Due

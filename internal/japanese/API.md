@@ -111,7 +111,7 @@ A Word is a Japanese word or Expression the Owner is learning.
 - `wordLinks`: this Word's sides of its Word Links, in the order they were made. `kind` is `synonym`, `antonym` or `related`. `note` and `nuanceTags` are this side's: about the other Word, and how it differs from this one. `word` is the other Word as a row, to show and open it. A Word Link to a Word that is no longer stored is left out.
 - `hints`: its Hints, each the `text` of an everyday word that isn't stored as a Word, with an optional `note`. A Hint has no other side and can't be opened.
 - `kanji`: the Kanji in its spelling that are stored, as rows, in the order they first appear in `word`.
-- `cards`: its [Cards](#reviews), Recognition first, as they stand: `state` (`new`, `learning`, `review` or `relearning`), when it is `due` (`null` for a new Card), how often it was forgotten (`lapses`), whether it is a Leech, how many `reviews` it has had, and whether it is `paused` because the Word is no longer studied for the JLPT. `[]` for a Word that has never been studied for the JLPT (Cards are made the first time a Deck is read). Nothing here changes a schedule.
+- `cards`: its [Cards](#reviews), Recognition first, as they stand: `state` (`new`, `learning`, `review` or `relearning`), when it is `due` (`null` for a new Card), how often it was forgotten (`lapses`), whether it is a [Leech](#leeches), how many `reviews` it has had, and whether it is `paused` because the Word is no longer studied for the JLPT. `[]` for a Word that has never been studied for the JLPT (Cards are made the first time a Deck is read). Nothing here changes a schedule.
 
 `404`: there's no such Word.
 
@@ -255,6 +255,7 @@ A Card:
 ```
 
 - `state`: `"new"`, `"learning"`, `"review"` or `"relearning"`.
+- `leech`: `null`, unless the Card is a [Leech](#leeches): then `{ "wordRequest": null }` while nothing was asked, or `{ "wordRequest": "<id>" }` with the open improve Word Request asked for it.
 - `grades`: when each grade would make the Card due next, and that interval as its button labels it, as Anki does: whole minutes, hours or days (`"10m"`, `"1h"`, `"4d"`), then months of 30 days and years of 365 to one decimal (`"3.2mo"`, `"1.1y"`).
 
 A Side is what one side of the Card shows, built with the deck file's rules below. A field the side doesn't show is `null`, or `[]` for a list:
@@ -295,6 +296,10 @@ Undoes the Deck's last grade: its Card goes back to how it was before, and the R
 
 - `200`: the Deck, as `GET …/next` answers it, which shows that Card again.
 - `409`: nothing to undo. Only the last grade is undone: after an Undo there is none until the next grade. A grade from an earlier Review Day can't be undone either.
+
+### Leeches
+
+A Card becomes a **Leech** when a grade brings its forgotten count (`lapses`) to 8, and again at 12, 16 and so on. It stays in its Deck and keeps its schedule; undoing the grade that made it one undoes the flag. The Owner can ask Claude to improve its Word for it, with an improve Word Request naming its Deck in `leech` (see [Word Requests](#word-requests)). The flag clears when that Word Request is resolved `done`; failing or dismissing it leaves the flag, so the Owner can ask again.
 
 ### `GET /api/japanese/home-card`
 
@@ -382,6 +387,7 @@ A Word Request:
 ```
 
 - `kind`: `"add"` or `"improve"`.
+- `leech`: for an improve asked from a [Leech](#leeches), its Deck, `"recognition"` or `"production"`; `null` otherwise.
 - `group`: for `"add"`, the Group the Owner found the word in; `null` for `"improve"`.
 - `wordId`: for `"improve"`, the Word to improve; once `"done"`, the Word added or improved.
 - `state`:
@@ -414,13 +420,13 @@ It fires only if a Word Request is waiting for a run (`"pending"`, or `"working"
 Asks Claude to add a word or to improve a stored Word.
 
 - To add: `{ "kind": "add", "text": "食べた", "group": "gaming" }`. `text` is as the Owner typed it, conjugated or in kana if so; Claude stores the dictionary form. `group` is where the Owner found the word: `literature`, `gaming`, `anime`, `movie`, `miscellaneous` or `jlpt_n1`. The JLPT N2, JLPT N3 and Basic Groups aren't the Owner's to pick: Claude takes them from jisho.org's JLPT level.
-- To improve: `{ "kind": "improve", "wordId": "…" }`. The Word Request's `text` is the Word's spelling.
+- To improve: `{ "kind": "improve", "wordId": "…" }`. The Word Request's `text` is the Word's spelling. From a Leech, it also names the Card's Deck: `"leech": "production"`. An open improve for the same Word returned instead of a new one takes on that `leech`.
 
 Answers:
 
 - `201`: the new Word Request, `"pending"`.
 - `200`: an open Word Request already asks for the same (the same `text` to add, or the same Word to improve, even if its spelling has changed since), and it is returned as it is, with its own `group`, instead of a second one. A finished one doesn't count. This holds when the Owner taps twice at once. Asking again also wakes Claude, under the same rules as a new Word Request, so a retry after a failed wake works.
-- `400`: blank `text`, a `group` not in the list above, or a `kind` that isn't `"add"` or `"improve"`.
+- `400`: blank `text`, a `group` not in the list above, a `kind` that isn't `"add"` or `"improve"`, or a `leech` that isn't `"recognition"` or `"production"`, or names a Card that isn't a Leech.
 - `404`: no Word with that `wordId`.
 
 ### `POST /api/japanese/word-requests/{id}/answer`
@@ -486,7 +492,7 @@ A Claude run works through the Owner's [Word Requests](#word-requests) with thes
 
 | Tool | Arguments | What it does |
 | --- | --- | --- |
-| `japanese_list_word_requests` | none | Claims the oldest Word Request waiting for this run, one at a time so that each claim's 15 minutes start when the run takes that word, and answers `{"wordRequests": [{"id", "text", "kind", "group", "wordId", "question", "choices", "answer"}]}` with it, `[]` when none are waiting. A claimed one is `"working"` for 15 minutes, with one more attempt; if no run has resolved it by then, the next list may claim it again, and after its 3rd claim runs out it is `"failed"` instead, with a `summary` saying so, as soon as the Owner lists the Word Requests or a run lists them, whichever comes first. Each claim is one write, so runs listing at once never get the same Word Request. One the Owner has answered comes with Claude's earlier `question`, its `choices` and the Owner's `answer` |
+| `japanese_list_word_requests` | none | Claims the oldest Word Request waiting for this run, one at a time so that each claim's 15 minutes start when the run takes that word, and answers `{"wordRequests": [{"id", "text", "kind", "group", "wordId", "question", "choices", "answer", "leech"}]}` with it, `[]` when none are waiting. A claimed one is `"working"` for 15 minutes, with one more attempt; if no run has resolved it by then, the next list may claim it again, and after its 3rd claim runs out it is `"failed"` instead, with a `summary` saying so, as soon as the Owner lists the Word Requests or a run lists them, whichever comes first. Each claim is one write, so runs listing at once never get the same Word Request. One the Owner has answered comes with Claude's earlier `question`, its `choices` and the Owner's `answer` |
 | `japanese_resolve_word_request` | `id`, `outcome`, and what that outcome needs | Records what came of a `"working"` Word Request and answers it as the Owner now sees it. `done` needs a `summary` for the Owner and the `wordId` of the stored Word added or improved (for an improve, the Word asked about), with optional `suggestions` (what to do in Claude Code, such as a merge). `needs_answer` needs a `question` and 2 to 4 `choices`, and clears the Owner's answer to any earlier question. Choices and suggestions are trimmed, and blank suggestions dropped; `done` and `failed` clear an earlier round's `question` and `choices`. `failed` needs a `summary` saying why. Refused for a Word Request that isn't `"working"` |
 
 ### Destructive (`destructiveHint`)

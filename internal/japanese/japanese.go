@@ -99,10 +99,10 @@ func NewJapaneseModule(ctx context.Context, db *mongo.Database, core coremodel.C
 		words:         service.NewWords(words, repository.NewGroups(db), kanji, cards, reviews),
 		kanji:         service.NewKanji(kanji, repository.NewIrregularComponents(db), words),
 		anki:          service.NewAnki(words, core),
-		reviews:       service.NewReviews(words, cards, reviews, repository.NewDecks(db), settings, core),
+		reviews:       service.NewReviews(words, requests, cards, reviews, repository.NewDecks(db), settings, core),
 		settings:      settings,
 		lookup:        service.NewLookup(kanji, cfg.JishoURL, cfg.KanjiAPIURL, cfg.KanjiAPIPace),
-		requests:      service.NewWordRequests(requests, words, scheduledTask, core.Now),
+		requests:      service.NewWordRequests(requests, words, cards, scheduledTask, core.Now),
 		scheduledTask: scheduledTask,
 	}, nil
 }

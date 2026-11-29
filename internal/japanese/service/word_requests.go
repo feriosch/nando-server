@@ -21,6 +21,9 @@ import (
 type WordRequestsService struct {
 	requests model.WordRequestsRepository
 	words    model.WordsRepository
+	// cards are the Cards, whose Leech an improve can be asked for and
+	// clears once done.
+	cards model.CardsRepository
 	// scheduledTask wakes Claude when a Word Request is waiting for it.
 	scheduledTask *coreutils.ScheduledTask
 	now           func() time.Time
@@ -29,8 +32,9 @@ type WordRequestsService struct {
 // NewWordRequests returns the WordRequestsService, which reads the Words to
 // improve from words, wakes Claude with scheduledTask and reads the time
 // from now.
-func NewWordRequests(requests model.WordRequestsRepository, words model.WordsRepository, scheduledTask *coreutils.ScheduledTask, now func() time.Time) *WordRequestsService {
-	return &WordRequestsService{requests: requests, words: words, scheduledTask: scheduledTask, now: now}
+func NewWordRequests(requests model.WordRequestsRepository, words model.WordsRepository, cards model.CardsRepository,
+	scheduledTask *coreutils.ScheduledTask, now func() time.Time) *WordRequestsService {
+	return &WordRequestsService{requests: requests, words: words, cards: cards, scheduledTask: scheduledTask, now: now}
 }
 
 // WordRequestsQueue is the Word Requests as the queue the scheduled task
@@ -94,6 +98,20 @@ func (s *WordRequestsService) newWordRequest(r *http.Request, body model.NewWord
 		}
 		request.Text = word.Word
 		request.WordID = word.ID
+		if body.Leech != "" {
+			deck := model.Deck(body.Leech)
+			if !slices.Contains(model.Decks, deck) {
+				return request, badWordRequest(`leech must be "recognition" or "production"`)
+			}
+			cards, err := s.cards.GetManyByWord(r.Context(), word.ID)
+			if err != nil {
+				return request, err
+			}
+			if !slices.ContainsFunc(cards, func(c model.Card) bool { return c.Deck == deck && c.Leech }) {
+				return request, badWordRequest("the Word's " + body.Leech + " Card isn't a Leech")
+			}
+			request.Leech = deck
+		}
 	default:
 		return request, badWordRequest(`kind must be "add" or "improve"`)
 	}
@@ -140,6 +158,14 @@ func (s *WordRequestsService) create(w http.ResponseWriter, r *http.Request) {
 	status := http.StatusOK
 	if created {
 		status = http.StatusCreated
+	} else if request.Leech != "" && stored.Leech != request.Leech {
+		// An open improve asked for the Word takes on the Leech asked now.
+		stored, err = s.requests.Update(r.Context(), stored.ID, model.OpenStates,
+			model.WordRequestChanges{Leech: &request.Leech, UpdatedAt: s.now()})
+		if err != nil {
+			coreutils.ServerError(w, err)
+			return
+		}
 	}
 	// Asking again wakes Claude too, so retrying after a failed wake works.
 	s.scheduledTask.Wake(r.Context())
@@ -178,6 +204,7 @@ func wordRequestJSON(request model.WordRequest) model.WordRequestJSON {
 		Answer:      utils.OrNull(request.Answer),
 		Summary:     utils.OrNull(request.Summary),
 		Suggestions: utils.OrEmptyList(request.Suggestions),
+		Leech:       utils.OrNull(string(request.Leech)),
 		Question:    utils.OrNull(request.Question),
 		Choices:     utils.OrEmptyList(request.Choices),
 	}
@@ -346,6 +373,12 @@ func (s *WordRequestsService) resolveTool(ctx context.Context, arguments json.Ra
 	if err != nil {
 		return nil, err
 	}
+	// Claude has improved the Word for the Card the Owner kept forgetting.
+	if request.State == model.Done && request.Kind == model.ImproveWord && request.Leech != "" {
+		if err := s.cards.ClearLeech(ctx, request.WordID, request.Leech); err != nil {
+			return nil, err
+		}
+	}
 	s.scheduledTask.RunWorking(ctx)
 	return wordRequestJSON(request), nil
 }
@@ -386,6 +419,7 @@ func (s *WordRequestsService) listTool(ctx context.Context, _ json.RawMessage) (
 			Question: utils.OrNull(request.Question),
 			Choices:  utils.OrEmptyList(request.Choices),
 			Answer:   utils.OrNull(request.Answer),
+			Leech:    utils.OrNull(string(request.Leech)),
 		})
 	}
 	if len(claimed) == 0 {

@@ -54,8 +54,11 @@ type WordRequest struct {
 	Suggestions []string
 	Question    string
 	Choices     []string
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	// Leech is the Deck of the Word's Card the Owner keeps forgetting, for
+	// an ImproveWord asked from a Leech, or "".
+	Leech     Deck
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // WordRequestJSON is a Word Request as the API writes it.
@@ -72,6 +75,8 @@ type WordRequestJSON struct {
 	Suggestions []string `json:"suggestions"`
 	Question    *string  `json:"question"`
 	Choices     []string `json:"choices"`
+	// Leech is the Deck of the Leech this improve is for, or null.
+	Leech *string `json:"leech"`
 }
 
 // ClaimedWordRequestsJSON is what japanese_list_word_requests answers: the
@@ -91,6 +96,8 @@ type ClaimedWordRequestJSON struct {
 	Question *string  `json:"question"`
 	Choices  []string `json:"choices"`
 	Answer   *string  `json:"answer"`
+	// Leech is the Deck the Owner keeps forgetting the Word in, or null.
+	Leech *string `json:"leech"`
 }
 
 // NewWordRequestJSON is the body of a new Word Request.
@@ -99,6 +106,8 @@ type NewWordRequestJSON struct {
 	Kind   string `json:"kind"`
 	Group  string `json:"group"`
 	WordID string `json:"wordId"`
+	// Leech names, for an improve, the Deck of the Word's Leech.
+	Leech string `json:"leech"`
 }
 
 // WordRequestChanges are the fields an update sets on a Word Request; a nil
@@ -113,6 +122,7 @@ type WordRequestChanges struct {
 	Question    *string
 	Choices     *[]string
 	DismissedAt *time.Time
+	Leech       *Deck
 	UpdatedAt   time.Time
 }
 
@@ -151,6 +161,9 @@ type WordRequestsRepository interface {
 	// GetOneByID returns the Word Request with id, or Core's
 	// utils.ErrNotFound.
 	GetOneByID(ctx context.Context, id string) (WordRequest, error)
+	// GetOpenImprove returns the open Word Request improving the Word with
+	// wordID, or Core's utils.ErrNotFound.
+	GetOpenImprove(ctx context.Context, wordID string) (WordRequest, error)
 	// GetListed returns, newest first, the Word Requests the Owner hasn't
 	// dismissed that are open or finished (Done or Failed) after
 	// finishedAfter.
