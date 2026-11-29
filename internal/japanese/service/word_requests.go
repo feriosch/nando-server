@@ -88,6 +88,9 @@ func (s *WordRequestsService) newWordRequest(r *http.Request, body model.NewWord
 			return request, badWordRequest("a word to add needs the Group it was found in, one of " + strings.Join(pickerGroups, ", "))
 		}
 		request.Group = body.Group
+		if body.Leech != "" {
+			return request, badWordRequest("leech is only for an improve")
+		}
 	case model.ImproveWord:
 		word, err := s.words.GetOneByID(r.Context(), body.WordID)
 		if errors.Is(err, coreutils.ErrNotFound) {
@@ -282,7 +285,8 @@ func (s *WordRequestsService) Tools() []coremodel.Tool {
 			"A Word Request the Owner has answered comes back with Claude's earlier question, its choices and the Owner's answer. " +
 			"Resolve it with japanese_resolve_word_request, then call this again for the next, until it answers none. " +
 			"A claim lasts 15 minutes. " +
-			"Answers {\"wordRequests\": [{\"id\", \"text\", \"kind\", \"group\", \"wordId\", \"question\", \"choices\", \"answer\"}]}, with one Word Request, or empty when none are waiting.",
+			"An improve asked from a Leech names, in leech, the Deck (recognition or production) whose Card the Owner keeps forgetting. " +
+			"Answers {\"wordRequests\": [{\"id\", \"text\", \"kind\", \"group\", \"wordId\", \"question\", \"choices\", \"answer\", \"leech\"}]}, with one Word Request, or empty when none are waiting.",
 		InputSchema: json.RawMessage(`{"type":"object"}`),
 		Handle:      s.listTool,
 	}, {
@@ -351,6 +355,13 @@ func (s *WordRequestsService) resolveTool(ctx context.Context, arguments json.Ra
 		if err == nil && asked.Kind == model.ImproveWord && asked.WordID != args.WordID {
 			return nil, fmt.Errorf("this Word Request improves the Word %s (%s): done names that wordId; suggest changes to other Words instead", asked.WordID, asked.Text)
 		}
+		// The Leech clears before the Word Request is done, so that a
+		// failure here leaves it working for Claude to resolve again.
+		if err == nil && asked.State == model.Working && asked.Kind == model.ImproveWord && asked.Leech != "" {
+			if err := s.cards.ClearLeech(ctx, asked.WordID, asked.Leech); err != nil {
+				return nil, err
+			}
+		}
 		changes.Summary = &summary
 		changes.WordID = &args.WordID
 		changes.Suggestions = &suggestions
@@ -373,7 +384,8 @@ func (s *WordRequestsService) resolveTool(ctx context.Context, arguments json.Ra
 	if err != nil {
 		return nil, err
 	}
-	// Claude has improved the Word for the Card the Owner kept forgetting.
+	// Claude has improved the Word for the Card the Owner kept forgetting;
+	// again here for a Leech the Word Request took on since it was read.
 	if request.State == model.Done && request.Kind == model.ImproveWord && request.Leech != "" {
 		if err := s.cards.ClearLeech(ctx, request.WordID, request.Leech); err != nil {
 			return nil, err

@@ -196,6 +196,16 @@ func (s *ReviewsService) postUndo(w http.ResponseWriter, r *http.Request) {
 		coreutils.ServerError(w, err)
 		return
 	}
+	// Undo can unflag the Leech the grade made, but never flags again one
+	// that Claude's improve has cleared since.
+	current, err := s.cards.GetOneByID(ctx, review.Before.ID)
+	if err != nil && !errors.Is(err, coreutils.ErrNotFound) {
+		coreutils.ServerError(w, err)
+		return
+	}
+	if err == nil {
+		review.Before.Leech = review.Before.Leech && current.Leech
+	}
 	if err := s.cards.Save(ctx, review.Before); err != nil {
 		coreutils.ServerError(w, err)
 		return

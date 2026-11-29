@@ -33,8 +33,8 @@ type Card struct {
 	// FirstReviewDay is the Review Day it was first reviewed on, "YYYY-MM-DD",
 	// or "" while it is new. New Cards are counted against a Deck's limit by it.
 	FirstReviewDay string
-	// Leech is whether it is a Leech: forgotten 8 times, or 4 more since
-	// Claude last improved its Word for it.
+	// Leech is whether it is a Leech: flagged when its lapses reach 8, 12,
+	// 16 and so on, until Claude has improved its Word for it.
 	Leech bool
 }
 

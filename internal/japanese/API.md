@@ -299,7 +299,7 @@ Undoes the Deck's last grade: its Card goes back to how it was before, and the R
 
 ### Leeches
 
-A Card becomes a **Leech** when a grade brings its forgotten count (`lapses`) to 8, and again at 12, 16 and so on. It stays in its Deck and keeps its schedule; undoing the grade that made it one undoes the flag. The Owner can ask Claude to improve its Word for it, with an improve Word Request naming its Deck in `leech` (see [Word Requests](#word-requests)). The flag clears when that Word Request is resolved `done`; failing or dismissing it leaves the flag, so the Owner can ask again.
+A Card becomes a **Leech** when a grade brings its forgotten count (`lapses`) to 8, and again at 12, 16 and so on. It stays in its Deck and keeps its schedule; undoing the grade that made it one undoes the flag, and undoing a later grade never brings back a flag that has cleared since. The Owner can ask Claude to improve its Word for it, with an improve Word Request naming its Deck in `leech` (see [Word Requests](#word-requests)). The flag clears when that Word Request is resolved `done`; failing or dismissing it leaves the flag, so the Owner can ask again.
 
 ### `GET /api/japanese/home-card`
 
@@ -426,7 +426,7 @@ Answers:
 
 - `201`: the new Word Request, `"pending"`.
 - `200`: an open Word Request already asks for the same (the same `text` to add, or the same Word to improve, even if its spelling has changed since), and it is returned as it is, with its own `group`, instead of a second one. A finished one doesn't count. This holds when the Owner taps twice at once. Asking again also wakes Claude, under the same rules as a new Word Request, so a retry after a failed wake works.
-- `400`: blank `text`, a `group` not in the list above, a `kind` that isn't `"add"` or `"improve"`, or a `leech` that isn't `"recognition"` or `"production"`, or names a Card that isn't a Leech.
+- `400`: blank `text`, a `group` not in the list above, a `kind` that isn't `"add"` or `"improve"`, or a `leech` that isn't `"recognition"` or `"production"`, names a Card that isn't a Leech, or comes with an add.
 - `404`: no Word with that `wordId`.
 
 ### `POST /api/japanese/word-requests/{id}/answer`

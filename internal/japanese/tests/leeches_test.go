@@ -159,6 +159,38 @@ func TestAWordRequestDoneClearsTheLeechAndTheNextComesFourLapsesLater(t *testing
 	}
 }
 
+func TestUndoingAGradeDoesNotBringBackALeechClearedSince(t *testing.T) {
+	n, phone := reviewing(t)
+	w := oldWord("一層", "いっそう", "aún más", "jlpt_n3")
+	n.store("words", w)
+	_, due := learnedCard(t, n, phone)
+	due, _ = forget(t, n, phone, due, 8)
+	asked := askToImprove(phone, id(w), "recognition", http.StatusCreated)
+	n.clock.Set(due)
+	grade(phone, next(phone, "recognition").Card, "good")
+	session := phone.connect()
+	callTool[claimedJSON](t, session, "japanese_list_word_requests", map[string]any{})
+	callTool[wordRequestJSON](t, session, "japanese_resolve_word_request", map[string]any{
+		"id": asked.ID, "outcome": "done", "summary": "Added a note on the reading.", "wordId": id(w),
+	})
+
+	deck := undo(phone, "recognition", http.StatusOK)
+
+	if deck.Card == nil || deck.Card.Leech != nil {
+		t.Errorf("after Undo: card = %+v, want no Leech", deck.Card)
+	}
+	if c := cardsOf(t, phone, id(w))["recognition"]; c.Leech {
+		t.Errorf("after Undo: card = %+v, want no Leech", c)
+	}
+}
+
+func TestALeechIsOnlyForAnImprove(t *testing.T) {
+	_, phone := reviewing(t)
+
+	phone.must(http.MethodPost, "/api/japanese/word-requests",
+		map[string]any{"kind": "add", "text": "食べた", "group": "gaming", "leech": "recognition"}, http.StatusBadRequest)
+}
+
 func TestAWordRequestThatFailsLeavesTheLeech(t *testing.T) {
 	n, phone := reviewing(t)
 	w := oldWord("一層", "いっそう", "aún más", "jlpt_n3")
