@@ -13,7 +13,7 @@ The single time zone, set in the Owner's settings, in which all of Nando's dates
 _Avoid_: Local time, device time, user time zone
 
 **Day**:
-One calendar date in the Owner Time Zone, from 00:00 to 24:00.
+One calendar date in the Owner Time Zone, from 00:00 to 24:00. Japanese's reviews count by the Review Day instead, which starts at 04:00 (ADR 0018).
 _Avoid_: Date (when meaning the period), 24 hours
 
 **Module**:
@@ -102,7 +102,7 @@ _Avoid_: Workout, exercise, session, run
 
 ## Japanese
 
-The Module for the Owner's Japanese vocabulary and kanji study: Claude adds and improves what is stored, either in the Claude app or by working through the Owner's Word Requests, and the Owner searches it and takes it to Anki.
+The Module for the Owner's Japanese vocabulary and kanji study: Claude adds and improves what is stored, either in the Claude app or by working through the Owner's Word Requests, and the Owner searches it and reviews its Cards in Nando (ADR 0018).
 
 **Word**:
 A Japanese word or Expression the Owner is learning, stored once in its kanji spelling (if it has one) with its reading, Spanish meaning, Group, Word Tags, example sentences and Word Links.
@@ -121,7 +121,7 @@ The one place a Word is filed. A Word that jisho.org tags N2 or N3 goes in JLPT 
 _Avoid_: Collection, deck, category, level
 
 **Word Tag**:
-A label on a Word, from a mostly fixed list, saying when or how to use it (formal, archaic, spoken…) or a fact about it (common, usually written in kana, uses a kanji outside the jōyō list, JLPT N1). Unlike a Meal Tag, some Word Tags change how the Word is exported to Anki.
+A label on a Word, from a mostly fixed list, saying when or how to use it (formal, archaic, spoken…) or a fact about it (common, usually written in kana, uses a kanji outside the jōyō list, JLPT N1). Unlike a Meal Tag, some Word Tags change how the Word's Cards show it.
 _Avoid_: Tag (alone), label, category
 
 **Word Link**:
@@ -147,6 +147,26 @@ _Avoid_: Character, glyph
 **Component**:
 One of the shapes a Kanji is written with, such as 氵 in 海: either a Kanji itself or an irregular shape that isn't one.
 _Avoid_: Part (that is an Expression's)
+
+**Card**:
+One direction of a Word the Owner reviews, with its own schedule: Recognition (the Word shown, its meaning to recall) or Production (the meaning shown, the Word to recall). Every Word studied for the JLPT has one of each. A Word is never a Card.
+_Avoid_: Flashcard, note, item, Word (for the Card)
+
+**Recognition Deck**, **Production Deck**:
+The Recognition Cards, and the Production Cards, each reviewed in a session of their own with their own limit of new Cards per Review Day. Neither is a Group. A Word's Production Card is new only once its Recognition Card has been reviewed.
+_Avoid_: Deck (alone, for a Group), collection, mode
+
+**Review**:
+One grade the Owner gives a Card after flipping it: Again, Hard, Good or Easy. FSRS works out from it when the Card is next due. The Owner can undo their last one. Also the screen where they review a Deck.
+_Avoid_: Study, answer, repetition, rep
+
+**Review Day**:
+What Japanese reviews count as one day: from 04:00 to 04:00 in the Owner Time Zone, so a session after midnight still belongs to the evening it started in. Cards are due, and new Cards counted, by Review Day. Every other Day in Nando still starts at 00:00.
+_Avoid_: Day (for this), study day
+
+**Leech**:
+A Card the Owner has forgotten (pressed Again on once learned) 8 times, flagged again after every 4 more. It stays in its Deck, but offers the Owner to ask Claude to improve the Word with a Word Request; the flag clears when that Word Request is done.
+_Avoid_: Hard card, problem word, suspended card
 
 **Drawing**:
 A kanji the Owner draws by finger, stroke by stroke, to find out which one it is, usually because they can't type or read it.
