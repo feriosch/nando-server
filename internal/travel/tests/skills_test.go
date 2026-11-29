@@ -110,3 +110,31 @@ func TestTheTravelAssistantsRulesAreTheOnesItsFirstFareCheckSettled(t *testing.T
 		}
 	}
 }
+
+// TestTheTravelAssistantFindsStaysAndJudgesTripTotals checks the skill holds
+// ADR 0016's Stays: when to search them, where, how to estimate their full
+// total, and how to show them.
+func TestTheTravelAssistantFindsStaysAndJudgesTripTotals(t *testing.T) {
+	text := readAssistantSkill(t)
+	for _, want := range []string{
+		"## Stays",
+		"`travel_record_stays`", "`travel_list_stays`", "`lowest_trip_total`",
+		"Stay Standard", "Trip Total",
+		"`hotel_booking_options`",      // SlickTrip, the main source
+		"`accommodations_room_search`", // Booking.com, the second
+		"`hotel_price_calendar`",       // only a hint, never recorded
+		"Skiplagged's hotels",          // not used for Stays
+		"resort fee",                   // estimated into the full total
+		"same source",                  // a Stay is compared only with its own source
+		"Day the outbound lands",       // checkIn
+		"price tracking for a Stay",    // never unless the Owner asks
+		"what it adds",                 // a nice-to-have shows its extra cost
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the Travel Assistant's skill never says %s", want)
+		}
+	}
+	if strings.Contains(text, "You watch flights only") {
+		t.Error("the skill still says it watches flights only")
+	}
+}
