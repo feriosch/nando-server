@@ -157,16 +157,12 @@ type WordsRepository interface {
 	// times, most used first, then alphabetically. Nuance Tags are counted on
 	// Word Links only.
 	CountTags(ctx context.Context) (wordTags, nuanceTags []TagCount, err error)
-	// GetManyForJLPTDeck returns, oldest first, every Word studied for the JLPT,
-	// as the JLPT deck file exports it: those in the JLPT Groups, and any other
-	// Word with the jlpt_n1 Word Tag.
-	GetManyForJLPTDeck(ctx context.Context) ([]AnkiWord, error)
-	// GetIDsForJLPTDeck returns the IDs of every Word studied for the JLPT,
+	// GetIDsWithCards returns the IDs of every Word studied for the JLPT,
 	// the Words that have Cards.
-	GetIDsForJLPTDeck(ctx context.Context) ([]string, error)
-	// GetOneForJLPTDeck returns the Word with id as the JLPT deck file reads
-	// it, or Core's utils.ErrNotFound if no Word studied for the JLPT has it.
-	GetOneForJLPTDeck(ctx context.Context, id string) (AnkiWord, error)
+	GetIDsWithCards(ctx context.Context) ([]string, error)
+	// GetOneWithCards returns the Word with id as its Cards show it, or
+	// Core's utils.ErrNotFound if no Word studied for the JLPT has it.
+	GetOneWithCards(ctx context.Context, id string) (CardWord, error)
 }
 
 // The JSON shapes below are what the API answers with.

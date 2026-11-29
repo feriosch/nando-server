@@ -330,7 +330,7 @@ func (r words) AddHint(ctx context.Context, id string, hint model.Hint) (bool, e
 		return false, err
 	}
 	filter := bson.D{{Key: "_id", Value: oid}, {Key: "related", Value: bson.D{{Key: "$not", Value: bson.D{{Key: "$elemMatch", Value: hintWith(hint.Text)}}}}}}
-	// Stored as benkyo stored Hints, which the Anki export reads.
+	// Stored as benkyo stored Hints, which the Cards read.
 	push := bson.D{{Key: "$push", Value: bson.D{{Key: "related", Value: bson.D{
 		{Key: "word", Value: hint.Text},
 		{Key: "type", Value: "related"},
@@ -487,9 +487,9 @@ func (r words) GetManyByKanji(ctx context.Context, kanji string, limit int) ([]m
 	return toWords(ctx, cursor)
 }
 
-// ankiWordDocument is a Word as the JLPT deck reads it: projected as benkyo's
-// export projected it, with the Words it has Word Links to looked up.
-type ankiWordDocument struct {
+// cardWordDocument is a Word as its Cards read it: projected as benkyo's JLPT
+// deck export projected it, with the Words it has Word Links to looked up.
+type cardWordDocument struct {
 	ID       bson.ObjectID `bson:"_id"`
 	Word     string        `bson:"word"`
 	Hiragana string        `bson:"hiragana"`
@@ -521,8 +521,8 @@ type ankiWordDocument struct {
 	} `bson:"_linked"`
 }
 
-func (d ankiWordDocument) toAnkiWord() model.AnkiWord {
-	w := model.AnkiWord{
+func (d cardWordDocument) toCardWord() model.CardWord {
+	w := model.CardWord{
 		ID:          d.ID.Hex(),
 		Word:        d.Word,
 		Hiragana:    d.Hiragana,
@@ -535,7 +535,7 @@ func (d ankiWordDocument) toAnkiWord() model.AnkiWord {
 	for _, e := range d.Type {
 		w.PartsOfSpeech = append(w.PartsOfSpeech, model.PartOfSpeech{Key: e.Key, Form: formOf(e.Value)})
 	}
-	others := map[bson.ObjectID]*model.AnkiOtherWord{}
+	others := map[bson.ObjectID]*model.CardOtherWord{}
 	for _, l := range d.Linked {
 		// A Word with no kanji spelling is shown by its kana, and one with
 		// neither stored by "?", as benkyo did.
@@ -545,10 +545,10 @@ func (d ankiWordDocument) toAnkiWord() model.AnkiWord {
 		} else if l.Hiragana != nil {
 			spelling = *l.Hiragana
 		}
-		others[l.ID] = &model.AnkiOtherWord{Spelling: spelling, Group: l.Group, Tags: l.Tags}
+		others[l.ID] = &model.CardOtherWord{Spelling: spelling, Group: l.Group, Tags: l.Tags}
 	}
 	for _, rel := range d.Related {
-		related := model.AnkiRelated{Text: rel.Word, Kind: "related", Note: rel.Note, NuanceTags: rel.Tags}
+		related := model.CardRelated{Text: rel.Word, Kind: "related", Note: rel.Note, NuanceTags: rel.Tags}
 		if rel.Type != nil {
 			related.Kind = *rel.Type
 		}
@@ -586,21 +586,17 @@ func formOf(v any) model.Form {
 	return model.NoForm
 }
 
-// jlptDeckFilter matches the Words studied for the JLPT: those in the JLPT
+// studiedFilter matches the Words studied for the JLPT: those in the JLPT
 // Groups, and any other Word with the jlpt_n1 Word Tag.
-func jlptDeckFilter() bson.D {
+func studiedFilter() bson.D {
 	return bson.D{{Key: "$or", Value: bson.A{
 		bson.D{{Key: "group", Value: bson.D{{Key: "$in", Value: model.JLPTGroups()}}}},
 		bson.D{{Key: "tags", Value: "jlpt_n1"}},
 	}}}
 }
 
-func (r words) GetManyForJLPTDeck(ctx context.Context) ([]model.AnkiWord, error) {
-	return r.getAnkiWords(ctx, jlptDeckFilter())
-}
-
-func (r words) GetIDsForJLPTDeck(ctx context.Context) ([]string, error) {
-	cursor, err := r.collection.Find(ctx, jlptDeckFilter(), options.Find().SetProjection(bson.D{{Key: "_id", Value: 1}}))
+func (r words) GetIDsWithCards(ctx context.Context) ([]string, error) {
+	cursor, err := r.collection.Find(ctx, studiedFilter(), options.Find().SetProjection(bson.D{{Key: "_id", Value: 1}}))
 	if err != nil {
 		return nil, err
 	}
@@ -617,24 +613,24 @@ func (r words) GetIDsForJLPTDeck(ctx context.Context) ([]string, error) {
 	return ids, nil
 }
 
-func (r words) GetOneForJLPTDeck(ctx context.Context, id string) (model.AnkiWord, error) {
+func (r words) GetOneWithCards(ctx context.Context, id string) (model.CardWord, error) {
 	oid, err := bson.ObjectIDFromHex(id)
 	if err != nil {
-		return model.AnkiWord{}, coreutils.ErrNotFound
+		return model.CardWord{}, coreutils.ErrNotFound
 	}
-	list, err := r.getAnkiWords(ctx, bson.D{{Key: "$and", Value: bson.A{bson.D{{Key: "_id", Value: oid}}, jlptDeckFilter()}}})
+	list, err := r.getCardWords(ctx, bson.D{{Key: "$and", Value: bson.A{bson.D{{Key: "_id", Value: oid}}, studiedFilter()}}})
 	if err != nil {
-		return model.AnkiWord{}, err
+		return model.CardWord{}, err
 	}
 	if len(list) == 0 {
-		return model.AnkiWord{}, coreutils.ErrNotFound
+		return model.CardWord{}, coreutils.ErrNotFound
 	}
 	return list[0], nil
 }
 
-// getAnkiWords returns, oldest first, the Words that match filter, as the
-// JLPT deck file reads them.
-func (r words) getAnkiWords(ctx context.Context, filter bson.D) ([]model.AnkiWord, error) {
+// getCardWords returns, oldest first, the Words that match filter, as their
+// Cards read them.
+func (r words) getCardWords(ctx context.Context, filter bson.D) ([]model.CardWord, error) {
 	cursor, err := r.collection.Aggregate(ctx, mongo.Pipeline{
 		{{Key: "$match", Value: filter}},
 		{{Key: "$sort", Value: bson.D{{Key: "_id", Value: 1}}}},
@@ -665,13 +661,13 @@ func (r words) getAnkiWords(ctx context.Context, filter bson.D) ([]model.AnkiWor
 	if err != nil {
 		return nil, err
 	}
-	var docs []ankiWordDocument
+	var docs []cardWordDocument
 	if err := cursor.All(ctx, &docs); err != nil {
 		return nil, err
 	}
-	list := make([]model.AnkiWord, len(docs))
+	list := make([]model.CardWord, len(docs))
 	for i, d := range docs {
-		list[i] = d.toAnkiWord()
+		list[i] = d.toCardWord()
 	}
 	return list, nil
 }

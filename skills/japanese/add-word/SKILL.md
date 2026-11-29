@@ -74,14 +74,14 @@ If it's unclear whether the Owner knows a Part, say what you assumed so they can
 ```
 
 - `word`: always the kanji spelling if one exists (see **Kanji spelling**).
-- `spanish`: in Spanish, short, comma-separated senses, context in parentheses. It drives the Anki definition card, so it must tell this Word apart from its near-synonyms (`premio (objeto)` vs `premio (dinero)`).
+- `spanish`: in Spanish, short, comma-separated senses, context in parentheses. It is what the Production Card shows, so it must tell this Word apart from its near-synonyms (`premio (objeto)` vs `premio (dinero)`).
 - `notes`: `JLPT Nx` when jisho has a level; otherwise a short Spanish note, or none.
 - `sentences`: 2 natural sentences at the Word's level, with English translations.
 - It answers the new Word's `id`. Word Links and Hints come after, in step 5.
 
 ### Kanji spelling
 
-If the Word has a kanji spelling, store it in kanji, however rare, obscure or unused that kanji is: `何処`, read どこ. If jisho marks it "Usually written using kana alone", add the `usually_kana` Word Tag; the Anki deck then shows the kana form on the card. The Owner often types the kana form (どこ), so take the kanji spelling from jisho's `japanese[].word`, the first one if there are several. Only Words with no kanji spelling at all are stored in kana, with no `hiragana`.
+If the Word has a kanji spelling, store it in kanji, however rare, obscure or unused that kanji is: `何処`, read どこ. If jisho marks it "Usually written using kana alone", add the `usually_kana` Word Tag; its Cards then show the kana form. The Owner often types the kana form (どこ), so take the kanji spelling from jisho's `japanese[].word`, the first one if there are several. Only Words with no kanji spelling at all are stored in kana, with no `hiragana`.
 
 **Exception: kanji spellings shared by several readings.** The same kanji spelling sometimes has more than one reading: `包む` is both つつむ and くるむ. Only the most common reading gets the kanji spelling: `包む` (つつむ). The other is stored in kana: `くるむ`. To find the most common reading:
 - look up the kanji spelling itself with `japanese_lookup_jisho` and compare the entries that use it;
@@ -125,11 +125,11 @@ Word Tags tell the Owner, who meets Words they have never heard, **whether and w
 
 You may invent a Word Tag when none of these captures something useful. First check `japanese_list_tags`, and reuse an existing Word Tag over a near-duplicate (`rare`, not `uncommon`). Keep Word Tags lowercase snake_case English, one idea each.
 
-Usage Word Tags show on the Anki cards, in the `Usage` field.
+Usage Word Tags show on the Word's Cards, beside the flag Word Tags.
 
 ## 5. Word Links
 
-Word Links, and their Nuance Tags, are the Owner's most valuable study tool in Anki. Put real effort here.
+Word Links, and their Nuance Tags, are the Owner's most valuable study tool on their Cards. Put real effort here.
 
 Find candidates:
 - Words sharing a Kanji: `japanese_search` with `in: "spelling"` and each Kanji of the Word as `q`;
@@ -140,8 +140,8 @@ Find candidates:
 For each real synonym, antonym, near-synonym or Expression ↔ Part pair, call `japanese_add_word_link` from the new Word to the other:
 
 - `kind`: `synonym`, `antonym` or `related`.
-- `note`, in English: how **the other** Word differs from this one. Leave out its JLPT level: the Anki card shows it as a badge.
-- `nuanceTags`: how **the other** Word is used compared with this one. The common ones are `formal`, `casual`, `spoken`, `written`, `technical`, `literary`, `polite`, `archaic`, `humble`; every usage Word Tag from step 4 is welcome too (`rare`, `feminine`, `elderly_speech`, `dated`…), and so are `expression` and `part`. Anki shows them on both sides of the card. Be generous where a Nuance Tag genuinely tells the two Words apart.
+- `note`, in English: how **the other** Word differs from this one. Leave out its JLPT level: the Card shows it as a badge.
+- `nuanceTags`: how **the other** Word is used compared with this one. The common ones are `formal`, `casual`, `spoken`, `written`, `technical`, `literary`, `polite`, `archaic`, `humble`; every usage Word Tag from step 4 is welcome too (`rare`, `feminine`, `elderly_speech`, `dated`…), and so are `expression` and `part`. The Cards show them on both sides. Be generous where a Nuance Tag genuinely tells the two Words apart.
 - `noteBack`: the way back's note, about this Word, when it needs its own wording; it is the same note otherwise. The way back's Nuance Tags are set for you.
 
 Skip plain compounds that only share the Kanji (～家, ～客).

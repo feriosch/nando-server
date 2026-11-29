@@ -120,7 +120,7 @@ func (s *ReviewsService) postReview(w http.ResponseWriter, r *http.Request) {
 		coreutils.ServerError(w, err)
 		return
 	}
-	if _, err := s.words.GetOneForJLPTDeck(ctx, card.WordID); errors.Is(err, coreutils.ErrNotFound) {
+	if _, err := s.words.GetOneWithCards(ctx, card.WordID); errors.Is(err, coreutils.ErrNotFound) {
 		http.Error(w, "no such Card: its Word isn't studied for the JLPT", http.StatusNotFound)
 		return
 	} else if err != nil {
@@ -234,7 +234,7 @@ func (s *ReviewsService) reviewDay(ctx context.Context) (string, time.Time, erro
 // studiedCards are every Card of a Word studied for the JLPT, first giving
 // each such Word that lacks one a new Card in each Deck.
 func (s *ReviewsService) studiedCards(ctx context.Context) ([]model.Card, error) {
-	ids, err := s.words.GetIDsForJLPTDeck(ctx)
+	ids, err := s.words.GetIDsWithCards(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -465,7 +465,7 @@ var states = map[fsrs.State]string{fsrs.New: "new", fsrs.Learning: "learning", f
 // cardJSON is card as the Review screen shows it at now: its Word's sides,
 // and when each grade would make it due, aiming at retention.
 func (s *ReviewsService) cardJSON(ctx context.Context, card model.Card, now time.Time, retention float64) (*model.CardJSON, error) {
-	word, err := s.words.GetOneForJLPTDeck(ctx, card.WordID)
+	word, err := s.words.GetOneWithCards(ctx, card.WordID)
 	if err != nil {
 		return nil, err
 	}

@@ -6,7 +6,7 @@ Notifications: sent in the Messenger at the scheduler's tick ([ADR 0001](../../d
 Connectors: Nando as its own OAuth 2.1 authorization server, the consent page's calls, the Tools at `/mcp`, and the Owner's list of Connectors ([ADR 0004](../../docs/adr/0004-connectors-over-oauth.md)).
 Sync Keys: long-lived keys for the Owner's own automations, such as the Health Sync Shortcut, which reach only the routes a Module opens to them ([ADR 0015](../../docs/adr/0015-steps-and-burned-calories-in-calories.md)).
 
-The web app calls the API with `credentials: "include"`. Bodies are JSON. Errors are a status code with a short plain-text message. Answers to the origins in `ALLOWED_ORIGINS` expose `Content-Disposition` (`Access-Control-Expose-Headers`), which a browser otherwise hides from another origin, so the web app can name a file it downloads, such as the JLPT deck.
+The web app calls the API with `credentials: "include"`. Bodies are JSON. Errors are a status code with a short plain-text message.
 
 ## Signing in
 

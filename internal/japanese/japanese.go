@@ -3,7 +3,7 @@
 //
 // The Module is split in three layers: model declares its data and one
 // repository interface per collection, service handles requests
-// (SearchService for the search screen, WordsService for the Word page, KanjiService for the Kanji page, AnkiService for the Anki deck files, ReviewsService for the Review screen and the Home Card, SettingsService for the Settings Section, WordRequestsService for the Owner's Word Requests and their Notifications, with Core's utils.ScheduledTask to wake Claude for them) and repository holds all database
+// (SearchService for the search screen, WordsService for the Word page, KanjiService for the Kanji page, ReviewsService for the Review screen and the Home Card, SettingsService for the Settings Section, WordRequestsService for the Owner's Word Requests and their Notifications, with Core's utils.ScheduledTask to wake Claude for them) and repository holds all database
 // code. The services see only the repository and CoreService interfaces,
 // never a database.
 package japanese
@@ -28,7 +28,6 @@ type Module struct {
 	search *service.SearchService
 	words  *service.WordsService
 	kanji  *service.KanjiService
-	anki   *service.AnkiService
 	// reviews serves the Review screen (ADR 0018).
 	reviews *service.ReviewsService
 	// settings are how the Owner reviews: the Japanese Settings Section.
@@ -98,7 +97,6 @@ func NewJapaneseModule(ctx context.Context, db *mongo.Database, core coremodel.C
 		search:        service.NewSearch(words, kanji),
 		words:         service.NewWords(words, repository.NewGroups(db), kanji, cards, reviews),
 		kanji:         service.NewKanji(kanji, repository.NewIrregularComponents(db), words),
-		anki:          service.NewAnki(words, core),
 		reviews:       service.NewReviews(words, requests, cards, reviews, repository.NewDecks(db), settings, core),
 		settings:      settings,
 		lookup:        service.NewLookup(kanji, cfg.JishoURL, cfg.KanjiAPIURL, cfg.KanjiAPIPace),
@@ -158,7 +156,6 @@ func (m *Module) Routes(mux *http.ServeMux) {
 	m.search.Routes(mux)
 	m.words.Routes(mux)
 	m.kanji.Routes(mux)
-	m.anki.Routes(mux)
 	m.reviews.Routes(mux)
 	m.settings.Routes(mux)
 	m.lookup.Routes(mux)

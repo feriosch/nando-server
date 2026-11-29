@@ -203,3 +203,12 @@ func (n *nando) received() []notification {
 	}
 	return got
 }
+
+// saveTimeZone sets the Owner Time Zone through Core's settings API.
+func (d *browser) saveTimeZone(name string) {
+	d.nando.t.Helper()
+	d.must(http.MethodPut, "/api/settings", map[string]any{
+		"timeZone": name,
+		"heightCm": nil,
+	}, http.StatusNoContent)
+}
