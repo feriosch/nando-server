@@ -137,14 +137,16 @@ func (s *ReviewsService) postReview(w http.ResponseWriter, r *http.Request) {
 	if graded.FirstReviewDay == "" {
 		graded.FirstReviewDay = day
 	}
+	// The Card first: if storing its Review fails after, the grade still
+	// stands and only its history is lost, never the other way round.
+	if err := s.cards.Save(ctx, graded); err != nil {
+		coreutils.ServerError(w, err)
+		return
+	}
 	reviewID, err := s.reviews.Insert(ctx, model.Review{
 		CardID: card.ID, Deck: card.Deck, Grade: rating, At: now, ReviewDay: day, Before: card,
 	})
 	if err != nil {
-		coreutils.ServerError(w, err)
-		return
-	}
-	if err := s.cards.Save(ctx, graded); err != nil {
 		coreutils.ServerError(w, err)
 		return
 	}
@@ -397,17 +399,22 @@ func (s *ReviewsService) cardJSON(ctx context.Context, card model.Card, now time
 }
 
 // intervalLabel writes d as Anki labels a grade's button: whole minutes,
-// hours or days, then months and years to one decimal ("10m", "4d", "3.2mo").
+// hours or days, then months of 30 days and years of 365 to one decimal
+// ("10m", "4d", "3.2mo"). A value that rounds up to the next unit is written
+// in it: 59.6 minutes is "1h", not "60m".
 func intervalLabel(d time.Duration) string {
+	minutes := math.Round(d.Minutes())
+	if minutes < 60 {
+		return fmt.Sprintf("%dm", max(1, int(minutes)))
+	}
+	if hours := math.Round(d.Hours()); hours < 24 {
+		return fmt.Sprintf("%dh", int(hours))
+	}
 	days := d.Hours() / 24
-	switch {
-	case d < time.Hour:
-		return fmt.Sprintf("%dm", max(1, int(math.Round(d.Minutes()))))
-	case d < 24*time.Hour:
-		return fmt.Sprintf("%dh", int(math.Round(d.Hours())))
-	case days < 30:
+	if math.Round(days) < 30 {
 		return fmt.Sprintf("%dd", int(math.Round(days)))
-	case days < 365:
+	}
+	if months := math.Round(days/30*10) / 10; months < 12 && days < 365 {
 		return oneDecimal(days/30) + "mo"
 	}
 	return oneDecimal(days/365) + "y"

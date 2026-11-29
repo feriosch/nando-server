@@ -280,10 +280,25 @@ func TestTheOtherNewCardsComeInARandomOrderFixedForTheReviewDay(t *testing.T) {
 		t.Errorf("new Cards came oldest first: %v", order)
 	}
 
-	n.clock.Set(time.Date(2026, 11, 30, 20, 0, 0, 0, tokyo))
-	if tomorrow := next(phone, "recognition").Card; tomorrow.WordID == order[0] || tomorrow.State != "new" {
-		t.Errorf("the next Review Day starts with %+v, want a new Card other than %s", tomorrow, order[0])
+}
+
+func TestTheRandomOrderOfNewCardsChangesEachReviewDay(t *testing.T) {
+	n, phone := reviewing(t)
+	n.store("words", oldWords(20)...)
+	first := next(phone, "recognition").Card
+
+	// Ids are random, so any one day may start with the same Card by chance
+	// (1 in 20); three days running would be 1 in 8,000.
+	var later []string
+	for day := 30; day <= 32; day++ {
+		n.clock.Set(time.Date(2026, 11, day, 20, 0, 0, 0, tokyo))
+		card := next(phone, "recognition").Card
+		later = append(later, card.WordID)
+		if card.WordID != first.WordID {
+			return
+		}
 	}
+	t.Errorf("the next 3 Review Days started with %v, all %s like the first: the order doesn't change", later, first.WordID)
 }
 
 func TestAProductionCardIsNewOnlyOnceItsRecognitionCardWasReviewed(t *testing.T) {
