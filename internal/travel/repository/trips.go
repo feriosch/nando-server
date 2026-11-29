@@ -59,10 +59,15 @@ func (r trips) Update(ctx context.Context, trip model.Trip) error {
 		return err
 	}
 	// The Status is SetStatus's alone, so a save racing a status change
-	// never puts the old Status back.
+	// never puts the old Status back; likewise the Target Fares and the
+	// Tentative Dates, which have their own atomic updates.
 	fields = slices.DeleteFunc(fields, func(e bson.E) bool {
-		return e.Key == "_id" || e.Key == "status" || e.Key == "statusChangedOn" || e.Key == "targetFares"
+		return e.Key == "_id" || e.Key == "status" || e.Key == "statusChangedOn" || e.Key == "targetFares" || e.Key == "sharing"
 	})
+	fields = append(fields,
+		bson.E{Key: "sharing.enabled", Value: trip.Sharing.Enabled},
+		bson.E{Key: "sharing.folderId", Value: trip.Sharing.FolderID},
+		bson.E{Key: "sharing.rankingDocId", Value: trip.Sharing.RankingDocID})
 	return utils.Matched(r.collection.UpdateOne(ctx, bson.D{{Key: "_id", Value: trip.ID}}, bson.D{{Key: "$set", Value: fields}}))
 }
 
@@ -84,6 +89,33 @@ func (r trips) SetTargetFare(ctx context.Context, id string, party model.PartyKe
 func (r trips) SetStatus(ctx context.Context, id string, status model.Status, on coremodel.Day) error {
 	return utils.Matched(r.collection.UpdateOne(ctx, bson.D{{Key: "_id", Value: id}},
 		bson.D{{Key: "$set", Value: bson.D{{Key: "status", Value: status}, {Key: "statusChangedOn", Value: on}}}}))
+}
+
+func (r trips) AddTentativeDate(ctx context.Context, id string, date model.TentativeDate) error {
+	filter := bson.D{{Key: "_id", Value: id}, {Key: "sharing.tentativeDates", Value: bson.D{{Key: "$not", Value: bson.D{{Key: "$elemMatch", Value: bson.D{
+		{Key: "departDate", Value: date.DepartDate}, {Key: "returnDate", Value: date.ReturnDate},
+	}}}}}}}
+	// A pipeline, so a Trip saved without Tentative Dates (null) gets its
+	// first one too.
+	add := mongo.Pipeline{{{Key: "$set", Value: bson.D{{Key: "sharing.tentativeDates", Value: bson.D{{Key: "$concatArrays", Value: bson.A{
+		bson.D{{Key: "$ifNull", Value: bson.A{"$sharing.tentativeDates", bson.A{}}}},
+		bson.D{{Key: "$literal", Value: bson.A{date}}},
+	}}}}}}}}
+	return utils.Matched(r.collection.UpdateOne(ctx, filter, add))
+}
+
+func (r trips) UpdateTentativeDate(ctx context.Context, id string, depart, back coremodel.Day, docID *string, status *model.TentativeDateStatus) error {
+	filter := bson.D{{Key: "_id", Value: id}, {Key: "sharing.tentativeDates", Value: bson.D{{Key: "$elemMatch", Value: bson.D{
+		{Key: "departDate", Value: depart}, {Key: "returnDate", Value: back},
+	}}}}}
+	set := bson.D{}
+	if docID != nil {
+		set = append(set, bson.E{Key: "sharing.tentativeDates.$.docId", Value: *docID})
+	}
+	if status != nil {
+		set = append(set, bson.E{Key: "sharing.tentativeDates.$.status", Value: *status})
+	}
+	return utils.Matched(r.collection.UpdateOne(ctx, filter, bson.D{{Key: "$set", Value: set}}))
 }
 
 func (r trips) Delete(ctx context.Context, id string) error {

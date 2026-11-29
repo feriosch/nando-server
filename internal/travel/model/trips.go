@@ -162,7 +162,8 @@ type TripsRepository interface {
 	// List returns the Trips with one of statuses, by name.
 	List(ctx context.Context, statuses []Status) ([]Trip, error)
 	// Update stores trip's fields over those of the Trip with its ID, all
-	// but its Status and StatusChangedOn, which only SetStatus changes, or
+	// but its Status and StatusChangedOn, which only SetStatus changes, its
+	// TargetFares and its Tentative Dates, which have their own methods, or
 	// returns Core's utils.ErrNotFound.
 	Update(ctx context.Context, trip Trip) error
 	// SetStatus sets the Status of the Trip with id, since on, changing
@@ -175,6 +176,14 @@ type TripsRepository interface {
 	SetTargetFare(ctx context.Context, id string, party PartyKey, target *TargetFare) error
 	// Delete deletes the Trip with id, or returns Core's utils.ErrNotFound.
 	Delete(ctx context.Context, id string) error
+	// AddTentativeDate adds date to the Tentative Dates of the Trip with id
+	// in one atomic update, changing nothing else, unless one with its dates
+	// is there already, or returns Core's utils.ErrNotFound for either.
+	AddTentativeDate(ctx context.Context, id string, date TentativeDate) error
+	// UpdateTentativeDate sets the docID and status given (each when not
+	// nil) of the Tentative Date with those dates of the Trip with id, in one
+	// atomic update, or returns Core's utils.ErrNotFound.
+	UpdateTentativeDate(ctx context.Context, id string, depart, back coremodel.Day, docID *string, status *TentativeDateStatus) error
 }
 
 // The JSON shapes below are what the Tools answer with and are sent.

@@ -59,6 +59,7 @@ func TestBadSharingSettingsAreRefused(t *testing.T) {
 	}{
 		{map[string]any{"email": "not an email"}, "email"},
 		{map[string]any{"docsLanguage": "Japanese"}, "docsLanguage"},
+		{map[string]any{"docsLanguage": "en-US"}, "docsLanguage"},
 		{map[string]any{"weeklyReview": map[string]any{"time": "20:15"}}, "weeklyReview.time"},
 		{map[string]any{"weeklyReview": map[string]any{"minutes": 10}}, "weeklyReview.minutes"},
 		{map[string]any{"weeklyReview": map[string]any{"minutes": 181}}, "weeklyReview.minutes"},
@@ -97,14 +98,16 @@ type tripSharingJSON struct {
 	Sharing sharingJSON `json:"sharing"`
 }
 
-// sharingTrip is a new Trip for the Owner with the Companion, with a
-// Companion who has an email and a shared calendar.
+// sharingTrip is a new Trip for the Owner with the Companion, shared with
+// them: a Companion who has an email and a shared calendar.
 func sharingTrip(t *testing.T, phone *browser) tripJSON {
 	t.Helper()
 	callTool[sharingSettingsJSON](t, phone.tools(), "travel_save_settings", map[string]any{"companion": map[string]any{
 		"name": "Sam", "email": "sam@example.com", "sharedCalendar": "shared@example.com",
 	}})
-	return newTrip(t, phone, map[string]any{"parties": []map[string]any{{"key": "with_companion", "adults": 2}}})
+	trip := newTrip(t, phone, map[string]any{"parties": []map[string]any{{"key": "with_companion", "adults": 2}}})
+	callTool[tripSharingJSON](t, phone.tools(), "travel_save_trip", map[string]any{"id": trip.ID, "sharing": map[string]any{"enabled": true}})
+	return trip
 }
 
 func TestATripSharesNothingUntilTheOwnerSaysSo(t *testing.T) {
@@ -194,6 +197,36 @@ func TestATentativeDateIsAddedThenGetsItsDocAndIsBooked(t *testing.T) {
 	want.Status = "booked"
 	if !reflect.DeepEqual(booked.Sharing.TentativeDates, []tentativeDateJSON{want}) {
 		t.Errorf("booked = %+v; want %+v, its Doc kept", booked.Sharing.TentativeDates, want)
+	}
+}
+
+func TestTentativeDatesAreForATripSharedWithTheCompanion(t *testing.T) {
+	_, phone := signedInBrowser(t)
+	trip := sharingTrip(t, phone)
+	session := phone.tools()
+	callTool[tripSharingJSON](t, session, "travel_save_trip", map[string]any{"id": trip.ID, "sharing": map[string]any{"enabled": false}})
+
+	why := toolError(t, session, "travel_add_tentative_date", map[string]any{"tripId": trip.ID, "departDate": "2027-05-12", "returnDate": "2027-05-19"})
+
+	if !strings.Contains(why, "sharing") {
+		t.Errorf("a Tentative Date for a Trip that isn't shared refused with %q; want it to name sharing", why)
+	}
+}
+
+func TestSavingATripKeepsItsTentativeDates(t *testing.T) {
+	_, phone := signedInBrowser(t)
+	trip := sharingTrip(t, phone)
+	session := phone.tools()
+	callTool[tripSharingJSON](t, session, "travel_add_tentative_date", map[string]any{"tripId": trip.ID, "departDate": "2027-05-12", "returnDate": "2027-05-19"})
+
+	got := callTool[tripSharingJSON](t, session, "travel_save_trip", map[string]any{"id": trip.ID, "notes": "n", "sharing": map[string]any{"folderId": "folder-2"}})
+
+	if len(got.Sharing.TentativeDates) != 1 || got.Sharing.FolderID != "folder-2" {
+		t.Errorf("after a save, sharing = %+v; want the Tentative Date kept and the folder changed", got.Sharing)
+	}
+	read := callTool[tripSharingJSON](t, session, "travel_get_trip", map[string]any{"id": trip.ID})
+	if len(read.Sharing.TentativeDates) != 1 || read.Sharing.FolderID != "folder-2" {
+		t.Errorf("read back, sharing = %+v; want the Tentative Date kept and the folder changed", read.Sharing)
 	}
 }
 

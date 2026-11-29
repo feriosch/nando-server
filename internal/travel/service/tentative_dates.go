@@ -61,6 +61,9 @@ func (s *TripsService) addTentativeDate(ctx context.Context, arguments json.RawM
 	if err != nil {
 		return nil, err
 	}
+	if !trip.Sharing.Enabled {
+		return nil, errors.New("Tentative Dates are for a Trip shared with the Companion: turn its sharing on with travel_save_trip first")
+	}
 	depart, back := coremodel.Day(args.DepartDate), coremodel.Day(args.ReturnDate)
 	if err := datesFit(trip, depart, back); err != nil {
 		return nil, err
@@ -76,8 +79,13 @@ func (s *TripsService) addTentativeDate(ctx context.Context, arguments json.RawM
 	if args.DocID != nil {
 		date.DocID = strings.TrimSpace(*args.DocID)
 	}
-	trip.Sharing.TentativeDates = append(trip.Sharing.TentativeDates, date)
-	return s.saveSharing(ctx, trip)
+	if err := s.trips.AddTentativeDate(ctx, trip.ID, date); errors.Is(err, coreutils.ErrNotFound) {
+		// Deleted, or the same dates added meanwhile.
+		return nil, fmt.Errorf("%s to %s couldn't be added: the Trip is gone, or has them already", depart, back)
+	} else if err != nil {
+		return nil, err
+	}
+	return s.reread(ctx, trip.ID)
 }
 
 // updateTentativeDate changes the fields sent of a Tentative Date.
@@ -94,28 +102,35 @@ func (s *TripsService) updateTentativeDate(ctx context.Context, arguments json.R
 	if i < 0 {
 		return nil, fmt.Errorf("the Trip has no Tentative Date %s to %s: add it with travel_add_tentative_date", depart, back)
 	}
+	var status *model.TentativeDateStatus
 	if args.Status != nil {
-		status := model.TentativeDateStatus(*args.Status)
-		if !slices.Contains([]model.TentativeDateStatus{model.TentativeOpen, model.TentativeBooked, model.TentativeDropped}, status) {
+		sent := model.TentativeDateStatus(*args.Status)
+		if !slices.Contains([]model.TentativeDateStatus{model.TentativeOpen, model.TentativeBooked, model.TentativeDropped}, sent) {
 			return nil, errors.New("status must be open, booked or dropped")
 		}
-		trip.Sharing.TentativeDates[i].Status = status
+		status = &sent
 	}
+	var docID *string
 	if args.DocID != nil {
-		trip.Sharing.TentativeDates[i].DocID = strings.TrimSpace(*args.DocID)
+		id := strings.TrimSpace(*args.DocID)
+		docID = &id
 	}
-	return s.saveSharing(ctx, trip)
-}
-
-// saveSharing stores trip, whose sharing changed, and answers it.
-func (s *TripsService) saveSharing(ctx context.Context, trip model.Trip) (any, error) {
-	if err := s.trips.Update(ctx, trip); err != nil {
-		if errors.Is(err, coreutils.ErrNotFound) {
-			return nil, errors.New("there is no Trip " + trip.ID)
-		}
+	date := trip.Sharing.TentativeDates[i]
+	if err := s.trips.UpdateTentativeDate(ctx, trip.ID, date.DepartDate, date.ReturnDate, docID, status); errors.Is(err, coreutils.ErrNotFound) {
+		return nil, fmt.Errorf("the Trip %s, or its Tentative Date %s to %s, is gone", trip.ID, depart, back)
+	} else if err != nil {
 		return nil, err
 	}
-	return toTripJSON(trip), nil
+	return s.reread(ctx, trip.ID)
+}
+
+// reread answers the Trip with id as it is now, after an atomic update.
+func (s *TripsService) reread(ctx context.Context, id string) (any, error) {
+	trip, err := s.trips.Find(ctx, id)
+	if errors.Is(err, coreutils.ErrNotFound) {
+		return nil, errors.New("there is no Trip " + id)
+	}
+	return toTripJSON(trip), err
 }
 
 // datesFit explains why depart to back can't be a Tentative Date of trip, if

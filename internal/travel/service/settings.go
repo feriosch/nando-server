@@ -289,6 +289,9 @@ func changedSharing(c model.Companion, j model.CompanionJSON) (model.Companion, 
 		if tag != "" && !languageTag.MatchString(tag) {
 			return c, errors.New("companion.docsLanguage must be a BCP 47 language tag, such as ja, or empty for English only")
 		}
+		if tag == "en" || strings.HasPrefix(tag, "en-") {
+			return c, errors.New("companion.docsLanguage is the language given before English, which the Docs always have: leave it empty for English only")
+		}
 		c.DocsLanguage = tag
 	}
 	if r := j.WeeklyReview; r != nil {
