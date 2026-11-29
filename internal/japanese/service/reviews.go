@@ -489,7 +489,7 @@ func (s *ReviewsService) cardJSON(ctx context.Context, card model.Card, now time
 		if err != nil && !errors.Is(err, coreutils.ErrNotFound) {
 			return nil, err
 		}
-		if err == nil && asked.Leech == card.Deck {
+		if err == nil && slices.Contains(asked.Leeches, card.Deck) {
 			j.Leech.WordRequest = &asked.ID
 		}
 	}

@@ -48,41 +48,43 @@ type wordRequests struct {
 type wordRequestDocument struct {
 	ID bson.ObjectID `bson:"_id"`
 	// Key is what it asks for (askKey), unique among open Word Requests.
-	Key         string     `bson:"key"`
-	Text        string     `bson:"text"`
-	Kind        string     `bson:"kind"`
-	Group       string     `bson:"group,omitempty"`
-	WordID      string     `bson:"wordId,omitempty"`
-	State       string     `bson:"state"`
-	Attempts    int        `bson:"attempts"`
-	Answer      string     `bson:"answer,omitempty"`
-	Summary     string     `bson:"summary,omitempty"`
-	Suggestions []string   `bson:"suggestions,omitempty"`
-	Question    string     `bson:"question,omitempty"`
-	Choices     []string   `bson:"choices,omitempty"`
-	Leech       string     `bson:"leech,omitempty"`
-	CreatedAt   time.Time  `bson:"createdAt"`
-	UpdatedAt   time.Time  `bson:"updatedAt"`
-	DismissedAt *time.Time `bson:"dismissedAt,omitempty"`
+	Key          string     `bson:"key"`
+	Text         string     `bson:"text"`
+	Kind         string     `bson:"kind"`
+	Group        string     `bson:"group,omitempty"`
+	WordID       string     `bson:"wordId,omitempty"`
+	State        string     `bson:"state"`
+	Attempts     int        `bson:"attempts"`
+	Answer       string     `bson:"answer,omitempty"`
+	Summary      string     `bson:"summary,omitempty"`
+	Suggestions  []string   `bson:"suggestions,omitempty"`
+	Question     string     `bson:"question,omitempty"`
+	Choices      []string   `bson:"choices,omitempty"`
+	Leeches      []string   `bson:"leeches,omitempty"`
+	ShownLeeches []string   `bson:"shownLeeches,omitempty"`
+	CreatedAt    time.Time  `bson:"createdAt"`
+	UpdatedAt    time.Time  `bson:"updatedAt"`
+	DismissedAt  *time.Time `bson:"dismissedAt,omitempty"`
 }
 
 func (d wordRequestDocument) wordRequest() model.WordRequest {
 	return model.WordRequest{
-		ID:          d.ID.Hex(),
-		Text:        d.Text,
-		Kind:        model.WordRequestKind(d.Kind),
-		Group:       d.Group,
-		WordID:      d.WordID,
-		State:       model.WordRequestState(d.State),
-		Attempts:    d.Attempts,
-		Answer:      d.Answer,
-		Summary:     d.Summary,
-		Suggestions: d.Suggestions,
-		Question:    d.Question,
-		Choices:     d.Choices,
-		Leech:       model.Deck(d.Leech),
-		CreatedAt:   d.CreatedAt,
-		UpdatedAt:   d.UpdatedAt,
+		ID:           d.ID.Hex(),
+		Text:         d.Text,
+		Kind:         model.WordRequestKind(d.Kind),
+		Group:        d.Group,
+		WordID:       d.WordID,
+		State:        model.WordRequestState(d.State),
+		Attempts:     d.Attempts,
+		Answer:       d.Answer,
+		Summary:      d.Summary,
+		Suggestions:  d.Suggestions,
+		Question:     d.Question,
+		Choices:      d.Choices,
+		Leeches:      toDecks(d.Leeches),
+		ShownLeeches: toDecks(d.ShownLeeches),
+		CreatedAt:    d.CreatedAt,
+		UpdatedAt:    d.UpdatedAt,
 	}
 }
 
@@ -96,7 +98,7 @@ func (r wordRequests) InsertUnlessOpen(ctx context.Context, request model.WordRe
 		Kind:      string(request.Kind),
 		Group:     request.Group,
 		WordID:    request.WordID,
-		Leech:     string(request.Leech),
+		Leeches:   fromDecks(request.Leeches),
 		State:     string(request.State),
 		CreatedAt: request.CreatedAt,
 		UpdatedAt: request.UpdatedAt,
@@ -193,8 +195,8 @@ func (r wordRequests) Update(ctx context.Context, id string, from []model.WordRe
 	if changes.DismissedAt != nil {
 		set = append(set, bson.E{Key: "dismissedAt", Value: *changes.DismissedAt})
 	}
-	if changes.Leech != nil {
-		set = append(set, bson.E{Key: "leech", Value: string(*changes.Leech)})
+	if changes.Leeches != nil {
+		set = append(set, bson.E{Key: "leeches", Value: fromDecks(*changes.Leeches)})
 	}
 	var doc wordRequestDocument
 	err = r.collection.FindOneAndUpdate(ctx,
@@ -250,16 +252,17 @@ func claimable(now time.Time, maxAttempts int) bson.D {
 
 func (r wordRequests) ClaimNext(ctx context.Context, now, claimedUntil time.Time, maxAttempts int) (model.WordRequest, error) {
 	var doc wordRequestDocument
+	// A pipeline, so that the Leeches the run is shown are copied in the
+	// same write that claims it.
 	err := r.collection.FindOneAndUpdate(ctx,
 		claimable(now, maxAttempts),
-		bson.D{
-			{Key: "$set", Value: bson.D{
-				{Key: "state", Value: string(model.Working)},
-				{Key: "claimedUntil", Value: claimedUntil},
-				{Key: "updatedAt", Value: now},
-			}},
-			{Key: "$inc", Value: bson.D{{Key: "attempts", Value: 1}}},
-		},
+		mongo.Pipeline{{{Key: "$set", Value: bson.D{
+			{Key: "state", Value: string(model.Working)},
+			{Key: "claimedUntil", Value: claimedUntil},
+			{Key: "updatedAt", Value: now},
+			{Key: "attempts", Value: bson.D{{Key: "$add", Value: bson.A{bson.D{{Key: "$ifNull", Value: bson.A{"$attempts", 0}}}, 1}}}},
+			{Key: "shownLeeches", Value: bson.D{{Key: "$ifNull", Value: bson.A{"$leeches", bson.A{}}}}},
+		}}}},
 		options.FindOneAndUpdate().
 			SetSort(bson.D{{Key: "createdAt", Value: 1}, {Key: "_id", Value: 1}}).
 			SetReturnDocument(options.After),
@@ -300,4 +303,22 @@ func (r wordRequests) GetOneByID(ctx context.Context, id string) (model.WordRequ
 		return model.WordRequest{}, coreutils.NotFound(err)
 	}
 	return doc.wordRequest(), nil
+}
+
+// toDecks are stored Deck names as Decks.
+func toDecks(names []string) []model.Deck {
+	decks := make([]model.Deck, len(names))
+	for i, name := range names {
+		decks[i] = model.Deck(name)
+	}
+	return decks
+}
+
+// fromDecks are decks as stored names.
+func fromDecks(decks []model.Deck) []string {
+	names := make([]string, len(decks))
+	for i, deck := range decks {
+		names[i] = string(deck)
+	}
+	return names
 }

@@ -10,7 +10,14 @@ import (
 // when it is next due.
 func learnedCard(t *testing.T, n *nando, phone *browser) (*cardJSON, time.Time) {
 	t.Helper()
-	card := next(phone, "recognition").Card
+	return learnedCardIn(t, phone, "recognition")
+}
+
+// learnedCardIn is the Owner's only Card in deck, learned with Easy, and when
+// it is next due.
+func learnedCardIn(t *testing.T, phone *browser, deck string) (*cardJSON, time.Time) {
+	t.Helper()
+	card := next(phone, deck).Card
 	due := card.Grades["easy"].Due
 	grade(phone, card, "easy")
 	return card, due
@@ -21,10 +28,16 @@ func learnedCard(t *testing.T, n *nando, phone *browser) (*cardJSON, time.Time) 
 // when the Card is next due, and the Deck as the last Again answered it.
 func forget(t *testing.T, n *nando, phone *browser, due time.Time, times int) (time.Time, deckJSON) {
 	t.Helper()
+	return forgetIn(t, n, phone, "recognition", due, times)
+}
+
+// forgetIn is forget for the Owner's only Card in deck.
+func forgetIn(t *testing.T, n *nando, phone *browser, deck string, due time.Time, times int) (time.Time, deckJSON) {
+	t.Helper()
 	var afterAgain deckJSON
 	for range times {
 		n.clock.Set(due)
-		card := next(phone, "recognition").Card
+		card := next(phone, deck).Card
 		if card == nil || card.State != "review" {
 			t.Fatalf("at its due time: card = %+v, want it in review", card)
 		}
@@ -35,7 +48,7 @@ func forget(t *testing.T, n *nando, phone *browser, due time.Time, times int) (t
 		}
 		due = relearning.Grades["good"].Due
 		n.clock.Set(relearning.Grades["again"].Due)
-		grade(phone, next(phone, "recognition").Card, "good")
+		grade(phone, next(phone, deck).Card, "good")
 	}
 	return due, afterAgain
 }
@@ -97,7 +110,7 @@ func TestAskingClaudeToImproveALeechLinksTheWordRequest(t *testing.T) {
 	due, _ = forget(t, n, phone, due, 8)
 
 	asked := askToImprove(phone, id(w), "recognition", http.StatusCreated)
-	if asked.Leech == nil || *asked.Leech != "recognition" || asked.Kind != "improve" {
+	if !equalStrings(asked.Leeches, []string{"recognition"}) || asked.Kind != "improve" {
 		t.Errorf("word request = %+v, want an improve naming the recognition Leech", asked)
 	}
 	n.clock.Set(due)
@@ -124,7 +137,7 @@ func TestAnOpenImproveTakesOnALeechAskedLater(t *testing.T) {
 
 	asked := askToImprove(phone, id(w), "recognition", http.StatusOK)
 
-	if asked.ID != first.ID || asked.Leech == nil || *asked.Leech != "recognition" {
+	if asked.ID != first.ID || !equalStrings(asked.Leeches, []string{"recognition"}) {
 		t.Errorf("word request = %+v, want the open %s now naming the Leech", asked, first.ID)
 	}
 }
@@ -139,7 +152,7 @@ func TestAWordRequestDoneClearsTheLeechAndTheNextComesFourLapsesLater(t *testing
 	session := phone.connect()
 
 	claimed := callTool[claimedJSON](t, session, "japanese_list_word_requests", map[string]any{})
-	if len(claimed.WordRequests) != 1 || claimed.WordRequests[0].Leech == nil || *claimed.WordRequests[0].Leech != "recognition" {
+	if len(claimed.WordRequests) != 1 || !equalStrings(claimed.WordRequests[0].Leeches, []string{"recognition"}) {
 		t.Fatalf("claimed = %+v, want the Word Request naming the recognition Leech", claimed.WordRequests)
 	}
 	callTool[wordRequestJSON](t, session, "japanese_resolve_word_request", map[string]any{
@@ -211,4 +224,58 @@ func TestAWordRequestThatFailsLeavesTheLeech(t *testing.T) {
 	if again := askToImprove(phone, id(w), "recognition", http.StatusCreated); again.ID == asked.ID {
 		t.Errorf("asking again made no new Word Request")
 	}
+}
+
+func TestOneImproveCoversBothLeechesOfAWord(t *testing.T) {
+	n, phone := reviewing(t)
+	w := oldWord("一層", "いっそう", "aún más", "jlpt_n3")
+	n.store("words", w)
+	_, recognitionDue := learnedCardIn(t, phone, "recognition")
+	_, productionDue := learnedCardIn(t, phone, "production")
+	recognitionDue, _ = forgetIn(t, n, phone, "recognition", recognitionDue, 8)
+	if productionDue.Before(n.clock.Now()) {
+		productionDue = n.clock.Now()
+	}
+	forgetIn(t, n, phone, "production", productionDue, 8)
+
+	first := askToImprove(phone, id(w), "recognition", http.StatusCreated)
+	both := askToImprove(phone, id(w), "production", http.StatusOK)
+
+	if both.ID != first.ID || !equalStrings(both.Leeches, []string{"recognition", "production"}) {
+		t.Errorf("word request = %+v, want the one Word Request naming both Leeches", both)
+	}
+	session := phone.connect()
+	callTool[claimedJSON](t, session, "japanese_list_word_requests", map[string]any{})
+	callTool[wordRequestJSON](t, session, "japanese_resolve_word_request", map[string]any{
+		"id": first.ID, "outcome": "done", "summary": "Clarified both directions.", "wordId": id(w),
+	})
+	for deck, c := range cardsOf(t, phone, id(w)) {
+		if c.Leech {
+			t.Errorf("%s after done: card = %+v, want no Leech", deck, c)
+		}
+	}
+}
+
+func TestALeechAddedAfterClaudeTookTheWordRequestStaysFlagged(t *testing.T) {
+	n, phone := reviewing(t)
+	w := oldWord("一層", "いっそう", "aún más", "jlpt_n3")
+	n.store("words", w)
+	_, due := learnedCard(t, n, phone)
+	forget(t, n, phone, due, 8)
+	plain := askFor(phone, map[string]any{"kind": "improve", "wordId": id(w)}, http.StatusCreated)
+	session := phone.connect()
+	callTool[claimedJSON](t, session, "japanese_list_word_requests", map[string]any{})
+
+	// Claude already has it, without the Leech.
+	if late := askToImprove(phone, id(w), "recognition", http.StatusOK); !equalStrings(late.Leeches, []string{"recognition"}) {
+		t.Errorf("late ask = %+v, want it to name the Leech", late)
+	}
+	callTool[wordRequestJSON](t, session, "japanese_resolve_word_request", map[string]any{
+		"id": plain.ID, "outcome": "done", "summary": "Added an example sentence.", "wordId": id(w),
+	})
+
+	if c := cardsOf(t, phone, id(w))["recognition"]; !c.Leech {
+		t.Errorf("after done: card = %+v, want still a Leech: Claude never saw it", c)
+	}
+	askToImprove(phone, id(w), "recognition", http.StatusCreated)
 }

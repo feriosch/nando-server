@@ -54,11 +54,14 @@ type WordRequest struct {
 	Suggestions []string
 	Question    string
 	Choices     []string
-	// Leech is the Deck of the Word's Card the Owner keeps forgetting, for
-	// an ImproveWord asked from a Leech, or "".
-	Leech     Deck
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	// Leeches are the Decks of the Word's Cards the Owner keeps forgetting,
+	// for an ImproveWord asked from Leeches.
+	Leeches []Deck
+	// ShownLeeches are the Leeches a Claude run was shown when it last
+	// claimed it: done clears only these.
+	ShownLeeches []Deck
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
 }
 
 // WordRequestJSON is a Word Request as the API writes it.
@@ -75,8 +78,8 @@ type WordRequestJSON struct {
 	Suggestions []string `json:"suggestions"`
 	Question    *string  `json:"question"`
 	Choices     []string `json:"choices"`
-	// Leech is the Deck of the Leech this improve is for, or null.
-	Leech *string `json:"leech"`
+	// Leeches are the Decks of the Leeches this improve is for, [] if none.
+	Leeches []Deck `json:"leeches"`
 }
 
 // ClaimedWordRequestsJSON is what japanese_list_word_requests answers: the
@@ -96,8 +99,8 @@ type ClaimedWordRequestJSON struct {
 	Question *string  `json:"question"`
 	Choices  []string `json:"choices"`
 	Answer   *string  `json:"answer"`
-	// Leech is the Deck the Owner keeps forgetting the Word in, or null.
-	Leech *string `json:"leech"`
+	// Leeches are the Decks the Owner keeps forgetting the Word in, [] if none.
+	Leeches []Deck `json:"leeches"`
 }
 
 // NewWordRequestJSON is the body of a new Word Request.
@@ -122,7 +125,7 @@ type WordRequestChanges struct {
 	Question    *string
 	Choices     *[]string
 	DismissedAt *time.Time
-	Leech       *Deck
+	Leeches     *[]Deck
 	UpdatedAt   time.Time
 }
 
