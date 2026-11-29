@@ -17,7 +17,11 @@ One document, the Owner's own:
     "workWeekdays": ["monday", "tuesday", "wednesday", "thursday", "friday"],
     "holidayCalendar": "holidays@example.com",
     "usualLeaveDays": 7,
-    "remoteDaysAbroad": 2
+    "remoteDaysAbroad": 2,
+    "email": "sam@example.com",
+    "sharedCalendar": "shared@example.com",
+    "docsLanguage": "ja",
+    "weeklyReview": {"time": "20:00", "minutes": 60}
   },
   "serpApiMonthlyLimit": 250,
   "dailyFareCheck": {"enabled": false, "time": "08:30"},
@@ -30,6 +34,11 @@ One document, the Owner's own:
   - `workWeekdays`: the weekdays they work, each once: Monday to Friday until changed.
   - `usualLeaveDays`: how many days off one trip may usually take, 0 to 30: 7 until changed.
   - `remoteDaysAbroad`: how many workdays they may work remotely from the destination, 0 to 2: 2 until changed.
+  - For sharing a Trip with them ([ADR 0017](../../docs/adr/0017-travel-shares-tentative-dates-with-the-companion.md)):
+    - `email`: their Google account's address, which a sharing Trip's folder is shared with, or empty.
+    - `sharedCalendar`: the Google Calendar ID of the calendar the Owner and they share, where the Weekly Review goes.
+    - `docsLanguage`: a BCP 47 tag, such as `ja`, for the language the Docs give first, before English; empty means English only.
+    - `weeklyReview`: `{time, minutes}`, when the Weekly Review starts on the Weekly Fare Check's weekday (on the hour or half hour, in the Owner Time Zone) and how long it lasts, 15 to 180 minutes: `{"time": "20:00", "minutes": 60}` until changed.
 - `dailyFareCheck`, `weeklyFareCheck`: when Nando asks the Travel Assistant for the Daily and the Weekly Fare Check (see [Notifications](#notifications)). Times are on the hour or half hour, in the Owner Time Zone: set the daily one after the Gmail Digest's, so the night's Price Alerts are filed first; Nando doesn't check it. Both are off until turned on: the daily one at 08:30, the weekly one on Sunday at 10:00.
 - `serpApiMonthlyLimit`: the most Price Verdicts Nando fetches from SerpApi in a calendar month, 0 to 10,000: SerpApi's free 250 until changed.
 
@@ -74,6 +83,10 @@ A Trip is a journey the Owner may take: a round trip from `origins` to `destinat
 - `status`: `watching`, `booked` or `dropped`, since `statusChangedOn`, a Day in the Owner Time Zone. Only a Watching Trip is searched.
 - `notes`: free text the Travel Assistant keeps for itself.
 - `targetFares`: `[{party, perPerson, agreedOn}]`, at most one per Party: the price per person, in JPY, below which the Owner wants to hear, and the Day they agreed it. Only `travel_set_target_fare` sets it, and removing a Party from the Trip clears that Party's, so adding it again needs the Owner's agreement again.
+- `sharing`: `{enabled, folderId, rankingDocId, tentativeDates}`, how the Trip is shared with the Companion ([ADR 0017](../../docs/adr/0017-travel-shares-tentative-dates-with-the-companion.md)). Off until changed, and only the fields sent change.
+  - Turning `enabled` on needs the settings' `companion.email` and `sharedCalendar` and a `with_companion` Party. Removing that Party turns it off.
+  - `folderId` and `rankingDocId` are Google Drive IDs the Travel Assistant keeps.
+  - `tentativeDates`: `[{departDate, returnDate, docId, status, addedOn}]`, the dates the Owner or the Companion picked, each with its Date Doc's `docId` and `status` `open`, `booked` or `dropped`. They must fit the Trip as a Fare's dates would, each pair once, and are changed only by their own Tools.
 - `stays`: whether the Trip needs a place to stay, so [Stays](#stays) are found for its Fares: `false` until changed.
 - `stayStandard`: the bar the Trip's Stays must meet. Only the fields sent change, and everything starts empty or 0, so nothing is refused until it is set.
   - Nando refuses a Stay below `minStars` (0 to 5, in halves), `minScore` (a review score out of 10, in tenths) or `minReviews` (0 or more), or without free cancellation when `freeCancellation` is `true`.
@@ -315,6 +328,8 @@ Each Tool answers JSON. A Tool refuses what it can't do with a message saying wh
 | `travel_finish_fare_check` | `id`; `sources`, `summary`, `errors` | Finishes the Fare Check, once. Answers it |
 | `travel_get_price_verdict` | `tripId`, `party`, `departDate`, `returnDate` | Answers today's Price Verdict on those dates, fetching it from SerpApi when there is none yet |
 | `travel_record_fare_alert` | `fareId`, `reasons`; `urgent` | Records a Fare Alert the Travel Assistant just sent about that Fare, refusing one for a Fare that no longer fits its Trip. Answers it |
+| `travel_add_tentative_date` | `tripId`, `departDate`, `returnDate`; `docId` | Adds a Tentative Date the Owner or the Companion picked, refusing one that doesn't fit the Trip or is there already. Answers the Trip |
+| `travel_update_tentative_date` | `tripId`, `departDate`, `returnDate`; `docId`, `status` | Changes the fields sent of the Tentative Date with those dates. Answers the Trip |
 | `travel_set_target_fare` | `tripId`, `party`, `perPerson` (or `null`) | Sets that Party's Target Fare from today, once the Owner agreed it, or clears it. Answers the Trip |
 | `travel_set_trip_status` | `id`, `status` | Sets the Trip to `watching`, `booked` or `dropped`, from today, changing nothing else. A Trip is watched again only while one of its windows isn't over. The Travel Assistant asks the Owner before dropping one. Answers the Trip |
 

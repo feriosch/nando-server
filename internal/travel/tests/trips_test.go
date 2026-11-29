@@ -243,6 +243,7 @@ func TestOnlyDeletingATripIsDestructiveAndOnlyReadsAreReadOnly(t *testing.T) {
 		"travel_record_fare_alert": {false, false}, "travel_list_fare_alerts": {true, false},
 		"travel_set_target_fare": {false, false},
 		"travel_record_stays":    {false, false}, "travel_list_stays": {true, false},
+		"travel_add_tentative_date": {false, false}, "travel_update_tentative_date": {false, false},
 	}
 	seen := 0
 	for _, tool := range tools.Tools {

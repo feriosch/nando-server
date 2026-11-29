@@ -39,7 +39,7 @@ func NewTrips(trips model.TripsRepository, fares model.FaresRepository, verdicts
 // Owner's Trips.
 func (s *TripsService) Tools() []coremodel.Tool {
 	id := `{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}`
-	return []coremodel.Tool{{
+	return append([]coremodel.Tool{{
 		Name:        "travel_list_trips",
 		Description: "The Owner's Trips by name, as {trips: [...]}: the Watching ones, or those with status (watching, booked, dropped or all).",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"status":{"type":"string","enum":["watching","booked","dropped","all"]}}}`),
@@ -117,7 +117,7 @@ func (s *TripsService) Tools() []coremodel.Tool {
 			}
 			return map[string]string{"deleted": trip.ID}, nil
 		},
-	}}
+	}}, s.tentativeDateTools()...)
 }
 
 // statuses are the Trip statuses travel_list_trips takes, by their API names.
@@ -215,7 +215,11 @@ const tripSchema = `{"type":"object","properties":{` +
 	`"minReviews":{"type":"integer"},` +
 	`"freeCancellation":{"type":"boolean","description":"Whether free cancellation is required."},` +
 	`"areas":{"type":"string"},"propertyTypes":{"type":"string"},` +
-	`"mustHaves":{"type":"array","items":{"type":"string"}},"niceToHaves":{"type":"array","items":{"type":"string"}}}}}}`
+	`"mustHaves":{"type":"array","items":{"type":"string"}},"niceToHaves":{"type":"array","items":{"type":"string"}}}},` +
+	`"sharing":{"type":"object","description":"Sharing with the Companion (ADR 0017); only the fields sent change. Tentative Dates have their own Tools.","properties":{` +
+	`"enabled":{"type":"boolean","description":"Needs the Companion's email and shared calendar in the settings, and a with_companion Party."},` +
+	`"folderId":{"type":"string","description":"The Google Drive folder shared with the Companion."},` +
+	`"rankingDocId":{"type":"string","description":"The Ranking Doc's Google Drive file ID."}}}}}`
 
 // find returns the Trip whose id the arguments give.
 func (s *TripsService) find(ctx context.Context, arguments json.RawMessage) (model.Trip, error) {
@@ -377,6 +381,21 @@ func changedTrip(trip model.Trip, args model.SaveTripJSON) model.Trip {
 			standard.NiceToHaves = *sent.NiceToHaves
 		}
 	}
+	if sent := args.Sharing; sent != nil {
+		if sent.Enabled != nil {
+			trip.Sharing.Enabled = *sent.Enabled
+		}
+		if sent.FolderID != nil {
+			trip.Sharing.FolderID = strings.TrimSpace(*sent.FolderID)
+		}
+		if sent.RankingDocID != nil {
+			trip.Sharing.RankingDocID = strings.TrimSpace(*sent.RankingDocID)
+		}
+	}
+	// Sharing is with the Companion: without their Party, it stops.
+	if !slices.ContainsFunc(trip.Parties, func(p model.Party) bool { return p.Key == model.WithCompanion }) {
+		trip.Sharing.Enabled = false
+	}
 	return trip
 }
 
@@ -470,7 +489,19 @@ func toTripJSON(trip model.Trip) model.TripJSON {
 		TargetFares:     targets,
 		Stays:           trip.Stays,
 		StayStandard:    toStayStandardJSON(trip.StayStandard),
+		Sharing:         toSharingJSON(trip.Sharing),
 	}
+}
+
+func toSharingJSON(s model.Sharing) model.SharingJSON {
+	dates := make([]model.TentativeDateJSON, len(s.TentativeDates))
+	for i, d := range s.TentativeDates {
+		dates[i] = model.TentativeDateJSON{
+			DepartDate: string(d.DepartDate), ReturnDate: string(d.ReturnDate), DocID: d.DocID,
+			Status: string(d.Status), AddedOn: string(d.AddedOn),
+		}
+	}
+	return model.SharingJSON{Enabled: s.Enabled, FolderID: s.FolderID, RankingDocID: s.RankingDocID, TentativeDates: dates}
 }
 
 func toStayStandardJSON(s model.StayStandard) model.StayStandardJSON {
@@ -557,7 +588,28 @@ func checkTrip(trip model.Trip, args model.SaveTripJSON, settings model.Settings
 	if err := checkStayStandard(trip.StayStandard); err != nil {
 		return err
 	}
+	if args.Sharing != nil && args.Sharing.Enabled != nil && *args.Sharing.Enabled {
+		if err := checkSharing(trip, settings.Companion); err != nil {
+			return err
+		}
+	}
 	return checkParties(trip.Parties, settings.Companion, args.Parties != nil)
+}
+
+// checkSharing explains why trip can't be shared with companion, if it
+// can't: they need an email to share the folder with and a calendar the two
+// share, and the Trip their Party (ADR 0017).
+func checkSharing(trip model.Trip, companion model.Companion) error {
+	if companion.Email == "" {
+		return errors.New("sharing needs the Companion's email: set companion.email with travel_save_settings first")
+	}
+	if companion.SharedCalendar == "" {
+		return errors.New("sharing needs the calendar the Owner and the Companion share: set companion.sharedCalendar with travel_save_settings first")
+	}
+	if !slices.ContainsFunc(trip.Parties, func(p model.Party) bool { return p.Key == model.WithCompanion }) {
+		return errors.New("sharing is with the Companion: give the Trip a with_companion Party first")
+	}
+	return nil
 }
 
 // The limits of a Stay Standard: stars out of 5, a review score out of 10.

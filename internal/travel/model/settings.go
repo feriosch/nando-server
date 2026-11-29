@@ -57,7 +57,30 @@ type Companion struct {
 	// RemoteDaysAbroad is how many workdays, at most 2, they may work
 	// remotely from the destination.
 	RemoteDaysAbroad int `bson:"remoteDaysAbroad"`
+	// Email is their Google account's address, which a sharing Trip's folder
+	// is shared with (ADR 0017); empty until set.
+	Email string `bson:"email"`
+	// SharedCalendar is the Google Calendar ID of the calendar the Owner and
+	// they share, where the Weekly Review goes.
+	SharedCalendar string `bson:"sharedCalendar"`
+	// DocsLanguage is the BCP 47 tag of the language the Docs give first,
+	// before English; empty means English only.
+	DocsLanguage string `bson:"docsLanguage"`
+	// WeeklyReview is when the Weekly Review starts, on the Weekly Fare
+	// Check's weekday, and how long it lasts.
+	WeeklyReview WeeklyReview `bson:"weeklyReview"`
 }
+
+// WeeklyReview is when the Weekly Review event starts, "HH:MM" on the hour
+// or half hour in the Owner Time Zone, and how many minutes it lasts.
+type WeeklyReview struct {
+	Time    string `bson:"time"`
+	Minutes int    `bson:"minutes"`
+}
+
+// DefaultWeeklyReview is the Weekly Review until the Owner moves it: an hour
+// in the evening.
+var DefaultWeeklyReview = WeeklyReview{Time: "20:00", Minutes: 60}
 
 // MaxRemoteDaysAbroad is the most workdays the Companion may work remotely
 // from the destination (ADR 0013).
@@ -72,6 +95,7 @@ func DefaultSettings() Settings {
 			WorkWeekdays:     []time.Weekday{time.Monday, time.Tuesday, time.Wednesday, time.Thursday, time.Friday},
 			UsualLeaveDays:   7,
 			RemoteDaysAbroad: MaxRemoteDaysAbroad,
+			WeeklyReview:     DefaultWeeklyReview,
 		},
 		SerpAPIMonthlyLimit: 250,
 		DailyFareCheck:      FareCheckTime{Enabled: false, Time: "08:30"},
@@ -119,10 +143,21 @@ type WeeklyFareCheckTimeJSON struct {
 // are their API names, such as "monday". A field left out of a save is nil,
 // and keeps its saved value.
 type CompanionJSON struct {
-	Name             *string   `json:"name"`
-	Calendars        *[]string `json:"calendars"`
-	WorkWeekdays     *[]string `json:"workWeekdays"`
-	HolidayCalendar  *string   `json:"holidayCalendar"`
-	UsualLeaveDays   *int      `json:"usualLeaveDays"`
-	RemoteDaysAbroad *int      `json:"remoteDaysAbroad"`
+	Name             *string           `json:"name"`
+	Calendars        *[]string         `json:"calendars"`
+	WorkWeekdays     *[]string         `json:"workWeekdays"`
+	HolidayCalendar  *string           `json:"holidayCalendar"`
+	UsualLeaveDays   *int              `json:"usualLeaveDays"`
+	RemoteDaysAbroad *int              `json:"remoteDaysAbroad"`
+	Email            *string           `json:"email"`
+	SharedCalendar   *string           `json:"sharedCalendar"`
+	DocsLanguage     *string           `json:"docsLanguage"`
+	WeeklyReview     *WeeklyReviewJSON `json:"weeklyReview"`
+}
+
+// WeeklyReviewJSON is when the Weekly Review starts and how long it lasts. A
+// field left out of a save is nil, and keeps its saved value.
+type WeeklyReviewJSON struct {
+	Time    *string `json:"time"`
+	Minutes *int    `json:"minutes"`
 }
