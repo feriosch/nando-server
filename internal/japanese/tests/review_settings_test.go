@@ -96,12 +96,13 @@ func TestANewCardLimitAppliesToTheCurrentReviewDay(t *testing.T) {
 		deck = grade(phone, deck.Card, "easy")
 	}
 
-	saveSettings(phone, 5, 8, 0.9, http.StatusNoContent)
+	saveSettings(phone, 5, 2, 0.9, http.StatusNoContent)
 	if deck = next(phone, "recognition"); deck.NewLeft != 2 {
 		t.Errorf("limit 5 after 3 new Cards: newLeft = %d, want 2", deck.NewLeft)
 	}
-	if production := next(phone, "production"); production.NewLeft != 8 {
-		t.Errorf("Production's own limit of 8: newLeft = %d, want 8", production.NewLeft)
+	// 3 Words seen in Recognition, so 3 Production Cards could be new; its own limit is 2.
+	if production := next(phone, "production"); production.NewLeft != 2 {
+		t.Errorf("Production's own limit of 2: newLeft = %d, want 2", production.NewLeft)
 	}
 
 	saveSettings(phone, 2, 10, 0.9, http.StatusNoContent)
@@ -132,12 +133,13 @@ func TestADesiredRetentionChangesWhenCardsComeBack(t *testing.T) {
 
 func TestTheJapaneseHomeCardCountsBothDecks(t *testing.T) {
 	n, phone := reviewing(t)
-	n.store("words", oldWords(3)...)
+	n.store("words", oldWords(12)...)
 
 	card := get[homeCardJSON](phone, "/api/japanese/home-card")
 	want := homeCardJSON{ReviewDay: "2026-11-29", Decks: map[string]homeCardDeckJSON{
 		"recognition": {Due: 0, NewLeft: 10, Reviewed: 0},
-		"production":  {Due: 0, NewLeft: 10, Reviewed: 0},
+		// No Word seen in Recognition yet: no new Production Card.
+		"production": {Due: 0, NewLeft: 0, Reviewed: 0},
 	}}
 	if !equalHomeCards(card, want) {
 		t.Errorf("home card = %+v, want %+v", card, want)
@@ -147,6 +149,7 @@ func TestTheJapaneseHomeCardCountsBothDecks(t *testing.T) {
 	grade(phone, deck.Card, "easy")
 	card = get[homeCardJSON](phone, "/api/japanese/home-card")
 	want.Decks["recognition"] = homeCardDeckJSON{Due: 1, NewLeft: 8, Reviewed: 2}
+	want.Decks["production"] = homeCardDeckJSON{Due: 0, NewLeft: 2, Reviewed: 0}
 	if !equalHomeCards(card, want) {
 		t.Errorf("after two grades: home card = %+v, want %+v", card, want)
 	}
