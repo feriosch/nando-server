@@ -37,7 +37,40 @@ type Trip struct {
 	Stays bool `bson:"stays"`
 	// StayStandard is the bar the Trip's Stays must meet.
 	StayStandard StayStandard `bson:"stayStandard"`
+	// Sharing is how the Trip is shared with the Companion (ADR 0017).
+	Sharing Sharing `bson:"sharing"`
 }
+
+// Sharing is how a Trip is shared with the Companion: its Drive folder, its
+// Ranking Doc and its Tentative Dates. Only the Travel Assistant writes the
+// Docs; Nando keeps their IDs.
+type Sharing struct {
+	Enabled        bool            `bson:"enabled"`
+	FolderID       string          `bson:"folderId"`
+	RankingDocID   string          `bson:"rankingDocId"`
+	TentativeDates []TentativeDate `bson:"tentativeDates"`
+}
+
+// TentativeDate is a pair of dates the Owner or the Companion picked, with
+// its Date Doc and whether it is still open.
+type TentativeDate struct {
+	DepartDate coremodel.Day       `bson:"departDate"`
+	ReturnDate coremodel.Day       `bson:"returnDate"`
+	DocID      string              `bson:"docId"`
+	Status     TentativeDateStatus `bson:"status"`
+	AddedOn    coremodel.Day       `bson:"addedOn"`
+}
+
+// TentativeDateStatus is whether a Tentative Date is open, booked or
+// dropped.
+type TentativeDateStatus string
+
+// The statuses of a Tentative Date.
+const (
+	TentativeOpen    TentativeDateStatus = "open"
+	TentativeBooked  TentativeDateStatus = "booked"
+	TentativeDropped TentativeDateStatus = "dropped"
+)
 
 // StayStandard is the bar a Trip's Stays must meet. Nando refuses a Stay
 // below MinStars, MinScore or MinReviews, or without free cancellation when
@@ -129,7 +162,8 @@ type TripsRepository interface {
 	// List returns the Trips with one of statuses, by name.
 	List(ctx context.Context, statuses []Status) ([]Trip, error)
 	// Update stores trip's fields over those of the Trip with its ID, all
-	// but its Status and StatusChangedOn, which only SetStatus changes, or
+	// but its Status and StatusChangedOn, which only SetStatus changes, its
+	// TargetFares and its Tentative Dates, which have their own methods, or
 	// returns Core's utils.ErrNotFound.
 	Update(ctx context.Context, trip Trip) error
 	// SetStatus sets the Status of the Trip with id, since on, changing
@@ -142,6 +176,14 @@ type TripsRepository interface {
 	SetTargetFare(ctx context.Context, id string, party PartyKey, target *TargetFare) error
 	// Delete deletes the Trip with id, or returns Core's utils.ErrNotFound.
 	Delete(ctx context.Context, id string) error
+	// AddTentativeDate adds date to the Tentative Dates of the Trip with id
+	// in one atomic update, changing nothing else, unless one with its dates
+	// is there already, or returns Core's utils.ErrNotFound for either.
+	AddTentativeDate(ctx context.Context, id string, date TentativeDate) error
+	// UpdateTentativeDate sets the docID and status given (each when not
+	// nil) of the Tentative Date with those dates of the Trip with id, in one
+	// atomic update, or returns Core's utils.ErrNotFound.
+	UpdateTentativeDate(ctx context.Context, id string, depart, back coremodel.Day, docID *string, status *TentativeDateStatus) error
 }
 
 // The JSON shapes below are what the Tools answer with and are sent.
@@ -166,6 +208,32 @@ type TripJSON struct {
 	TargetFares     []TargetFareJSON `json:"targetFares"`
 	Stays           bool             `json:"stays"`
 	StayStandard    StayStandardJSON `json:"stayStandard"`
+	Sharing         SharingJSON      `json:"sharing"`
+}
+
+// SharingJSON is a Trip's sharing with the Companion as the Tools answer it.
+type SharingJSON struct {
+	Enabled        bool                `json:"enabled"`
+	FolderID       string              `json:"folderId"`
+	RankingDocID   string              `json:"rankingDocId"`
+	TentativeDates []TentativeDateJSON `json:"tentativeDates"`
+}
+
+// TentativeDateJSON is a Tentative Date as the Tools answer it.
+type TentativeDateJSON struct {
+	DepartDate string `json:"departDate"`
+	ReturnDate string `json:"returnDate"`
+	DocID      string `json:"docId"`
+	Status     string `json:"status"`
+	AddedOn    string `json:"addedOn"`
+}
+
+// SaveSharingJSON is the fields of a Trip's sharing travel_save_trip is sent
+// to change; Tentative Dates have their own Tools. A field left out is nil.
+type SaveSharingJSON struct {
+	Enabled      *bool   `json:"enabled"`
+	FolderID     *string `json:"folderId"`
+	RankingDocID *string `json:"rankingDocId"`
 }
 
 // StayStandardJSON is a Trip's Stay Standard as the Tools answer it.
@@ -245,4 +313,5 @@ type SaveTripJSON struct {
 	Notes           *string               `json:"notes"`
 	Stays           *bool                 `json:"stays"`
 	StayStandard    *SaveStayStandardJSON `json:"stayStandard"`
+	Sharing         *SaveSharingJSON      `json:"sharing"`
 }
