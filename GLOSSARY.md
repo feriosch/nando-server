@@ -234,7 +234,7 @@ _Avoid_: Open to Work (that is LinkedIn's), job hunting, active, available
 
 ## Travel
 
-The Module that watches flight prices for the Owner's Trips, and hotel prices for those that need a place to stay, so the Owner never has to check fares or price emails themselves. Claude searches and judges; the Owner always books (ADR 0013, ADR 0016).
+The Module that watches flight prices for the Owner's Trips, and hotel prices for those that need a place to stay, so the Owner never has to check fares or price emails themselves, and shares what matters with the Companion. Claude searches and judges; the Owner always books (ADR 0013, ADR 0016, ADR 0017).
 
 **Trip**:
 A journey the Owner may take: a round trip from where the Owner lives to one destination, with a range of nights, the windows of dates it may fall in, the dates it must avoid, and the cabin, bags and stops it allows, and whether it needs Stays, with its Stay Standard. It is Watching until the Owner says it is Booked or Dropped, and only a Watching Trip is searched. Trips are the Owner's data, held only in Nando's database, never named in the code or docs.
@@ -295,6 +295,22 @@ _Avoid_: Budget, goal, limit, threshold
 **Weekly Travel Summary**:
 The Travel Assistant's message at the end of the Weekly Fare Check on how each Watching Trip stands: the best Fares for each Party, their trend, the cheapest stretches of its windows (by Trip Total, for a Trip with Stays), and any Target Fare it suggests.
 _Avoid_: Report, digest (that is Gmail's), newsletter
+
+**Tentative Date**:
+A pair of dates the Owner or the Companion picked for a Trip that shares with the Companion, to weigh before booking. The Travel Assistant suggests dates in the Ranking Doc but never picks one. It is open until it is booked or dropped (ADR 0017).
+_Avoid_: Candidate, option, shortlist, pick, plan
+
+**Date Doc**:
+The Google Doc about one Tentative Date, in the Companion's language first and then English: why the date is good, the best flights with their times, the best Stays with where to book them, the total, and a price history. It is updated in place each week, keeping its link.
+_Avoid_: Report, sheet, page, weekly doc
+
+**Ranking Doc**:
+The Google Doc that ranks a Trip's best dates by Trip Total, or by Fare for a Trip without Stays, rewritten each week, linking each Tentative Date to its Date Doc.
+_Avoid_: Summary (that is the Weekly Travel Summary), leaderboard, overview
+
+**Weekly Review**:
+The timed event the Travel Assistant puts on the calendar the Owner and the Companion share after each Weekly Fare Check, with the Ranking Doc and every open Date Doc attached. It is never all-day, so it never reads as a day away.
+_Avoid_: Meeting, reminder, invite
 
 ## Money
 
