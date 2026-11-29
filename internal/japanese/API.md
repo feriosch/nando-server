@@ -207,7 +207,7 @@ The stored Kanji are checked first; kanjiapi.dev and Jisho are only asked, at th
 
 ## Reviews
 
-The Owner reviews their Words here instead of in Anki ([ADR 0018](../../docs/adr/0018-japanese-reviews-replace-anki.md)). Every Word studied for the JLPT, the same Words as the deck file below, has two Cards: one in the Recognition Deck (the Word shown, its meaning to recall) and one in the Production Deck (the meaning shown, the Word to recall). A Card is made the first time a Deck is read after its Word is stored, so a Word Claude adds shows up by itself. Each Card has its own schedule, worked out with FSRS ([`go-fsrs`](https://github.com/open-spaced-repetition/go-fsrs) v4, its default parameters, desired retention 90%). New Cards come back after 1 minute and then 10 within the session, as Anki's learning steps do, and a forgotten one after 10.
+The Owner reviews their Words here instead of in Anki ([ADR 0018](../../docs/adr/0018-japanese-reviews-replace-anki.md)). Every Word studied for the JLPT, the same Words as the deck file below, has two Cards: one in the Recognition Deck (the Word shown, its meaning to recall) and one in the Production Deck (the meaning shown, the Word to recall). A Card is made the first time a Deck is read after its Word is stored, so a Word Claude adds shows up by itself. Each Card has its own schedule, worked out with FSRS ([`go-fsrs`](https://github.com/open-spaced-repetition/go-fsrs) v4, its default parameters, aiming at the desired retention in the [settings](#review-settings)). New Cards come back after 1 minute and then 10 within the session, as Anki's learning steps do, and a forgotten one after 10.
 
 A **Review Day** runs from 04:00 to the next 04:00 in the Owner Time Zone, so before 04:00 it is still the day before's. Due Cards and the new-card limit go by it. `{deck}` is `recognition` or `production`; any other is `404`.
 
@@ -224,9 +224,9 @@ A **Review Day** runs from 04:00 to the next 04:00 in the Owner Time Zone, so be
   2. a review Card due by the end of the Review Day, the earliest first;
   3. a new Card, while `newLeft` is above 0;
   4. a learning Card due in the next 20 minutes, as Anki learns ahead.
-- New Cards: up to 10 per Review Day in each Deck. Those of Words added in the last 7 days come first, oldest first (by when their id was made); then the rest, in a random order fixed for the Review Day, so that asking again shows the same Card. A Production Card is new only once its Word's Recognition Card has been reviewed.
+- New Cards: up to the Deck's limit in the [settings](#review-settings) per Review Day, 10 until changed. Those of Words added in the last 7 days come first, oldest first (by when their id was made); then the rest, in a random order fixed for the Review Day, so that asking again shows the same Card. A Production Card is new only once its Word's Recognition Card has been reviewed.
 - `due`: the Deck's Cards due by the end of the Review Day, learning ones included.
-- `newLeft`: how many more new Cards the Deck shows this Review Day: 10 less those first reviewed today, never below 0.
+- `newLeft`: how many more new Cards the Deck shows this Review Day: its limit less those first reviewed today, never below 0. A limit changed during the Review Day applies at once.
 - `reviewed`: the Deck's Reviews this Review Day.
 - `nextAt`: when `card` is `null` but a learning Card is due later this Review Day, when that is. With the learning steps above, every learning Card is within the 20 minutes, so it is `null` until longer steps are used.
 
@@ -290,6 +290,36 @@ Undoes the Deck's last grade: its Card goes back to how it was before, and the R
 
 - `200`: the Deck, as `GET …/next` answers it, which shows that Card again.
 - `409`: nothing to undo. Only the last grade is undone: after an Undo there is none until the next grade. A grade from an earlier Review Day can't be undone either.
+
+### `GET /api/japanese/home-card`
+
+`200`: the Japanese Home Card: how each Deck stands this Review Day, counted as `GET …/next` counts it.
+
+```json
+{ "reviewDay": "2026-11-29", "decks": { "recognition": { "due": 12, "newLeft": 7, "reviewed": 30 }, "production": { "due": 4, "newLeft": 10, "reviewed": 0 } } }
+```
+
+### Review settings
+
+The Japanese Settings Section's, which the Owner writes, like Core's settings.
+
+#### `GET /api/japanese/settings`
+
+`200`: the settings. Until the Owner first saves them, 10 new Cards per Review Day in each Deck and a desired retention of 90%.
+
+```json
+{ "newCards": { "recognition": 10, "production": 10 }, "desiredRetention": 0.9 }
+```
+
+- `newCards`: how many new Cards each Deck shows per Review Day, a whole number from 0 to 50. 0 shows none.
+- `desiredRetention`: FSRS's target, the chance of recalling a Card when it is due, from 0.70 to 0.97. Higher means Cards come back sooner, so more Reviews a day. A change applies to grades from then on and to the `grades` shown; Cards already scheduled keep their due dates.
+
+#### `PUT /api/japanese/settings`
+
+Body: all of the settings, as `GET` answers them.
+
+- `204`: saved.
+- `400`: the body isn't the settings, or a value is missing or out of range. The message names it (`newCards.recognition`, `newCards.production` or `desiredRetention`).
 
 ## Anki
 
