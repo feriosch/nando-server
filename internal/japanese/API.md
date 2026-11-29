@@ -1,8 +1,8 @@
 # Japanese API
 
-The Japanese Module: searching the Owner's Words and Kanji, the Word and Kanji pages, the Owner's Reviews of their Cards ([ADR 0018](../../docs/adr/0018-japanese-reviews-replace-anki.md)), and the Owner's Word Requests, with their Notifications. Every route is under `/api/japanese/` and, like all of `/api/`, needs a valid Session cookie (see [Core's API](../core/API.md)). Words and Kanji are read-only here: Claude adds and improves Words through the Module's [Tools](#tools), not through this API. The Owner writes only two things: Word Requests, their own asks for Claude ([ADR 0006](../../docs/adr/0006-word-requests-through-a-scheduled-task.md)), and Reviews, the grades they give their Cards. Bodies are JSON, except the deck file. Errors are a status code with a short plain-text message.
+The Japanese Module: searching the Owner's Words and Kanji, the Word and Kanji pages, the Owner's Reviews of their Cards ([ADR 0018](../../docs/adr/0018-japanese-reviews-replace-anki.md)), and the Owner's Word Requests, with their Notifications. Every route is under `/api/japanese/` and, like all of `/api/`, needs a valid Session cookie (see [Core's API](../core/API.md)). Words and Kanji are read-only here: Claude adds and improves Words through the Module's [Tools](#tools), not through this API. The Owner writes only two things: Word Requests, their own asks for Claude ([ADR 0006](../../docs/adr/0006-word-requests-through-a-scheduled-task.md)), and Reviews, the grades they give their Cards. Bodies are JSON. Errors are a status code with a short plain-text message.
 
-Ids are the 24-character hex ObjectIds the Words and Kanji have had since benkyo, Word Tags and Nuance Tags are returned as stored, in snake_case (`usually_kana`, `jlpt_n1`); the web app writes them for display. Optional strings are `null` when not set, and lists are `[]`, never `null`.
+Ids are the 24-character hex ObjectIds the Words and Kanji have had since benkyo. Word Tags and Nuance Tags are returned as stored, in snake_case (`usually_kana`, `jlpt_n1`); the web app writes them for display. Optional strings are `null` when not set, and lists are `[]`, never `null`.
 
 ## Rows
 
@@ -282,7 +282,7 @@ A Side is what one side of the Card shows, by the rules of the Owner's Benkyo ca
 The sides:
 
 - The **Recognition front** shows only `word`.
-- The **Production front** shows `definition`, `type`, `flags`, `usage`, `notes` and `related`, with each Kanji a Related entry shares with the Word as shown masked as `■`, and no notes.
+- The **Production front** shows `definition`, `type`, `flags`, `usage`, `notes` and `related`, with each Kanji a Related entry shares with the Word as shown masked as `■`, and no `note` on the Related entries.
 - Both **backs** show everything, `related` whole.
 
 ### `POST /api/japanese/cards/{id}/reviews`

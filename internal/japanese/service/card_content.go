@@ -12,13 +12,13 @@ import (
 // cards in Anki showed them: which spelling, the Type, the notes, the Related
 // entries and the Kanji masked on a front.
 
-// flagTags are the Word Tags that have a field of their own, in field order:
-// Common, JLPT N1, Expression, Onomatopoeic, Transitive and Intransitive.
+// flagTags are the Word Tags a Card shows on their own, as its flags, in this
+// order, whatever the stored one.
 var flagTags = []string{"common", "jlpt_n1", "expression", "onomatopoeic", "transitive", "intransitive"}
 
-// shownSpelling is the Word and Pronunciation fields: a Word usually
-// written in kana is exported in kana, with no Pronunciation. A kana Word
-// has no reading, so it is exported as spelled.
+// shownSpelling is the spelling and reading a Card shows: a Word usually
+// written in kana is shown in kana, with no reading. A kana Word has no
+// reading, so it is shown as spelled.
 func shownSpelling(word model.CardWord) (spelling, reading string) {
 	if slices.Contains(word.Tags, "usually_kana") && word.Hiragana != "" {
 		return word.Hiragana, ""
@@ -43,7 +43,7 @@ var partOfSpeechLabels = map[string]string{
 // formSuffixes follow a part of speech's label for each Form.
 var formSuffixes = map[model.Form]string{model.PlainForm: "", model.ToForm: "と", model.TekiForm: "的"}
 
-// typeLabel is the Type field: the Word's parts of speech in their stored
+// typeLabel is a Card's Type: the Word's parts of speech in their stored
 // order, joined by 、, each followed by と or 的 for those forms. Unknown parts
 // of speech and parts of speech with no form are left out.
 func typeLabel(partsOfSpeech []model.PartOfSpeech) string {
@@ -75,8 +75,8 @@ var (
 	notesEdges = regexp.MustCompile(`^[;,` + pythonSpace + `]+|[;,` + pythonSpace + `]+$`)
 )
 
-// cleanNotes is the Notes field: notes without legacy Word Link text, which
-// the Related fields now show, or the separators it leaves at either end.
+// cleanNotes is a Card's notes: notes without legacy Word Link text, which
+// its Related entries now show, or the separators it leaves at either end.
 func cleanNotes(notes string) string {
 	for _, text := range legacyWordLinkText {
 		notes = text.ReplaceAllString(notes, "")

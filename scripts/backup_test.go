@@ -164,7 +164,7 @@ func TestBackupRestoresEveryDatabase(t *testing.T) {
 	source := startMongo(t)
 	source.insert(t, "core", "settings", bson.D{{Key: "_id", Value: "owner"}, {Key: "timeZone", Value: "Asia/Tokyo"}})
 	source.insert(t, "calories", "meals", bson.D{{Key: "_id", Value: "onigiri"}, {Key: "name", Value: "Onigiri"}, {Key: "kcal", Value: int32(180)}})
-	// A Word's ObjectId is Anki's Id for it, so it must come back unchanged.
+	// A Word's ObjectId is what its Cards, and other Words' Word Links, point at, so it must come back unchanged.
 	wordID := bson.NewObjectID()
 	relatedID := bson.NewObjectID()
 	source.insert(t, "japanese", "words", bson.D{
