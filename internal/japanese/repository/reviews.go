@@ -26,6 +26,14 @@ func NewReviews(ctx context.Context, db *mongo.Database) (model.ReviewsRepositor
 	if err != nil {
 		return nil, err
 	}
+	// A Card's Reviews are counted for its Word's page and deleted with it.
+	_, err = collection.Indexes().CreateOne(ctx, mongo.IndexModel{
+		Keys:    bson.D{{Key: "cardId", Value: 1}},
+		Options: options.Index().SetName("card"),
+	})
+	if err != nil {
+		return nil, err
+	}
 	return reviews{collection: collection}, nil
 }
 
@@ -88,6 +96,19 @@ func (r reviews) Delete(ctx context.Context, id string) error {
 		return coreutils.ErrNotFound
 	}
 	_, err = r.collection.DeleteOne(ctx, bson.D{{Key: "_id", Value: oid}})
+	return err
+}
+
+func (r reviews) CountByCard(ctx context.Context, cardID string) (int, error) {
+	n, err := r.collection.CountDocuments(ctx, bson.D{{Key: "cardId", Value: cardID}})
+	return int(n), err
+}
+
+func (r reviews) DeleteByCards(ctx context.Context, cardIDs []string) error {
+	if len(cardIDs) == 0 {
+		return nil
+	}
+	_, err := r.collection.DeleteMany(ctx, bson.D{{Key: "cardId", Value: bson.D{{Key: "$in", Value: cardIDs}}}})
 	return err
 }
 

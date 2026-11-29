@@ -11,6 +11,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	fsrs "github.com/open-spaced-repetition/go-fsrs/v4"
+
 	coremodel "github.com/feriosch/nando-server/internal/core/model"
 	coreutils "github.com/feriosch/nando-server/internal/core/utils"
 	"github.com/feriosch/nando-server/internal/japanese/model"
@@ -18,16 +20,20 @@ import (
 )
 
 // WordsService answers the Word page. It reads Groups too, for the Word's
-// Group, and Kanji, for those in its spelling.
+// Group, Kanji, for those in its spelling, and Cards and their Reviews, to
+// show how the Word's Cards stand and to delete them with the Word.
 type WordsService struct {
-	words  model.WordsRepository
-	groups model.GroupsRepository
-	kanji  model.KanjiRepository
+	words   model.WordsRepository
+	groups  model.GroupsRepository
+	kanji   model.KanjiRepository
+	cards   model.CardsRepository
+	reviews model.ReviewsRepository
 }
 
 // NewWords returns the WordsService.
-func NewWords(words model.WordsRepository, groups model.GroupsRepository, kanji model.KanjiRepository) *WordsService {
-	return &WordsService{words: words, groups: groups, kanji: kanji}
+func NewWords(words model.WordsRepository, groups model.GroupsRepository, kanji model.KanjiRepository,
+	cards model.CardsRepository, reviews model.ReviewsRepository) *WordsService {
+	return &WordsService{words: words, groups: groups, kanji: kanji, cards: cards, reviews: reviews}
 }
 
 // Routes adds the Word routes to mux, under /api/japanese/words.
@@ -92,7 +98,54 @@ func (s *WordsService) wordJSON(ctx context.Context, word model.Word) (model.Wor
 		return model.WordJSON{}, err
 	}
 	j.Kanji = utils.ToKanjiRowJSONs(kanji)
+	if j.Cards, err = s.cardJSONs(ctx, word); err != nil {
+		return model.WordJSON{}, err
+	}
 	return j, nil
+}
+
+// cardJSONs are word's Cards as its page shows them: paused while it isn't
+// studied for the JLPT.
+func (s *WordsService) cardJSONs(ctx context.Context, word model.Word) ([]model.WordCardJSON, error) {
+	cards, err := s.cards.GetManyByWord(ctx, word.ID)
+	if err != nil {
+		return nil, err
+	}
+	paused := !model.StudiedForJLPT(word.Group, word.Tags)
+	list := []model.WordCardJSON{}
+	for _, card := range cards {
+		reviews, err := s.reviews.CountByCard(ctx, card.ID)
+		if err != nil {
+			return nil, err
+		}
+		j := model.WordCardJSON{
+			Deck: card.Deck, State: states[card.Schedule.State], Lapses: card.Schedule.Lapses,
+			Reviews: reviews, Paused: paused,
+		}
+		if card.Schedule.State != fsrs.New {
+			due := card.Schedule.Due
+			j.Due = &due
+		}
+		list = append(list, j)
+	}
+	return list, nil
+}
+
+// deleteCards deletes the Word's Cards and their Reviews, Reviews first, so
+// that a delete or merge stopped halfway still finds the Cards when run again.
+func (s *WordsService) deleteCards(ctx context.Context, wordID string) error {
+	cards, err := s.cards.GetManyByWord(ctx, wordID)
+	if err != nil {
+		return err
+	}
+	ids := make([]string, len(cards))
+	for i, card := range cards {
+		ids[i] = card.ID
+	}
+	if err := s.reviews.DeleteByCards(ctx, ids); err != nil {
+		return err
+	}
+	return s.cards.DeleteByWord(ctx, wordID)
 }
 
 // wordLinkJSONs returns wordLinks as the Word page shows them, each with the other
@@ -135,7 +188,8 @@ func (s *WordsService) Tools() []coremodel.Tool {
 		Name: "japanese_get_word",
 		Description: "Gets the stored Words with an id, or with a spelling or reading (\"word\" matches either), " +
 			"with every field: reading, Spanish meaning, type, Group, Word Tags, notes, example sentences, " +
-			"Word Links (with the other Word's spelling, reading, Spanish meaning and Group), Hints, and the Kanji in its spelling. " +
+			"Word Links (with the other Word's spelling, reading, Spanish meaning and Group), Hints, the Kanji in its spelling, " +
+			"and its Cards, one per Deck: state, due, lapses (how often it was forgotten), leech, reviews and paused. No Tool changes a Card's schedule. " +
 			"Use it to see whether a Word is already stored before adding it. Answers {\"words\": [...]}, empty if none match.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{` +
 			`"id":{"type":"string","description":"A Word's id."},` +
@@ -238,7 +292,7 @@ func (s *WordsService) Tools() []coremodel.Tool {
 		Handle: s.removeHintTool,
 	}, {
 		Name: "japanese_delete_word",
-		Description: "Deletes a Word and every Word Link to it, on every other Word. It can't be undone: ask the Owner first. " +
+		Description: "Deletes a Word, every Word Link to it, on every other Word, and its Cards with their Reviews. It can't be undone: ask the Owner first. " +
 			"To keep what a duplicate holds, use japanese_merge_words instead.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}`),
 		Destructive: true,
@@ -248,6 +302,7 @@ func (s *WordsService) Tools() []coremodel.Tool {
 		Description: "Merges two Words that are the same: keeps one and deletes the other. Merge first, then set the kept Word's " +
 			"fields with japanese_update_word, which can only take the removed Word's spelling and reading once it is gone. The removed Word's Word Links and Hints move to the kept one, except those it already has " +
 			"and any link between the two; Word Links on other Words that pointed at the removed Word now point at the kept one. " +
+			"The removed Word's Cards and their Reviews are deleted; the kept Word keeps its own. " +
 			"It can't be undone: ask the Owner first. Answers the kept Word as it is now.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{` +
 			`"keep":{"type":"string","description":"The id of the Word that stays."},` +
@@ -280,6 +335,9 @@ func (s *WordsService) deleteWordTool(ctx context.Context, arguments json.RawMes
 		return nil, err
 	}
 	if err := s.words.RemoveWordLinksTo(ctx, word.ID); err != nil {
+		return nil, err
+	}
+	if err := s.deleteCards(ctx, word.ID); err != nil {
 		return nil, err
 	}
 	if err := s.words.Delete(ctx, word.ID); err != nil {
@@ -324,6 +382,10 @@ func (s *WordsService) mergeWordsTool(ctx context.Context, arguments json.RawMes
 		}
 	}
 	if err := s.words.RepointWordLinks(ctx, remove.ID, keep.ID); err != nil {
+		return nil, err
+	}
+	// The Word kept keeps its own Cards; the removed Word's go with it.
+	if err := s.deleteCards(ctx, remove.ID); err != nil {
 		return nil, err
 	}
 	if err := s.words.Delete(ctx, remove.ID); err != nil {

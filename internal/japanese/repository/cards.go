@@ -112,6 +112,27 @@ func (r cards) GetAll(ctx context.Context) ([]model.Card, error) {
 	return list, nil
 }
 
+func (r cards) GetManyByWord(ctx context.Context, wordID string) ([]model.Card, error) {
+	cursor, err := r.collection.Find(ctx, bson.D{{Key: "wordId", Value: wordID}}, options.Find().SetSort(bson.D{{Key: "deck", Value: -1}}))
+	if err != nil {
+		return nil, err
+	}
+	var docs []cardDocument
+	if err := cursor.All(ctx, &docs); err != nil {
+		return nil, err
+	}
+	list := make([]model.Card, len(docs))
+	for i, d := range docs {
+		list[i] = d.card()
+	}
+	return list, nil
+}
+
+func (r cards) DeleteByWord(ctx context.Context, wordID string) error {
+	_, err := r.collection.DeleteMany(ctx, bson.D{{Key: "wordId", Value: wordID}})
+	return err
+}
+
 func (r cards) GetOneByID(ctx context.Context, id string) (model.Card, error) {
 	oid, err := bson.ObjectIDFromHex(id)
 	if err != nil {

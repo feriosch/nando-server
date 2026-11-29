@@ -96,7 +96,7 @@ func NewJapaneseModule(ctx context.Context, db *mongo.Database, core coremodel.C
 		coreutils.Trigger{URL: cfg.WordRequestsTriggerURL, Token: cfg.WordRequestsTriggerToken, Env: "WORD_REQUESTS_TRIGGER"}, core.Now)
 	return &Module{
 		search:        service.NewSearch(words, kanji),
-		words:         service.NewWords(words, repository.NewGroups(db), kanji),
+		words:         service.NewWords(words, repository.NewGroups(db), kanji, cards, reviews),
 		kanji:         service.NewKanji(kanji, repository.NewIrregularComponents(db), words),
 		anki:          service.NewAnki(words, core),
 		reviews:       service.NewReviews(words, cards, reviews, repository.NewDecks(db), settings, core),

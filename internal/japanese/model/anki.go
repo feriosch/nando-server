@@ -81,6 +81,14 @@ type AnkiOtherWord struct {
 // jlptLevels are the JLPT Groups' keys and the level each is for.
 var jlptLevels = map[string]string{"jlpt_n3": "N3", "jlpt_n2": "N2", "jlpt_n1": "N1"}
 
+// StudiedForJLPT reports whether a Word in group with tags is studied for
+// the JLPT, and so has Cards: in a JLPT Group, or with the jlpt_n1 Word Tag.
+// It is the same rule as the words repository's jlptDeckFilter; change both.
+func StudiedForJLPT(group string, tags []string) bool {
+	_, jlpt := jlptLevels[group]
+	return jlpt || slices.Contains(tags, "jlpt_n1")
+}
+
 // JLPTGroups are the keys of the JLPT Groups.
 func JLPTGroups() []string {
 	return slices.Sorted(maps.Keys(jlptLevels))

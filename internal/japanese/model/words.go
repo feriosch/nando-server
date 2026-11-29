@@ -253,6 +253,8 @@ type WordJSON struct {
 	WordLinks []WordLinkJSON `json:"wordLinks"`
 	Hints     []HintJSON     `json:"hints"`
 	Kanji     []KanjiRowJSON `json:"kanji"`
+	// Cards are its Cards, [] for a Word never studied for the JLPT.
+	Cards []WordCardJSON `json:"cards"`
 }
 
 // SentenceJSON is an example sentence as the Word page shows it.
