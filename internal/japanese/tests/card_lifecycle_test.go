@@ -41,14 +41,19 @@ func TestEditingAWordKeepsItsCardsSchedules(t *testing.T) {
 	n, phone := reviewing(t)
 	w := oldWord("一層", "いっそう", "aún más", "jlpt_n3")
 	n.store("words", w)
-	before := grade(phone, next(phone, "recognition").Card, "easy")
-	_ = before
+	grade(phone, next(phone, "recognition").Card, "easy")
+	before := cardsOf(t, phone, id(w))
 
 	callTool[wordJSON](t, phone.connect(), "japanese_update_word", map[string]any{"id": id(w), "spanish": "aún más, mucho más"})
 
 	cards := cardsOf(t, phone, id(w))
 	if c := cards["recognition"]; c.State != "review" || c.Reviews != 1 || c.Due == nil {
 		t.Errorf("recognition after an edit = %+v, want its review state and 1 Review kept", c)
+	}
+	for _, deck := range []string{"recognition", "production"} {
+		if !sameCard(cards[deck], before[deck]) {
+			t.Errorf("%s after an edit = %+v, want as before: %+v", deck, cards[deck], before[deck])
+		}
 	}
 }
 
@@ -146,6 +151,15 @@ func TestAMergeKeepsTheKeptWordsCardsAndDeletesTheRemovedOnes(t *testing.T) {
 	}
 	if kept := cardsOf(t, phone, id(keep)); !sameCard(kept["recognition"], keptBefore["recognition"]) {
 		t.Errorf("kept Word's recognition card = %+v, want as before: %+v", kept["recognition"], keptBefore["recognition"])
+	}
+
+	// Merging again is refused, and leaves the kept Word's Cards and Reviews as they are.
+	toolFails(t, session, "japanese_merge_words", map[string]any{"keep": id(keep), "remove": id(remove)})
+	if got := n.count("reviews", bson.M{}); got != 1 {
+		t.Errorf("reviews after merging again = %d, want the kept Word's 1", got)
+	}
+	if kept := cardsOf(t, phone, id(keep)); !sameCard(kept["recognition"], keptBefore["recognition"]) {
+		t.Errorf("kept Word's recognition card after merging again = %+v, want as before: %+v", kept["recognition"], keptBefore["recognition"])
 	}
 }
 

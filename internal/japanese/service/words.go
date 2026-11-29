@@ -188,7 +188,8 @@ func (s *WordsService) Tools() []coremodel.Tool {
 		Name: "japanese_get_word",
 		Description: "Gets the stored Words with an id, or with a spelling or reading (\"word\" matches either), " +
 			"with every field: reading, Spanish meaning, type, Group, Word Tags, notes, example sentences, " +
-			"Word Links (with the other Word's spelling, reading, Spanish meaning and Group), Hints, and the Kanji in its spelling. " +
+			"Word Links (with the other Word's spelling, reading, Spanish meaning and Group), Hints, the Kanji in its spelling, " +
+			"and its Cards, one per Deck: state, due, lapses (how often it was forgotten), leech, reviews and paused. No Tool changes a Card's schedule. " +
 			"Use it to see whether a Word is already stored before adding it. Answers {\"words\": [...]}, empty if none match.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{` +
 			`"id":{"type":"string","description":"A Word's id."},` +
@@ -291,7 +292,7 @@ func (s *WordsService) Tools() []coremodel.Tool {
 		Handle: s.removeHintTool,
 	}, {
 		Name: "japanese_delete_word",
-		Description: "Deletes a Word and every Word Link to it, on every other Word. It can't be undone: ask the Owner first. " +
+		Description: "Deletes a Word, every Word Link to it, on every other Word, and its Cards with their Reviews. It can't be undone: ask the Owner first. " +
 			"To keep what a duplicate holds, use japanese_merge_words instead.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}`),
 		Destructive: true,
@@ -301,6 +302,7 @@ func (s *WordsService) Tools() []coremodel.Tool {
 		Description: "Merges two Words that are the same: keeps one and deletes the other. Merge first, then set the kept Word's " +
 			"fields with japanese_update_word, which can only take the removed Word's spelling and reading once it is gone. The removed Word's Word Links and Hints move to the kept one, except those it already has " +
 			"and any link between the two; Word Links on other Words that pointed at the removed Word now point at the kept one. " +
+			"The removed Word's Cards and their Reviews are deleted; the kept Word keeps its own. " +
 			"It can't be undone: ask the Owner first. Answers the kept Word as it is now.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{` +
 			`"keep":{"type":"string","description":"The id of the Word that stays."},` +

@@ -26,6 +26,14 @@ func NewReviews(ctx context.Context, db *mongo.Database) (model.ReviewsRepositor
 	if err != nil {
 		return nil, err
 	}
+	// A Card's Reviews are counted for its Word's page and deleted with it.
+	_, err = collection.Indexes().CreateOne(ctx, mongo.IndexModel{
+		Keys:    bson.D{{Key: "cardId", Value: 1}},
+		Options: options.Index().SetName("card"),
+	})
+	if err != nil {
+		return nil, err
+	}
 	return reviews{collection: collection}, nil
 }
 
