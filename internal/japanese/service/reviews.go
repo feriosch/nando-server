@@ -314,7 +314,7 @@ func (s *ReviewsService) standing(ctx context.Context) (standing, error) {
 		// a Production Card is new only once its Word was seen in Recognition.
 		showable := 0
 		for _, card := range d.cards {
-			if card.Schedule.State == fsrs.New && (deck == model.Recognition || st.seen[card.WordID]) {
+			if showableNew(card, st.seen) {
 				showable++
 			}
 		}
@@ -375,7 +375,7 @@ func nextCard(cards []model.Card, seen map[string]bool, showNew bool, day string
 		case fsrs.Review:
 			review = append(review, card)
 		case fsrs.New:
-			if card.Deck == model.Recognition || seen[card.WordID] {
+			if showableNew(card, seen) {
 				fresh = append(fresh, card)
 			}
 		}
@@ -403,6 +403,13 @@ func nextCard(cards []model.Card, seen map[string]bool, showNew bool, day string
 		}
 	}
 	return nil, nil
+}
+
+// showableNew is whether card is a new Card its Deck can show: any new
+// Recognition Card, and a new Production Card once its Word is in seen.
+// standing counts newLeft and nextCard picks Cards by it, so they agree.
+func showableNew(card model.Card, seen map[string]bool) bool {
+	return card.Schedule.State == fsrs.New && (card.Deck == model.Recognition || seen[card.WordID])
 }
 
 // newCardOrder orders new Cards: those of Words added in the last
