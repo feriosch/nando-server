@@ -53,13 +53,14 @@ type reviewDocument struct {
 	// Before is the Card's schedule and first Review Day before the grade.
 	Before               scheduleDocument `bson:"before"`
 	BeforeFirstReviewDay string           `bson:"beforeFirstReviewDay,omitempty"`
+	BeforeLeech          bool             `bson:"beforeLeech,omitempty"`
 }
 
 func (r reviews) Insert(ctx context.Context, review model.Review) (string, error) {
 	doc := reviewDocument{
 		ID: bson.NewObjectID(), CardID: review.CardID, Deck: string(review.Deck), Grade: int(review.Grade),
 		At: review.At, ReviewDay: review.ReviewDay, Before: toScheduleDocument(review.Before.Schedule),
-		BeforeFirstReviewDay: review.Before.FirstReviewDay,
+		BeforeFirstReviewDay: review.Before.FirstReviewDay, BeforeLeech: review.Before.Leech,
 	}
 	if _, err := r.collection.InsertOne(ctx, doc); err != nil {
 		return "", err
@@ -86,6 +87,7 @@ func (r reviews) GetOneByID(ctx context.Context, id string) (model.Review, error
 		ReviewDay: doc.ReviewDay,
 		Before: model.Card{
 			ID: doc.CardID, Deck: deck, Schedule: doc.Before.schedule(), FirstReviewDay: doc.BeforeFirstReviewDay,
+			Leech: doc.BeforeLeech,
 		},
 	}, nil
 }

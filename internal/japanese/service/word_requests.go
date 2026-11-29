@@ -21,6 +21,9 @@ import (
 type WordRequestsService struct {
 	requests model.WordRequestsRepository
 	words    model.WordsRepository
+	// cards are the Cards, whose Leech an improve can be asked for and
+	// clears once done.
+	cards model.CardsRepository
 	// scheduledTask wakes Claude when a Word Request is waiting for it.
 	scheduledTask *coreutils.ScheduledTask
 	now           func() time.Time
@@ -29,8 +32,9 @@ type WordRequestsService struct {
 // NewWordRequests returns the WordRequestsService, which reads the Words to
 // improve from words, wakes Claude with scheduledTask and reads the time
 // from now.
-func NewWordRequests(requests model.WordRequestsRepository, words model.WordsRepository, scheduledTask *coreutils.ScheduledTask, now func() time.Time) *WordRequestsService {
-	return &WordRequestsService{requests: requests, words: words, scheduledTask: scheduledTask, now: now}
+func NewWordRequests(requests model.WordRequestsRepository, words model.WordsRepository, cards model.CardsRepository,
+	scheduledTask *coreutils.ScheduledTask, now func() time.Time) *WordRequestsService {
+	return &WordRequestsService{requests: requests, words: words, cards: cards, scheduledTask: scheduledTask, now: now}
 }
 
 // WordRequestsQueue is the Word Requests as the queue the scheduled task
@@ -84,6 +88,9 @@ func (s *WordRequestsService) newWordRequest(r *http.Request, body model.NewWord
 			return request, badWordRequest("a word to add needs the Group it was found in, one of " + strings.Join(pickerGroups, ", "))
 		}
 		request.Group = body.Group
+		if body.Leech != "" {
+			return request, badWordRequest("leech is only for an improve")
+		}
 	case model.ImproveWord:
 		word, err := s.words.GetOneByID(r.Context(), body.WordID)
 		if errors.Is(err, coreutils.ErrNotFound) {
@@ -94,6 +101,20 @@ func (s *WordRequestsService) newWordRequest(r *http.Request, body model.NewWord
 		}
 		request.Text = word.Word
 		request.WordID = word.ID
+		if body.Leech != "" {
+			deck := model.Deck(body.Leech)
+			if !slices.Contains(model.Decks, deck) {
+				return request, badWordRequest(`leech must be "recognition" or "production"`)
+			}
+			cards, err := s.cards.GetManyByWord(r.Context(), word.ID)
+			if err != nil {
+				return request, err
+			}
+			if !slices.ContainsFunc(cards, func(c model.Card) bool { return c.Deck == deck && c.Leech }) {
+				return request, badWordRequest("the Word's " + body.Leech + " Card isn't a Leech")
+			}
+			request.Leeches = []model.Deck{deck}
+		}
 	default:
 		return request, badWordRequest(`kind must be "add" or "improve"`)
 	}
@@ -140,6 +161,16 @@ func (s *WordRequestsService) create(w http.ResponseWriter, r *http.Request) {
 	status := http.StatusOK
 	if created {
 		status = http.StatusCreated
+	} else if len(request.Leeches) > 0 && !slices.Contains(stored.Leeches, request.Leeches[0]) {
+		// An open improve asked for the Word takes on the Leech asked now,
+		// beside any it names already.
+		leeches := append(slices.Clone(stored.Leeches), request.Leeches[0])
+		stored, err = s.requests.Update(r.Context(), stored.ID, model.OpenStates,
+			model.WordRequestChanges{Leeches: &leeches, UpdatedAt: s.now()})
+		if err != nil {
+			coreutils.ServerError(w, err)
+			return
+		}
 	}
 	// Asking again wakes Claude too, so retrying after a failed wake works.
 	s.scheduledTask.Wake(r.Context())
@@ -178,6 +209,7 @@ func wordRequestJSON(request model.WordRequest) model.WordRequestJSON {
 		Answer:      utils.OrNull(request.Answer),
 		Summary:     utils.OrNull(request.Summary),
 		Suggestions: utils.OrEmptyList(request.Suggestions),
+		Leeches:     orNoDecks(request.Leeches),
 		Question:    utils.OrNull(request.Question),
 		Choices:     utils.OrEmptyList(request.Choices),
 	}
@@ -255,7 +287,8 @@ func (s *WordRequestsService) Tools() []coremodel.Tool {
 			"A Word Request the Owner has answered comes back with Claude's earlier question, its choices and the Owner's answer. " +
 			"Resolve it with japanese_resolve_word_request, then call this again for the next, until it answers none. " +
 			"A claim lasts 15 minutes. " +
-			"Answers {\"wordRequests\": [{\"id\", \"text\", \"kind\", \"group\", \"wordId\", \"question\", \"choices\", \"answer\"}]}, with one Word Request, or empty when none are waiting.",
+			"An improve asked from Leeches names, in leeches, the Decks (recognition, production) whose Cards the Owner keeps forgetting; resolving it done clears them. " +
+			"Answers {\"wordRequests\": [{\"id\", \"text\", \"kind\", \"group\", \"wordId\", \"question\", \"choices\", \"answer\", \"leeches\"}]}, with one Word Request, or empty when none are waiting.",
 		InputSchema: json.RawMessage(`{"type":"object"}`),
 		Handle:      s.listTool,
 	}, {
@@ -324,6 +357,16 @@ func (s *WordRequestsService) resolveTool(ctx context.Context, arguments json.Ra
 		if err == nil && asked.Kind == model.ImproveWord && asked.WordID != args.WordID {
 			return nil, fmt.Errorf("this Word Request improves the Word %s (%s): done names that wordId; suggest changes to other Words instead", asked.WordID, asked.Text)
 		}
+		// The Leeches Claude was shown clear before the Word Request is
+		// done, so that a failure here leaves it working for Claude to
+		// resolve again. One asked for after Claude took it stays flagged.
+		if err == nil && asked.State == model.Working && asked.Kind == model.ImproveWord {
+			for _, deck := range asked.ShownLeeches {
+				if err := s.cards.ClearLeech(ctx, asked.WordID, deck); err != nil {
+					return nil, err
+				}
+			}
+		}
 		changes.Summary = &summary
 		changes.WordID = &args.WordID
 		changes.Suggestions = &suggestions
@@ -386,6 +429,7 @@ func (s *WordRequestsService) listTool(ctx context.Context, _ json.RawMessage) (
 			Question: utils.OrNull(request.Question),
 			Choices:  utils.OrEmptyList(request.Choices),
 			Answer:   utils.OrNull(request.Answer),
+			Leeches:  orNoDecks(request.Leeches),
 		})
 	}
 	if len(claimed) == 0 {
@@ -448,4 +492,12 @@ func (s *WordRequestsService) DueNotifications(ctx context.Context, slot time.Ti
 // Owner is notified once per round.
 func wordRequestNotificationID(request model.WordRequest) string {
 	return fmt.Sprintf("japanese:word-request:%s:%s:%d", request.ID, request.State, request.UpdatedAt.UnixMilli())
+}
+
+// orNoDecks is decks, or [] for none.
+func orNoDecks(decks []model.Deck) []model.Deck {
+	if decks == nil {
+		return []model.Deck{}
+	}
+	return decks
 }

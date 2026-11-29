@@ -33,6 +33,22 @@ type Card struct {
 	// FirstReviewDay is the Review Day it was first reviewed on, "YYYY-MM-DD",
 	// or "" while it is new. New Cards are counted against a Deck's limit by it.
 	FirstReviewDay string
+	// Leech is whether it is a Leech: flagged when its lapses reach 8, 12,
+	// 16 and so on, until Claude has improved its Word for it.
+	Leech bool
+}
+
+// leechFirst is how many times a Card is forgotten before it is a Leech,
+// and leechEvery how many more each time after.
+const (
+	leechFirst = 8
+	leechEvery = 4
+)
+
+// BecomesLeech reports whether a grade that took a Card from lapsesBefore to
+// lapsesAfter makes it a Leech: at 8 lapses, then at 12, 16 and so on.
+func BecomesLeech(lapsesBefore, lapsesAfter uint64) bool {
+	return lapsesAfter > lapsesBefore && lapsesAfter >= leechFirst && (lapsesAfter-leechFirst)%leechEvery == 0
 }
 
 // CardsRepository reads and writes the cards collection.
@@ -45,8 +61,10 @@ type CardsRepository interface {
 	// Card in that Deck, checked by a unique index so that it holds when
 	// two requests insert at once.
 	InsertMany(ctx context.Context, cards []Card) error
-	// Save replaces the Card's Schedule and FirstReviewDay.
+	// Save replaces the Card's Schedule, FirstReviewDay and Leech.
 	Save(ctx context.Context, card Card) error
+	// ClearLeech unflags the Word's Card in deck as a Leech.
+	ClearLeech(ctx context.Context, wordID string, deck Deck) error
 	// GetManyByWord returns the Word's Cards, Recognition first.
 	GetManyByWord(ctx context.Context, wordID string) ([]Card, error)
 	// DeleteByWord deletes the Word's Cards.
@@ -65,6 +83,15 @@ type CardJSON struct {
 	Grades map[string]GradeJSON `json:"grades"`
 	Front  CardSideJSON         `json:"front"`
 	Back   CardSideJSON         `json:"back"`
+	// Leech is null unless the Card is a Leech.
+	Leech *LeechJSON `json:"leech"`
+}
+
+// LeechJSON is a Leech's flag on a Card to review.
+type LeechJSON struct {
+	// WordRequest is the open improve Word Request for this Leech, or null
+	// while none was asked for.
+	WordRequest *string `json:"wordRequest"`
 }
 
 // GradeJSON is when a grade would make a Card due next.

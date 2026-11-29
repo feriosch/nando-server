@@ -30,6 +30,13 @@ type cardJSON struct {
 	Grades map[string]gradeJSON `json:"grades"`
 	Front  cardSideJSON         `json:"front"`
 	Back   cardSideJSON         `json:"back"`
+	Leech  *leechJSON           `json:"leech"`
+}
+
+// leechJSON is a Leech's flag on a Card: the open improve Word Request for
+// it, if one was asked for.
+type leechJSON struct {
+	WordRequest *string `json:"wordRequest"`
 }
 
 type gradeJSON struct {

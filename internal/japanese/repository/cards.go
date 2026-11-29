@@ -41,6 +41,7 @@ type cardDocument struct {
 	Deck           string           `bson:"deck"`
 	Schedule       scheduleDocument `bson:"schedule"`
 	FirstReviewDay string           `bson:"firstReviewDay,omitempty"`
+	Leech          bool             `bson:"leech,omitempty"`
 }
 
 // scheduleDocument is a Card's FSRS state as it is stored.
@@ -75,7 +76,7 @@ func (d scheduleDocument) schedule() fsrs.Card {
 func toCardDocument(card model.Card) (cardDocument, error) {
 	doc := cardDocument{
 		WordID: card.WordID, Deck: string(card.Deck), Schedule: toScheduleDocument(card.Schedule),
-		FirstReviewDay: card.FirstReviewDay,
+		FirstReviewDay: card.FirstReviewDay, Leech: card.Leech,
 	}
 	if card.ID == "" {
 		doc.ID = bson.NewObjectID()
@@ -92,7 +93,7 @@ func toCardDocument(card model.Card) (cardDocument, error) {
 func (d cardDocument) card() model.Card {
 	return model.Card{
 		ID: d.ID.Hex(), WordID: d.WordID, Deck: model.Deck(d.Deck), Schedule: d.Schedule.schedule(),
-		FirstReviewDay: d.FirstReviewDay,
+		FirstReviewDay: d.FirstReviewDay, Leech: d.Leech,
 	}
 }
 
@@ -110,6 +111,12 @@ func (r cards) GetAll(ctx context.Context) ([]model.Card, error) {
 		list[i] = d.card()
 	}
 	return list, nil
+}
+
+func (r cards) ClearLeech(ctx context.Context, wordID string, deck model.Deck) error {
+	_, err := r.collection.UpdateOne(ctx, bson.D{{Key: "wordId", Value: wordID}, {Key: "deck", Value: string(deck)}},
+		bson.D{{Key: "$set", Value: bson.D{{Key: "leech", Value: false}}}})
+	return err
 }
 
 func (r cards) GetManyByWord(ctx context.Context, wordID string) ([]model.Card, error) {
@@ -188,7 +195,7 @@ func (r cards) Save(ctx context.Context, card model.Card) error {
 	if err != nil {
 		return err
 	}
-	set := bson.D{{Key: "schedule", Value: doc.Schedule}}
+	set := bson.D{{Key: "schedule", Value: doc.Schedule}, {Key: "leech", Value: doc.Leech}}
 	update := bson.D{{Key: "$set", Value: set}}
 	if card.FirstReviewDay == "" {
 		update = append(update, bson.E{Key: "$unset", Value: bson.D{{Key: "firstReviewDay", Value: ""}}})

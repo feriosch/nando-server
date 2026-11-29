@@ -54,8 +54,14 @@ type WordRequest struct {
 	Suggestions []string
 	Question    string
 	Choices     []string
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	// Leeches are the Decks of the Word's Cards the Owner keeps forgetting,
+	// for an ImproveWord asked from Leeches.
+	Leeches []Deck
+	// ShownLeeches are the Leeches a Claude run was shown when it last
+	// claimed it: done clears only these.
+	ShownLeeches []Deck
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
 }
 
 // WordRequestJSON is a Word Request as the API writes it.
@@ -72,6 +78,8 @@ type WordRequestJSON struct {
 	Suggestions []string `json:"suggestions"`
 	Question    *string  `json:"question"`
 	Choices     []string `json:"choices"`
+	// Leeches are the Decks of the Leeches this improve is for, [] if none.
+	Leeches []Deck `json:"leeches"`
 }
 
 // ClaimedWordRequestsJSON is what japanese_list_word_requests answers: the
@@ -91,6 +99,8 @@ type ClaimedWordRequestJSON struct {
 	Question *string  `json:"question"`
 	Choices  []string `json:"choices"`
 	Answer   *string  `json:"answer"`
+	// Leeches are the Decks the Owner keeps forgetting the Word in, [] if none.
+	Leeches []Deck `json:"leeches"`
 }
 
 // NewWordRequestJSON is the body of a new Word Request.
@@ -99,6 +109,8 @@ type NewWordRequestJSON struct {
 	Kind   string `json:"kind"`
 	Group  string `json:"group"`
 	WordID string `json:"wordId"`
+	// Leech names, for an improve, the Deck of the Word's Leech.
+	Leech string `json:"leech"`
 }
 
 // WordRequestChanges are the fields an update sets on a Word Request; a nil
@@ -113,6 +125,7 @@ type WordRequestChanges struct {
 	Question    *string
 	Choices     *[]string
 	DismissedAt *time.Time
+	Leeches     *[]Deck
 	UpdatedAt   time.Time
 }
 
@@ -151,6 +164,9 @@ type WordRequestsRepository interface {
 	// GetOneByID returns the Word Request with id, or Core's
 	// utils.ErrNotFound.
 	GetOneByID(ctx context.Context, id string) (WordRequest, error)
+	// GetOpenImprove returns the open Word Request improving the Word with
+	// wordID, or Core's utils.ErrNotFound.
+	GetOpenImprove(ctx context.Context, wordID string) (WordRequest, error)
 	// GetListed returns, newest first, the Word Requests the Owner hasn't
 	// dismissed that are open or finished (Done or Failed) after
 	// finishedAfter.
