@@ -237,11 +237,11 @@ Travel's Notifications ask the Travel Assistant for work (ADR 0009, ADR 0013): e
 
 ## Routes
 
-Every route is a `GET`. Prices are JPY per person unless named `total`; a Fare is as in [Fare Checks and Fares](#fare-checks-and-fares), a Price Verdict as in [Price Verdicts](#price-verdicts).
+Every route is a `GET`. Prices are JPY per person unless named `total`; a Fare is as in [Fare Checks and Fares](#fare-checks-and-fares), a Stay as in [Stays](#stays), a Price Verdict as in [Price Verdicts](#price-verdicts). A **Trip Total** is `{total, fare, stay}`: a Fare, a Stay for its dates, and what they cost together for the Party. Only Stays that meet the Trip's Stay Standard make one, and every Trip Total below is `null` for a Trip without `stays`.
 
 ### `GET /api/travel/trips`
 
-`200`: every Trip, Watching ones first, each group by name. For each Party: `best`, its best Fare now, the cheapest found in the last 7 days; `sinceLastWeek`, this week's best per person less last week's; `targetFare`; and `verdictLevel`, its latest Price Verdict's level. Each is `null` when there is none.
+`200`: every Trip, Watching ones first, each group by name. For each Party: `best`, its best Fare now, the cheapest found in the last 7 days; `sinceLastWeek`, this week's best per person less last week's; `targetFare`; `verdictLevel`, its latest Price Verdict's level; and `bestTripTotal`, its best Trip Total now, whose Stay was found in the last 7 days. Each is `null` when there is none.
 
 ```json
 {
@@ -253,7 +253,8 @@ Every route is a `GET`. Prices are JPY per person unless named `total`; a Fare i
       "destinations": ["BBB"],
       "status": "watching",
       "parties": [
-        {"key": "owner", "adults": 1, "best": {"…": "a Fare"}, "sinceLastWeek": -10000, "targetFare": 110000, "verdictLevel": "low"}
+        {"key": "owner", "adults": 1, "best": {"…": "a Fare"}, "sinceLastWeek": -10000, "targetFare": 110000, "verdictLevel": "low",
+         "bestTripTotal": {"total": 480461, "fare": {"…": "a Fare"}, "stay": {"…": "a Stay"}}}
       ]
     }
   ]
@@ -262,11 +263,11 @@ Every route is a `GET`. Prices are JPY per person unless named `total`; a Fare i
 
 ### `GET /api/travel/trips/{id}`
 
-`200`: the Trip, as the Tools answer it, and for each Party:
+`200`: the Trip, as the Tools answer it, with its `stays` and `stayStandard`, and for each Party:
 
 - `history`: `[{day, perPerson}]`, the best per person on each Day Fares were found, oldest first: the line chart.
-- `byWeek`: `[{week, fare}]`, the cheapest Fare departing in each week, by its Monday: the heat map.
-- `top`: the 3 cheapest itineraries found in the last 7 days.
+- `byWeek`: `[{week, fare, tripTotal}]`, the cheapest Fare departing in each week, by its Monday, and the cheapest Trip Total departing then, or `null`: the heat map.
+- `top`: the 3 cheapest itineraries found in the last 7 days, each a Fare with its `stays`: its best 3 Stays, each with its `tripTotal`, the cheapest Trip Total first (`[]` when none meets the Stay Standard, `null` for a Trip without Stays).
 - `bestSingleTicket`: the cheapest current Fare on one ticket, to show beside one on Separate Tickets, or `null`.
 - `verdicts`: its latest 5 Price Verdicts, newest first.
 - `targetFare`: or `null`.
@@ -275,10 +276,11 @@ Every route is a `GET`. Prices are JPY per person unless named `total`; a Fare i
 
 ### `GET /api/travel/cards`
 
-`200`: one Home Card per Watching Trip, by name: the cheaper Party's best per person now (found in the last 7 days), which Party, and its `trend`, this week's best against last week's, (`down`, `flat` or `up`). `party`, `perPerson` and `trend` are `null` without a Fare, `trend` also without a best last week.
+`200`: one Home Card per Watching Trip, by name: the cheaper Party's best per person now (found in the last 7 days), which Party, and its `trend`, this week's best against last week's, (`down`, `flat` or `up`). `party`, `perPerson` and `trend` are `null` without a Fare, `trend` also without a best last week. `bestTripTotal` is that Party's best Trip Total now, as in the list of Trips, or `null`.
 
 ```json
-{"cards": [{"tripId": "6af05d493ea403a78bf5997b", "name": "Beach week", "party": "owner", "perPerson": 120000, "trend": "down"}]}
+{"cards": [{"tripId": "6af05d493ea403a78bf5997b", "name": "Beach week", "party": "owner", "perPerson": 120000, "trend": "down",
+            "bestTripTotal": {"total": 480461, "fare": {"…": "a Fare"}, "stay": {"…": "a Stay"}}}]}
 ```
 
 ### `GET /api/travel/settings`
