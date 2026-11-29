@@ -227,10 +227,18 @@ type FareStatsJSON struct {
 	Top          []FareJSON     `json:"top"`
 	// TargetFare is the Party's Target Fare per person, or null.
 	TargetFare *int `json:"targetFare"`
+	// LowestTripTotal, TripTotalThisWeek and TripTotalLastWeek are like
+	// LowestEver, BestThisWeek and BestLastWeek for Trip Totals, by when
+	// their Stay was found, each null for a Trip without Stays.
+	LowestTripTotal   *TripTotalJSON `json:"lowestTripTotal"`
+	TripTotalThisWeek *TripTotalJSON `json:"tripTotalThisWeek"`
+	TripTotalLastWeek *TripTotalJSON `json:"tripTotalLastWeek"`
 }
 
-// WeekFareJSON is the cheapest Fare departing in a week, by its Monday.
+// WeekFareJSON is the cheapest Fare departing in a week, by its Monday, and
+// the cheapest Trip Total departing then, or null.
 type WeekFareJSON struct {
-	Week string   `json:"week"`
-	Fare FareJSON `json:"fare"`
+	Week      string         `json:"week"`
+	Fare      FareJSON       `json:"fare"`
+	TripTotal *TripTotalJSON `json:"tripTotal"`
 }

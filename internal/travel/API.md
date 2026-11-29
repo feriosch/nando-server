@@ -1,6 +1,6 @@
 # Travel API
 
-The Travel Module watches flight prices for the Owner's Trips, through the Travel Assistant ([ADR 0013](../../docs/adr/0013-travel-watches-fares-through-the-travel-assistant.md)). The Travel Assistant reads and writes everything through the Module's [Tools](#tools), over the Owner's Connector. The web app only reads Travel, through the [routes](#routes) under `/api/travel/`, which, like all of `/api/`, need a valid Session cookie (see [Core's API](../core/API.md)). Errors are a status code with a short plain-text message.
+The Travel Module watches flight prices for the Owner's Trips, and the prices of places to stay for those that need one, through the Travel Assistant ([ADR 0013](../../docs/adr/0013-travel-watches-fares-through-the-travel-assistant.md), [ADR 0016](../../docs/adr/0016-travel-watches-stays-too.md)). The Travel Assistant reads and writes everything through the Module's [Tools](#tools), over the Owner's Connector. The web app only reads Travel, through the [routes](#routes) under `/api/travel/`, which, like all of `/api/`, need a valid Session cookie (see [Core's API](../core/API.md)). Errors are a status code with a short plain-text message.
 
 The repo is public, so nothing here names a real Trip, place, date or person. Those are the Owner's data, held only in the `travel` database.
 
@@ -53,7 +53,12 @@ A Trip is a journey the Owner may take: a round trip from `origins` to `destinat
   "parties": [{"key": "owner", "adults": 1}, {"key": "with_companion", "adults": 2}],
   "status": "watching",
   "statusChangedOn": "2026-11-22",
-  "notes": ""
+  "notes": "",
+  "stays": true,
+  "stayStandard": {
+    "minStars": 4, "minScore": 8.2, "minReviews": 1000, "freeCancellation": true,
+    "areas": "near the beach", "propertyTypes": "hotels", "mustHaves": ["a pool"], "niceToHaves": ["a sea view", "breakfast"]
+  }
 }
 ```
 
@@ -69,6 +74,10 @@ A Trip is a journey the Owner may take: a round trip from `origins` to `destinat
 - `status`: `watching`, `booked` or `dropped`, since `statusChangedOn`, a Day in the Owner Time Zone. Only a Watching Trip is searched.
 - `notes`: free text the Travel Assistant keeps for itself.
 - `targetFares`: `[{party, perPerson, agreedOn}]`, at most one per Party: the price per person, in JPY, below which the Owner wants to hear, and the Day they agreed it. Only `travel_set_target_fare` sets it, and removing a Party from the Trip clears that Party's, so adding it again needs the Owner's agreement again.
+- `stays`: whether the Trip needs a place to stay, so [Stays](#stays) are found for its Fares: `false` until changed.
+- `stayStandard`: the bar the Trip's Stays must meet. Only the fields sent change, and everything starts empty or 0, so nothing is refused until it is set.
+  - Nando refuses a Stay below `minStars` (0 to 5, in halves), `minScore` (a review score out of 10, in tenths) or `minReviews` (0 or more), or without free cancellation when `freeCancellation` is `true`.
+  - `areas`, `propertyTypes`, `mustHaves` and `niceToHaves` are free text, which the Travel Assistant applies and Nando can't check. A nice-to-have is never required: the Travel Assistant shows what it adds.
 
 ## Fare Checks and Fares
 
@@ -122,6 +131,55 @@ A **Fare** is one priced round trip found for a Watching Trip and one of its Par
 - `bookingUrl`: an `https://` link, or empty.
 - `leaveNeeded`: needed on a `with_companion` Fare, and only there: the Companion's days off, and with the remote days the settings allow (`0 ≤ withRemoteDays ≤ days`). The Travel Assistant works it out from their calendars; Nando never reads them.
 
+## Stays
+
+A **Stay** is one priced place to stay, found in a Fare Check for the dates of one Fare of a Watching Trip with `stays` on: one property, in one room type and rate, for one room for the Fare's Party. The same property's room with a better view is a second Stay. Stays are kept as long as their Trip.
+
+```json
+{
+  "id": "6af05d493ea403a78bf5997f",
+  "fareId": "6af05d493ea403a78bf5997d",
+  "tripId": "6af05d493ea403a78bf5997b",
+  "party": "with_companion",
+  "checkId": "6af05d493ea403a78bf5997c",
+  "foundAt": "2026-11-22T12:06:00Z",
+  "source": "slicktrip",
+  "propertyId": "p-123",
+  "propertyName": "Hotel One",
+  "area": "near the beach",
+  "stars": 4,
+  "score": 8.5,
+  "reviews": 2400,
+  "roomType": "Standard King",
+  "breakfastIncluded": false,
+  "freeCancellationUntil": "2027-05-05T23:59:00Z",
+  "extras": ["a sea view"],
+  "checkIn": "2027-05-12",
+  "checkOut": "2027-05-19",
+  "nights": 7,
+  "currency": "JPY",
+  "sourceTotal": 200000,
+  "sourceIncludes": "no",
+  "estimatedTotal": 260000,
+  "taxes": 37000,
+  "resortFee": 23000,
+  "estimated": true,
+  "bookingUrl": "https://stays.example.com/1",
+  "tripTotal": 480461
+}
+```
+
+- `source`: `slicktrip`, `booking`, `expedia` or `other`. `propertyId` is the property's ID there, to price it again.
+- `propertyName`: needed. `stars`: 0 to 5. `score`: a review score out of 10; a source on 5 points is doubled. `reviews`: 0 or more.
+- `freeCancellationUntil`: RFC 3339, or `null` when the rate can't be cancelled for free.
+- `extras`: the nice-to-haves of the Stay Standard it has.
+- `checkIn`, `checkOut`: the nights at the destination. `checkOut` is the Fare's `returnDate`, and `checkIn` the Day its outbound lands: from the Day before its `departDate` (when the Owner asks to have the room on landing) to the Day after. Nando works out `nights`.
+- `sourceTotal`: JPY, more than 0, for the whole stay, as the source shows it. `sourceIncludes`: whether it includes taxes, `yes`, `no` or `unclear`.
+- `estimatedTotal`: the full cost, at least `sourceTotal`, with `taxes` and `resortFee` its parts the Travel Assistant added (JPY, or `null`). Nando sets `estimated` when it is more than `sourceTotal`. Compare a Stay only with its own source's history: sources disagree on what their price includes.
+- `bookingUrl`: an `https://` link, or empty.
+- `tripTotal`: the **Trip Total**, the Fare's `total` plus `estimatedTotal`, as read.
+- A Stay must meet its Trip's `stayStandard` when recorded. After the Trip changes, a Stay that no longer fits it stays stored, but the lists and stats leave it out until it fits again: when its Fare no longer fits, when `stays` is turned off, or when it is below a raised Stay Standard.
+
 ## Price Verdicts
 
 A **Price Verdict** is Google's judgement of a Trip's Party's price on some dates, from Google Flights. Nando fetches it itself, through SerpApi, with a key that never leaves the server ([ADR 0013](../../docs/adr/0013-travel-watches-fares-through-the-travel-assistant.md)). Prices are JPY, for the whole Party.
@@ -166,7 +224,7 @@ A **Fare Alert** is the Travel Assistant's message to the Owner about a Fare wor
 }
 ```
 
-- `reasons`: at least one, each once: `lowest_seen`, `low_verdict`, `big_drop`, `below_target` or `ending_soon`.
+- `reasons`: at least one, each once: `lowest_seen`, `low_verdict`, `big_drop`, `below_target`, `ending_soon` or `lowest_trip_total`. `lowest_trip_total`, the lowest Trip Total seen, is only for a Fare of a Trip with `stays` on that has a Stay which fits.
 - `urgent`: whether it went at once, outside the day's one Travel message.
 
 ## Notifications
@@ -240,7 +298,8 @@ Each Tool answers JSON. A Tool refuses what it can't do with a message saying wh
 | `travel_get_trip` | `id` | Answers the Trip |
 | `travel_list_fare_alerts` | `tripId`, `party`; `since` (RFC 3339; 30 days ago when left out) | Answers `{alerts}`, the Fare Alerts sent since then, newest first |
 | `travel_list_price_verdicts` | `tripId`, `party` | Answers `{verdicts}`, the latest 20 fetched, newest first |
-| `travel_fare_stats` | `tripId`, `party` | Answers what that Party's Fares say: `lowestEver`; `bestThisWeek` and `bestLastWeek`, by when they were found, weeks running Monday to Sunday in the Owner Time Zone (each `null` when there is none); `byWeek`, `[{week, fare}]`, the cheapest Fare departing in each week, by its Monday; `top`, the 3 cheapest itineraries found in the last 7 days, each once however many checks found it; and `targetFare`, the Party's Target Fare per person, or `null` |
+| `travel_fare_stats` | `tripId`, `party` | Answers what that Party's Fares say: `lowestEver`; `bestThisWeek` and `bestLastWeek`, by when they were found, weeks running Monday to Sunday in the Owner Time Zone (each `null` when there is none); `byWeek`, `[{week, fare}]`, the cheapest Fare departing in each week, by its Monday; `top`, the 3 cheapest itineraries found in the last 7 days, each once however many checks found it; `targetFare`, the Party's Target Fare per person, or `null`; and, for a Trip with `stays` on, `lowestTripTotal`, `tripTotalThisWeek` and `tripTotalLastWeek`, by when their Stay was found, each `{total, fare, stay}` or `null` (always `null` without Stays), and each `byWeek` entry's `tripTotal`, the cheapest Trip Total departing that week, or `null` |
+| `travel_list_stays` | `fareId`, or `tripId` and `party` | Answers `{stays}`, that Fare's or Party's Stays that fit today, each with its `tripTotal`, the cheapest Trip Total first |
 
 ### Write
 
@@ -250,6 +309,7 @@ Each Tool answers JSON. A Tool refuses what it can't do with a message saying wh
 | `travel_save_trip` | `id`; any Trip field | Without `id`, creates a Watching Trip: `name`, `destinations`, `nights` and `windows` are needed, and the rest start as above. With `id`, changes only the fields sent. Refuses the whole save if the Trip it would make is wrong. Answers the Trip |
 | `travel_start_fare_check` | `kind`: `daily`, `weekly` or `asked` | Starts a Fare Check. Answers `{id, lastFinished}`: when the last finished check of each kind finished, or `null` |
 | `travel_record_fares` | `checkId`, `fares` | Records each Fare sent (without the fields Nando sets) in that unfinished Fare Check, or refuses it with why. Answers `{recorded: [{index, id}], refused: [{index, reason}]}`, by place in the list sent |
+| `travel_record_stays` | `checkId`, `stays` | Records each Stay sent (without the fields Nando sets) in that unfinished Fare Check, or refuses it with why. Answers `{recorded: [{index, id}], refused: [{index, reason}]}`, by place in the list sent |
 | `travel_finish_fare_check` | `id`; `sources`, `summary`, `errors` | Finishes the Fare Check, once. Answers it |
 | `travel_get_price_verdict` | `tripId`, `party`, `departDate`, `returnDate` | Answers today's Price Verdict on those dates, fetching it from SerpApi when there is none yet |
 | `travel_record_fare_alert` | `fareId`, `reasons`; `urgent` | Records a Fare Alert the Travel Assistant just sent about that Fare, refusing one for a Fare that no longer fits its Trip. Answers it |
@@ -262,4 +322,4 @@ The Travel Assistant asks the Owner before this, and prefers `booked` or `droppe
 
 | Tool | Arguments | What it does |
 | --- | --- | --- |
-| `travel_delete_trip` | `id` | Deletes the Trip for good, with its Fares, Price Verdicts and Fare Alerts. Answers `{deleted: id}` |
+| `travel_delete_trip` | `id` | Deletes the Trip for good, with its Fares, Stays, Price Verdicts and Fare Alerts. Answers `{deleted: id}` |
