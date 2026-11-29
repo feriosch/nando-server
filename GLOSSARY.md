@@ -234,10 +234,10 @@ _Avoid_: Open to Work (that is LinkedIn's), job hunting, active, available
 
 ## Travel
 
-The Module that watches flight prices for the Owner's Trips, so the Owner never has to check fares or price emails themselves. Claude searches and judges; the Owner always books (ADR 0013).
+The Module that watches flight prices for the Owner's Trips, and hotel prices for those that need a place to stay, so the Owner never has to check fares or price emails themselves. Claude searches and judges; the Owner always books (ADR 0013, ADR 0016).
 
 **Trip**:
-A journey the Owner may take: a round trip from where the Owner lives to one destination, with a range of nights, the windows of dates it may fall in, the dates it must avoid, and the cabin, bags and stops it allows. It is Watching until the Owner says it is Booked or Dropped, and only a Watching Trip is searched. Trips are the Owner's data, held only in Nando's database, never named in the code or docs.
+A journey the Owner may take: a round trip from where the Owner lives to one destination, with a range of nights, the windows of dates it may fall in, the dates it must avoid, and the cabin, bags and stops it allows, and whether it needs Stays, with its Stay Standard. It is Watching until the Owner says it is Booked or Dropped, and only a Watching Trip is searched. Trips are the Owner's data, held only in Nando's database, never named in the code or docs.
 _Avoid_: Plan, itinerary, route, search, watch
 
 **Party**:
@@ -260,6 +260,18 @@ _Avoid_: Flight, offer, deal, price, result
 A Fare made of flights sold apart, which the Owner connects between themselves: if the first is late, no airline has to carry them on. It is always shown beside the best Fare on one ticket, never alone, and never changes airport at the connection.
 _Avoid_: Self-transfer, hacker fare, virtual interlining
 
+**Stay**:
+One priced place to stay found for a Trip that needs one: one property, for one Fare's dates, in one room type and rate, for one room for its Party. It holds the property's stars and reviews, whether breakfast is included, its free-cancellation deadline, the source's own price, the estimated full total with taxes and any resort fee, and a link to book it. The same property's ocean-view room is a second Stay. A Trip's length is its nights, never its stay.
+_Avoid_: Hotel, room, accommodation, booking, lodging
+
+**Stay Standard**:
+The bar a Trip's Stays must meet: the lowest stars, review score and number of reviews, whether free cancellation is required, the areas and property types it takes and its other must-haves, and the nice-to-haves that are shown with what they add but never required. It is the Owner's data, like the Trip.
+_Avoid_: Hotel bar, criteria, filters, requirements, preferences
+
+**Trip Total**:
+What a Fare and a Stay for its dates cost together, for the Party: the Fare's total plus the Stay's estimated full total, marked "≈" when part of it is estimated. Only a Stay that meets the Stay Standard makes one, and Trips without Stays have none.
+_Avoid_: Package price, total cost, trip price, all-in
+
 **Price Verdict**:
 Google's judgement of a Fare's price for its route and dates: low, typical or high, with the typical range. Nando fetches it from Google Flights through SerpApi, within a monthly limit in Travel's settings.
 _Avoid_: Rating, score, price level, insight
@@ -273,7 +285,7 @@ One pass in which the Travel Assistant searches for Fares and records them. The 
 _Avoid_: Search, scan, scrape, poll, sync
 
 **Fare Alert**:
-The Travel Assistant's message about a Fare worth acting on, saying why: the lowest seen for its Trip and Party, a low Price Verdict, a big drop since last week, or below the Target Fare. It comes in the day's one Travel message, unless it needs action within hours (a sale ending, few seats left at a good price), when it is sent at once, at any hour.
+The Travel Assistant's message about a Fare worth acting on, saying why: the lowest seen for its Trip and Party, a low Price Verdict, a big drop since last week, below the Target Fare, or, for a Trip with Stays, the lowest Trip Total seen. For such a Trip it also carries the best Stays for its dates. It comes in the day's one Travel message, unless it needs action within hours (a sale ending, few seats left at a good price), when it is sent at once, at any hour.
 _Avoid_: Price Alert (that is a site's email), deal alert, notification (alone)
 
 **Target Fare**:
@@ -281,7 +293,7 @@ The price per person below which the Owner wants to hear about a Trip and Party.
 _Avoid_: Budget, goal, limit, threshold
 
 **Weekly Travel Summary**:
-The Travel Assistant's message at the end of the Weekly Fare Check on how each Watching Trip stands: the best Fares for each Party, their trend, the cheapest stretches of its windows, and any Target Fare it suggests.
+The Travel Assistant's message at the end of the Weekly Fare Check on how each Watching Trip stands: the best Fares for each Party, their trend, the cheapest stretches of its windows (by Trip Total, for a Trip with Stays), and any Target Fare it suggests.
 _Avoid_: Report, digest (that is Gmail's), newsletter
 
 ## Money
