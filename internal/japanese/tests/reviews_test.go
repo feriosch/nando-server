@@ -131,12 +131,13 @@ func TestOnlyWordsStudiedForTheJLPTHaveCards(t *testing.T) {
 	if got := str(deck.Card.Front.Word); got != "足跡" {
 		t.Errorf("front word = %q, want 足跡", got)
 	}
-	if deck.ReviewDay != "2026-11-29" || deck.Due != 0 || deck.NewLeft != 10 || deck.Reviewed != 0 {
-		t.Errorf("deck = %+v, want Review Day 2026-11-29, 0 due, 10 new left, 0 reviewed", deck)
+	// One new Card: the only Word studied for the JLPT.
+	if deck.ReviewDay != "2026-11-29" || deck.Due != 0 || deck.NewLeft != 1 || deck.Reviewed != 0 {
+		t.Errorf("deck = %+v, want Review Day 2026-11-29, 0 due, 1 new left, 0 reviewed", deck)
 	}
 	deck = grade(phone, deck.Card, "easy")
-	if deck.Card != nil || deck.NewLeft != 9 || deck.Reviewed != 1 {
-		t.Errorf("after Easy: deck = %+v, want no Card, 9 new left, 1 reviewed", deck)
+	if deck.Card != nil || deck.NewLeft != 0 || deck.Reviewed != 1 {
+		t.Errorf("after Easy: deck = %+v, want no Card, 0 new left, 1 reviewed", deck)
 	}
 }
 
@@ -199,7 +200,7 @@ func TestAWordTaggedJLPTN1InAnotherGroupHasCards(t *testing.T) {
 
 func TestAReviewDayStartsAt4InTheOwnerTimeZone(t *testing.T) {
 	n, phone := reviewing(t)
-	n.store("words", oldWords(2)...)
+	n.store("words", oldWords(12)...)
 	n.clock.Set(time.Date(2026, 11, 30, 3, 59, 0, 0, tokyo))
 
 	deck := next(phone, "recognition")
@@ -259,27 +260,35 @@ func TestNewCardsOfWordsAddedInTheLast7DaysComeFirstOldestFirst(t *testing.T) {
 
 func TestTheOtherNewCardsComeInARandomOrderFixedForTheReviewDay(t *testing.T) {
 	n, phone := reviewing(t)
-	words := oldWords(20)
+	words := oldWords(30)
 	n.store("words", words...)
 
 	first := next(phone, "recognition").Card
 	if again := next(phone, "recognition").Card; again.ID != first.ID {
 		t.Errorf("reloading showed %s, want the same Card %s", again.WordID, first.WordID)
 	}
-	var order []string
+	added := map[string]int{}
+	for i, w := range words {
+		added[id(w.(bson.M))] = i
+	}
+	var order []int
 	deck := next(phone, "recognition")
-	for range 5 {
-		order = append(order, deck.Card.WordID)
+	for range 10 {
+		order = append(order, added[deck.Card.WordID])
 		deck = grade(phone, deck.Card, "easy")
 	}
-	oldestFirst := true
-	for i, w := range order {
-		oldestFirst = oldestFirst && w == id(words[i].(bson.M))
+	// A shuffle seldom puts Words added close together next to each other:
+	// 6 or more of 9 such pairs happen by chance about once in 6,700 days,
+	// but most days when the order follows how the Cards were inserted.
+	closePairs := 0
+	for i := 1; i < len(order); i++ {
+		if d := order[i] - order[i-1]; d >= -2 && d <= 2 {
+			closePairs++
+		}
 	}
-	if oldestFirst {
-		t.Errorf("new Cards came oldest first: %v", order)
+	if closePairs >= 6 {
+		t.Errorf("new Cards keep Words added together together: %v", order)
 	}
-
 }
 
 func TestTheRandomOrderOfNewCardsChangesEachReviewDay(t *testing.T) {
@@ -426,7 +435,7 @@ func TestLearningCardsDueNowComeBeforeReviewsAndReviewsBeforeNewCards(t *testing
 
 func TestUndoRestoresTheLastGradedCard(t *testing.T) {
 	n, phone := reviewing(t)
-	n.store("words", oldWords(2)...)
+	n.store("words", oldWords(12)...)
 
 	first := next(phone, "recognition").Card
 	grade(phone, first, "easy")
@@ -600,4 +609,26 @@ func related(entries []relatedJSON) string {
 		fmt.Fprintf(&s, "{%s %s %s %v %s}", e.Kind, e.Word, str(e.Level), e.NuanceTags, str(e.Note))
 	}
 	return s.String()
+}
+
+func TestNewLeftCountsOnlyTheNewCardsADeckCanShow(t *testing.T) {
+	n, phone := reviewing(t)
+	n.store("words", oldWords(3)...)
+
+	// Production has no new Card until a Recognition Card is reviewed.
+	if deck := next(phone, "production"); deck.NewLeft != 0 || deck.Card != nil {
+		t.Errorf("production before any Recognition: deck = %+v, want 0 new left and no Card", deck)
+	}
+	grade(phone, next(phone, "recognition").Card, "easy")
+
+	if deck := next(phone, "recognition"); deck.NewLeft != 2 {
+		t.Errorf("recognition with 2 new Cards left of 3: newLeft = %d, want 2, not the limit's 9", deck.NewLeft)
+	}
+	if deck := next(phone, "production"); deck.NewLeft != 1 {
+		t.Errorf("production with one Word seen in Recognition: newLeft = %d, want 1", deck.NewLeft)
+	}
+	card := get[homeCardJSON](phone, "/api/japanese/home-card")
+	if card.Decks["recognition"].NewLeft != 2 || card.Decks["production"].NewLeft != 1 {
+		t.Errorf("home card = %+v, want 2 and 1 new left", card.Decks)
+	}
 }

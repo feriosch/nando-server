@@ -3,10 +3,11 @@ package service
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"math"
 	"net/http"
 	"slices"
@@ -309,7 +310,15 @@ func (s *ReviewsService) standing(ctx context.Context) (standing, error) {
 	}
 	for _, deck := range model.Decks {
 		d := st.decks[deck]
-		d.NewLeft = max(0, settings.NewCards.Of(deck)-introduced[deck])
+		// No more than the Deck's limit, nor than the new Cards it can show:
+		// a Production Card is new only once its Word was seen in Recognition.
+		showable := 0
+		for _, card := range d.cards {
+			if card.Schedule.State == fsrs.New && (deck == model.Recognition || st.seen[card.WordID]) {
+				showable++
+			}
+		}
+		d.NewLeft = min(max(0, settings.NewCards.Of(deck)-introduced[deck]), showable)
 		if d.Reviewed, err = s.reviews.CountByDay(ctx, deck, day); err != nil {
 			return standing{}, err
 		}
@@ -407,10 +416,12 @@ func newCardOrder(day string, now time.Time) func(a, b model.Card) int {
 		}
 		return id.Timestamp()
 	}
+	// SHA-256, not a fast hash such as FNV: Cards inserted together have ids
+	// that differ only at the end, which FNV barely mixes into its high bits,
+	// so they'd keep nearly the order they were added in.
 	shuffled := func(card model.Card) uint64 {
-		h := fnv.New64a()
-		_, _ = h.Write([]byte(day + "/" + card.ID))
-		return h.Sum64()
+		sum := sha256.Sum256([]byte(day + "/" + card.ID))
+		return binary.BigEndian.Uint64(sum[:8])
 	}
 	recent := func(card model.Card) bool { return now.Sub(added(card)) <= recentWords }
 	return func(a, b model.Card) int {

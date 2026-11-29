@@ -226,7 +226,7 @@ A **Review Day** runs from 04:00 to the next 04:00 in the Owner Time Zone, so be
   4. a learning Card due in the next 20 minutes, as Anki learns ahead.
 - New Cards: up to the Deck's limit in the [settings](#review-settings) per Review Day, 10 until changed. Those of Words added in the last 7 days come first, oldest first (by when their id was made); then the rest, in a random order fixed for the Review Day, so that asking again shows the same Card. A Production Card is new only once its Word's Recognition Card has been reviewed.
 - `due`: the Deck's Cards due by the end of the Review Day, learning ones included.
-- `newLeft`: how many more new Cards the Deck shows this Review Day: its limit less those first reviewed today, never below 0. A limit changed during the Review Day applies at once.
+- `newLeft`: how many more new Cards the Deck shows this Review Day: its limit less those first reviewed today, never below 0, and never more than the new Cards it can show (in `production`, those of Words already reviewed in Recognition). A limit changed during the Review Day applies at once.
 - `reviewed`: the Deck's Reviews this Review Day.
 - `nextAt`: when `card` is `null` but a learning Card is due later this Review Day, when that is. With the learning steps above, every learning Card is within the 20 minutes, so it is `null` until longer steps are used.
 
