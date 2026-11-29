@@ -357,11 +357,15 @@ func tripTotalStats(stats *model.FareStatsJSON, totals []model.TripTotalJSON, lo
 	}
 }
 
-// bestTripTotalNow is the cheapest of totals, cheapest first, whose Stay was
-// found in the last 7 days before now, or nil.
+// bestTripTotalNow is the cheapest of totals, cheapest first, whose Fare and
+// Stay were both found in the last 7 days before now, or nil.
 func bestTripTotalNow(totals []model.TripTotalJSON, now time.Time) *model.TripTotalJSON {
+	isCurrent := func(at string) bool {
+		found, err := time.Parse(time.RFC3339, at)
+		return err == nil && now.Sub(found) <= current
+	}
 	for i, t := range totals {
-		if found, err := time.Parse(time.RFC3339, t.Stay.FoundAt); err == nil && now.Sub(found) <= current {
+		if isCurrent(t.Fare.FoundAt) && isCurrent(t.Stay.FoundAt) {
 			return &totals[i]
 		}
 	}
@@ -371,8 +375,12 @@ func bestTripTotalNow(totals []model.TripTotalJSON, now time.Time) *model.TripTo
 // pageStays is how many Stays a top Fare shows on a Trip's page.
 const pageStays = 3
 
-// withStays is each of fares with its best Stays from totals, cheapest
-// first: null for each when totals is nil, as for a Trip without Stays.
+// withStays is each of fares with its best Stays from totals, the cheapest
+// first, each with its Trip Total with that Fare: null for each when totals
+// is nil, as for a Trip without Stays. A top Fare stands for its itinerary,
+// so it shows the Stays recorded for any Fare of the same itinerary, as one
+// found again in a later check, and a room found again counts once, at its
+// cheapest.
 func withStays(fares []model.FareJSON, totals []model.TripTotalJSON) []model.TopFareJSON {
 	top := make([]model.TopFareJSON, len(fares))
 	for i, f := range fares {
@@ -380,10 +388,23 @@ func withStays(fares []model.FareJSON, totals []model.TripTotalJSON) []model.Top
 		if totals == nil {
 			continue
 		}
-		top[i].Stays = []model.StayJSON{}
+		key := itinerary(f)
+		var candidates []model.StayJSON
 		for _, t := range totals {
-			if t.Fare.ID == f.ID && len(top[i].Stays) < pageStays {
-				top[i].Stays = append(top[i].Stays, t.Stay)
+			if itinerary(t.Fare) == key {
+				stay := t.Stay
+				stay.TripTotal = f.Total + stay.EstimatedTotal
+				candidates = append(candidates, stay)
+			}
+		}
+		slices.SortStableFunc(candidates, func(a, b model.StayJSON) int { return a.EstimatedTotal - b.EstimatedTotal })
+		top[i].Stays = []model.StayJSON{}
+		shown := map[[2]string]bool{}
+		for _, stay := range candidates {
+			room := [2]string{stay.PropertyID, stay.RoomType}
+			if len(top[i].Stays) < pageStays && !shown[room] {
+				shown[room] = true
+				top[i].Stays = append(top[i].Stays, stay)
 			}
 		}
 	}

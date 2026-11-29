@@ -42,11 +42,14 @@ func TestATripsPageShowsTripTotalsByWeekAndTheBestStaysOfEachTopFare(t *testing.
 		fare(trip, "owner", "2027-05-18", "2027-05-25", 120000, nil))
 	early, late := fares.Recorded[0].ID, fares.Recorded[1].ID
 	recordStays(t, phone, checkID,
-		stay(early, "2027-05-12", "2027-05-19", 300000, map[string]any{"propertyName": "C"}),
-		stay(early, "2027-05-12", "2027-05-19", 200000, map[string]any{"propertyName": "A"}),
-		stay(early, "2027-05-12", "2027-05-19", 250000, map[string]any{"propertyName": "B"}),
-		stay(early, "2027-05-12", "2027-05-19", 350000, map[string]any{"propertyName": "D"}),
-		stay(late, "2027-05-18", "2027-05-25", 150000, map[string]any{"propertyName": "E", "stars": 4.5}))
+		stay(early, "2027-05-12", "2027-05-19", 300000, map[string]any{"propertyId": "c", "propertyName": "C"}),
+		stay(early, "2027-05-12", "2027-05-19", 200000, map[string]any{"propertyId": "a", "propertyName": "A"}),
+		stay(early, "2027-05-12", "2027-05-19", 250000, map[string]any{"propertyId": "b", "propertyName": "B"}),
+		stay(early, "2027-05-12", "2027-05-19", 350000, map[string]any{"propertyId": "d", "propertyName": "D"}),
+		stay(late, "2027-05-18", "2027-05-25", 150000, map[string]any{"propertyId": "e", "propertyName": "E", "stars": 4.5}))
+	// A's room found again, dearer: it still counts once.
+	recordStays(t, phone, checkID,
+		stay(early, "2027-05-12", "2027-05-19", 210000, map[string]any{"propertyId": "a", "propertyName": "A"}))
 
 	got := get[staysPageJSON](phone, "/api/travel/trips/"+trip.ID, http.StatusOK)
 
@@ -142,5 +145,43 @@ func TestTheListOfTripsAndTheHomeCardsShowTheBestTripTotalNow(t *testing.T) {
 	}
 	if c := card[plain.ID]; c != nil {
 		t.Errorf("the card without Stays has bestTripTotal %+v; want null", c)
+	}
+}
+
+func TestATopFareShowsTheStaysRecordedForTheSameItineraryFoundAgain(t *testing.T) {
+	n, phone := signedInBrowser(t)
+	trip := tripWithStays(t, phone, nil)
+	first, _ := record(t, phone, "weekly", fare(trip, "owner", "2027-05-12", "2027-05-19", 100000, nil))
+	n.clock.Set(today.AddDate(0, 0, 1))
+	again, check := record(t, phone, "daily", fare(trip, "owner", "2027-05-12", "2027-05-19", 101000, nil))
+	recordStays(t, phone, check, stay(again.Recorded[0].ID, "2027-05-12", "2027-05-19", 200000, nil))
+
+	top := get[staysPageJSON](phone, "/api/travel/trips/"+trip.ID, http.StatusOK).Parties[0].Top
+
+	if len(top) != 1 || top[0].ID != first.Recorded[0].ID {
+		t.Fatalf("top = %+v; want the itinerary once, at its cheapest", top)
+	}
+	if s := top[0].Stays; len(s) != 1 || s[0].TripTotal != 300000 {
+		t.Errorf("its Stays = %+v; want the Stay found with it again, at a Trip Total of 300000 with this Fare", s)
+	}
+}
+
+func TestTheBestTripTotalNowNeedsItsFareFoundInTheLastWeekToo(t *testing.T) {
+	n, phone := signedInBrowser(t)
+	trip := tripWithStays(t, phone, nil)
+	n.clock.Set(today.AddDate(0, 0, -10))
+	old, _ := record(t, phone, "weekly", fare(trip, "owner", "2027-05-12", "2027-05-19", 100000, nil))
+	n.clock.Set(today)
+	_, check := record(t, phone, "weekly", fare(trip, "owner", "2027-05-18", "2027-05-25", 120000, nil))
+	recordStays(t, phone, check, stay(old.Recorded[0].ID, "2027-05-12", "2027-05-19", 150000, nil))
+
+	cards := get[struct {
+		Cards []struct {
+			BestTripTotal *tripTotalJSON `json:"bestTripTotal"`
+		} `json:"cards"`
+	}](phone, "/api/travel/cards", http.StatusOK)
+
+	if b := cards.Cards[0].BestTripTotal; b != nil {
+		t.Errorf("bestTripTotal = %+v; want null, as its Fare was found 10 days ago", b)
 	}
 }

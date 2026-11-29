@@ -241,7 +241,7 @@ Every route is a `GET`. Prices are JPY per person unless named `total`; a Fare i
 
 ### `GET /api/travel/trips`
 
-`200`: every Trip, Watching ones first, each group by name. For each Party: `best`, its best Fare now, the cheapest found in the last 7 days; `sinceLastWeek`, this week's best per person less last week's; `targetFare`; `verdictLevel`, its latest Price Verdict's level; and `bestTripTotal`, its best Trip Total now, whose Stay was found in the last 7 days. Each is `null` when there is none.
+`200`: every Trip, Watching ones first, each group by name. For each Party: `best`, its best Fare now, the cheapest found in the last 7 days; `sinceLastWeek`, this week's best per person less last week's; `targetFare`; `verdictLevel`, its latest Price Verdict's level; and `bestTripTotal`, its best Trip Total now, whose Fare and Stay were both found in the last 7 days. Each is `null` when there is none.
 
 ```json
 {
@@ -267,7 +267,7 @@ Every route is a `GET`. Prices are JPY per person unless named `total`; a Fare i
 
 - `history`: `[{day, perPerson}]`, the best per person on each Day Fares were found, oldest first: the line chart.
 - `byWeek`: `[{week, fare, tripTotal}]`, the cheapest Fare departing in each week, by its Monday, and the cheapest Trip Total departing then, or `null`: the heat map.
-- `top`: the 3 cheapest itineraries found in the last 7 days, each a Fare with its `stays`: its best 3 Stays, each with its `tripTotal`, the cheapest Trip Total first (`[]` when none meets the Stay Standard, `null` for a Trip without Stays).
+- `top`: the 3 cheapest itineraries found in the last 7 days, each a Fare with its `stays`: the best 3 Stays recorded for its itinerary, each room once, each with its `tripTotal` with this Fare, the cheapest first (`[]` when none meets the Stay Standard, `null` for a Trip without Stays).
 - `bestSingleTicket`: the cheapest current Fare on one ticket, to show beside one on Separate Tickets, or `null`.
 - `verdicts`: its latest 5 Price Verdicts, newest first.
 - `targetFare`: or `null`.

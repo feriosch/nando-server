@@ -29,8 +29,8 @@ type PartySummaryJSON struct {
 	SinceLastWeek *int      `json:"sinceLastWeek"`
 	TargetFare    *int      `json:"targetFare"`
 	VerdictLevel  *string   `json:"verdictLevel"`
-	// BestTripTotal is its best Trip Total now (its Stay found in the last 7
-	// days), null without one or for a Trip without Stays.
+	// BestTripTotal is its best Trip Total now (its Fare and Stay found in the
+	// last 7 days), null without one or for a Trip without Stays.
 	BestTripTotal *TripTotalJSON `json:"bestTripTotal"`
 }
 
