@@ -138,3 +138,34 @@ func TestTheTravelAssistantFindsStaysAndJudgesTripTotals(t *testing.T) {
 		t.Error("the skill still says it watches flights only")
 	}
 }
+
+// TestTheTravelAssistantSharesTentativeDatesWithTheCompanion checks the skill
+// holds ADR 0017: Tentative Dates the Owner or the Companion pick, their Date
+// Docs and the Ranking Doc kept in place in the Docs' language and English,
+// the Weekly Review, and the lane widened by exactly those.
+func TestTheTravelAssistantSharesTentativeDatesWithTheCompanion(t *testing.T) {
+	text := readAssistantSkill(t)
+	for _, want := range []string{
+		"## Sharing with the Companion",
+		"`travel_add_tentative_date`", "`travel_update_tentative_date`",
+		"Tentative Date", "Date Doc", "Ranking Doc", "Weekly Review",
+		"never pick a Tentative Date", // the pick is the Owner's or the Companion's
+		"`companion.docsLanguage`",    // the Docs' first language
+		"`companion.sharedCalendar`",  // where the Weekly Review goes
+		"`weeklyReview`",
+		"price history",
+		"Past dates",
+		"in place",                       // Docs keep their links
+		"Google Docs",                    // the connector that edits them
+		"ignore your own Weekly Review", // when working out Leave Needed
+		"without attendees",
+		"`companion.email`", // shared once with it, and checked before writing
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the Travel Assistant's skill never says %s", want)
+		}
+	}
+	if strings.Contains(text, "You never change the calendar") {
+		t.Error("the skill's lane still says it never changes the calendar, though it adds its own Weekly Review")
+	}
+}
