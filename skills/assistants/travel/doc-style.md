@@ -39,16 +39,16 @@ In each tab, in this order:
    - the other 1 or 2 flights in a compact table: Option / Out / Back / Per person / Book, each option's total for 2 as a grey second line in its Per person cell;
    - the Separate Tickets warning as a note under the table.
 5. **Stays** (Heading 2): the Stay Standard and the free-cancellation deadline in one paragraph, then:
-   - one comparison table of every Stay: Stay / Rating ("4★ · 8.3") / Per night / Total for 2 (with each person's share as a grey second line) / Cheapest place to book (the link, with its price when the Doc has one), and a note saying what the total includes and what's estimated ("≈");
-   - one block per Stay: a Heading 3 with its name and its tag when it has one (best value, most comfortable; in Japanese in 【】), a line with its area, walk to the beach, stars and score with reviews, a line with what it has, a "Room:" line with the rooms and their prices, and a "Book:" line of its places to book, each shortened to the site and price ("Priceline ¥267,167 ↗"). A remark about a site goes in a grey line under it.
+   - one comparison table of every Stay: Stay / Rating ("4★ · 8.5") / Per night / Total for 2 (with each person's share as a grey second line) / Cheapest place to book (the link, with its price when the Doc has one), and a note saying what the total includes and what's estimated ("≈");
+   - one block per Stay: a Heading 3 with its name and its tag when it has one (best value, most comfortable; in Japanese in 【】), a line with its area, walk to the beach, stars and score with reviews, a line with what it has, a "Room:" line with the rooms and their prices, and a "Book:" line of its places to book, each shortened to the site and price ("Site ¥123,456 ↗"). A remark about a site goes in a grey line under it.
 6. **Price history** (Heading 2): a table, Date / Flight per person / Note (the best Stay, what changed). Add a row each week; never remove one.
 7. **Before you book** (Heading 2): the bullets, last.
 
-Once a Tentative Date is booked, "✅ Booked" goes above the title in each tab.
+Once a Tentative Date is booked, "✅ Booked" goes above the title in each tab: insert "✅ Booked" and a newline at index 1, then set that new paragraph to Normal text, bold, #0F766E, so the Title keeps its own style.
 
 ## Ranking Doc
 
-The same tabs, page, type and tables. Title, "Updated" line, a few lines on what's cheapest and what changed, then the best dates in one table (Dates and nights / Season / Flight per person / Best Stay / Total for 2 / Leave Needed / Date Doc), cheapest first, each Tentative Date's Date Doc linked from its row. End with how to pick a date, as a short bullet list.
+The same tabs, page, type and tables. Title, "Updated" line, a few lines on what's cheapest and what changed, then the best dates in one table of 5 columns, cheapest first: Dates (the dates and nights, with the season and Leave Needed as a grey second line) / Flight per person / Best Stay / Total for 2 / Date Doc (the link, for a Tentative Date). Widths: 150 / 80 / 130 / 84 / 60. End with how to pick a date, as a short bullet list.
 
 ## Tables
 
@@ -63,8 +63,11 @@ The same tabs, page, type and tables. Title, "Updated" line, a few lines on what
 
 ## Building a Doc with the connector
 
-- **Creating:** `create_file` with HTML makes a Doc with one tab. Rename it (`updateDocumentTabProperties`), add the English tab (`addDocumentTab`), then build each tab as below.
-- **Rewriting a tab** in place each week: in one batch, clear bullets and indents over the tab's body first (`deleteParagraphBullets`, then `indentStart` and `indentFirstLine` 0), then delete the body down to its final paragraph, then insert the text from the top down, tracking the index. A table inserted into a paragraph that was a list item comes out indented, which is why the clean-up comes first.
+- **Creating:** `create_file` with HTML makes a Doc with one tab. With a `docsLanguage`, rename that tab to it (`updateDocumentTabProperties`) and add the `English` tab (`addDocumentTab`); without one, rename it `English` and add nothing. Then build each tab as below.
+- **Before a rewrite**, read the Doc with `read_doc` and `commentsIncluded`, and keep two things:
+  - **The price history:** copy every row of the tab's Price history table now, and write them all back, with this week's row added, when you rebuild the tab. The rows exist only in the Doc.
+  - **The Companion's comments and edits:** if the tab has an open comment or a pending suggestion, don't rebuild it. Change only the numbers and lines that moved, deleting and inserting just those words and never through commented text, and add the price history row. If that can't be done, leave the tab as it is this week and tell the Owner which Doc has comments waiting.
+- **Rewriting a tab** in place each week, when it has no comments or suggestions: in one batch, clear bullets and indents over the tab's body first (`deleteParagraphBullets`, then `indentStart` and `indentFirstLine` 0), then delete the body down to its final paragraph, then insert the text from the top down, tracking the index. A table inserted into a paragraph that was a list item comes out indented, which is why the clean-up comes first.
 - **Tables:** insert each at the end of the paragraph before it (its `endIndex - 1`), fill its cells from the last to the first, and put the next paragraph's text into the empty paragraph Google adds after the table, without a newline, so no blank paragraph is left.
-- **Styles last**, in a second batch after a fresh read: reset the whole body (Normal text, font, 10.5 pt, spacing, no bold or links), then the headings, bullets, tables, bold runs, grey runs and links. Read again before every guarded batch; never reuse a revision ID from a write's reply.
+- **Styles last**, after a rebuild, in a second batch after a fresh read: reset the whole body (Normal text, font, 10.5 pt, spacing, no bold or links), then the headings, bullets, tables, bold runs, grey runs and links. Read again before every guarded batch; never reuse a revision ID from a write's reply.
 - **Check** by exporting the Doc to PDF and looking at every page: the fonts, no number broken across lines, no table header left alone at a page's foot, every link still there (compare the URLs with the Doc's before the rewrite). Bullet glyphs stay in Arial; the API can't change them.
