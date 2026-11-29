@@ -3,7 +3,7 @@
 //
 // The Module is split in three layers: model declares its data and one
 // repository interface per collection, service handles requests
-// (SearchService for the search screen, WordsService for the Word page, KanjiService for the Kanji page, AnkiService for the Anki deck files, WordRequestsService for the Owner's Word Requests and their Notifications, with Core's utils.ScheduledTask to wake Claude for them) and repository holds all database
+// (SearchService for the search screen, WordsService for the Word page, KanjiService for the Kanji page, AnkiService for the Anki deck files, ReviewsService for the Review screen, WordRequestsService for the Owner's Word Requests and their Notifications, with Core's utils.ScheduledTask to wake Claude for them) and repository holds all database
 // code. The services see only the repository and CoreService interfaces,
 // never a database.
 package japanese
@@ -29,7 +29,9 @@ type Module struct {
 	words  *service.WordsService
 	kanji  *service.KanjiService
 	anki   *service.AnkiService
-	lookup *service.LookupService
+	// reviews serves the Review screen (ADR 0018).
+	reviews *service.ReviewsService
+	lookup  *service.LookupService
 	// requests are the Owner's Word Requests.
 	requests *service.WordRequestsService
 	// scheduledTask wakes Claude to work through them.
@@ -79,6 +81,14 @@ func NewJapaneseModule(ctx context.Context, db *mongo.Database, core coremodel.C
 	if err != nil {
 		return nil, err
 	}
+	cards, err := repository.NewCards(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	reviews, err := repository.NewReviews(ctx, db)
+	if err != nil {
+		return nil, err
+	}
 	scheduledTask := coreutils.NewScheduledTask(repository.NewScheduledTask(db), service.WordRequestsQueue(requests),
 		coreutils.Trigger{URL: cfg.WordRequestsTriggerURL, Token: cfg.WordRequestsTriggerToken, Env: "WORD_REQUESTS_TRIGGER"}, core.Now)
 	return &Module{
@@ -86,6 +96,7 @@ func NewJapaneseModule(ctx context.Context, db *mongo.Database, core coremodel.C
 		words:         service.NewWords(words, repository.NewGroups(db), kanji),
 		kanji:         service.NewKanji(kanji, repository.NewIrregularComponents(db), words),
 		anki:          service.NewAnki(words, core),
+		reviews:       service.NewReviews(words, cards, reviews, repository.NewDecks(db), core),
 		lookup:        service.NewLookup(kanji, cfg.JishoURL, cfg.KanjiAPIURL, cfg.KanjiAPIPace),
 		requests:      service.NewWordRequests(requests, words, scheduledTask, core.Now),
 		scheduledTask: scheduledTask,
@@ -144,6 +155,7 @@ func (m *Module) Routes(mux *http.ServeMux) {
 	m.words.Routes(mux)
 	m.kanji.Routes(mux)
 	m.anki.Routes(mux)
+	m.reviews.Routes(mux)
 	m.lookup.Routes(mux)
 	m.requests.Routes(mux)
 }

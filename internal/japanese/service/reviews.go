@@ -1,0 +1,426 @@
+package service
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"hash/fnv"
+	"math"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	fsrs "github.com/open-spaced-repetition/go-fsrs/v4"
+	"go.mongodb.org/mongo-driver/v2/bson"
+
+	coremodel "github.com/feriosch/nando-server/internal/core/model"
+	coreutils "github.com/feriosch/nando-server/internal/core/utils"
+	"github.com/feriosch/nando-server/internal/japanese/model"
+	"github.com/feriosch/nando-server/internal/japanese/utils"
+)
+
+const (
+	// newCardsPerDay is how many new Cards each Deck shows per Review Day.
+	newCardsPerDay = 10
+	// desiredRetention is FSRS's target chance of recalling a Card when due.
+	desiredRetention = 0.9
+	// learnAhead is how early a learning Card is shown when nothing else is
+	// left, as Anki does.
+	learnAhead = 20 * time.Minute
+	// recentWords is how new a Word must be for its new Cards to come first.
+	recentWords = 7 * 24 * time.Hour
+)
+
+// ReviewsService serves the Review screen: each Deck's next Card, grading it
+// and undoing the last grade (ADR 0018). It reads which Words have Cards
+// from Words, and asks Core for the time and the Owner Time Zone, to know
+// the Review Day.
+type ReviewsService struct {
+	words   model.WordsRepository
+	cards   model.CardsRepository
+	reviews model.ReviewsRepository
+	decks   model.DecksRepository
+	core    coremodel.CoreService
+	fsrs    *fsrs.FSRS
+}
+
+// NewReviews returns the ReviewsService.
+func NewReviews(words model.WordsRepository, cards model.CardsRepository, reviews model.ReviewsRepository,
+	decks model.DecksRepository, core coremodel.CoreService) *ReviewsService {
+	params := fsrs.DefaultParam()
+	params.RequestRetention = desiredRetention
+	return &ReviewsService{words: words, cards: cards, reviews: reviews, decks: decks, core: core, fsrs: fsrs.NewFSRS(params)}
+}
+
+// Routes adds the Review routes to mux.
+func (s *ReviewsService) Routes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/japanese/decks/{deck}/next", s.getNext)
+	mux.HandleFunc("POST /api/japanese/cards/{id}/reviews", s.postReview)
+	mux.HandleFunc("POST /api/japanese/decks/{deck}/undo", s.postUndo)
+}
+
+// deckIn is the Deck named in the path, or false.
+func deckIn(r *http.Request) (model.Deck, bool) {
+	deck := model.Deck(r.PathValue("deck"))
+	return deck, slices.Contains(model.Decks, deck)
+}
+
+func (s *ReviewsService) getNext(w http.ResponseWriter, r *http.Request) {
+	deck, ok := deckIn(r)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	s.writeDeck(w, r, deck, http.StatusOK)
+}
+
+// writeDeck answers the Deck as it stands now, with status.
+func (s *ReviewsService) writeDeck(w http.ResponseWriter, r *http.Request, deck model.Deck, status int) {
+	body, err := s.deck(r.Context(), deck)
+	if err != nil {
+		coreutils.ServerError(w, err)
+		return
+	}
+	coreutils.WriteJSON(w, status, body)
+}
+
+// grades are the names the API gives each FSRS rating.
+var grades = map[string]fsrs.Rating{"again": fsrs.Again, "hard": fsrs.Hard, "good": fsrs.Good, "easy": fsrs.Easy}
+
+func (s *ReviewsService) postReview(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	var body struct {
+		Grade string `json:"grade"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, "the body isn't a grade", http.StatusBadRequest)
+		return
+	}
+	rating, ok := grades[body.Grade]
+	if !ok {
+		http.Error(w, `grade must be "again", "hard", "good" or "easy"`, http.StatusBadRequest)
+		return
+	}
+	card, err := s.cards.GetOneByID(ctx, r.PathValue("id"))
+	if errors.Is(err, coreutils.ErrNotFound) {
+		http.Error(w, "no such Card", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		coreutils.ServerError(w, err)
+		return
+	}
+	if _, err := s.words.GetOneForJLPTDeck(ctx, card.WordID); errors.Is(err, coreutils.ErrNotFound) {
+		http.Error(w, "no such Card: its Word isn't studied for the JLPT", http.StatusNotFound)
+		return
+	} else if err != nil {
+		coreutils.ServerError(w, err)
+		return
+	}
+	day, _, err := s.reviewDay(ctx)
+	if err != nil {
+		coreutils.ServerError(w, err)
+		return
+	}
+	now := s.core.Now()
+	info, err := s.fsrs.Next(card.Schedule, now, rating)
+	if err != nil {
+		coreutils.ServerError(w, err)
+		return
+	}
+	graded := card
+	graded.Schedule = info.Card
+	if graded.FirstReviewDay == "" {
+		graded.FirstReviewDay = day
+	}
+	// The Card first: if storing its Review fails after, the grade still
+	// stands and only its history is lost, never the other way round.
+	if err := s.cards.Save(ctx, graded); err != nil {
+		coreutils.ServerError(w, err)
+		return
+	}
+	reviewID, err := s.reviews.Insert(ctx, model.Review{
+		CardID: card.ID, Deck: card.Deck, Grade: rating, At: now, ReviewDay: day, Before: card,
+	})
+	if err != nil {
+		coreutils.ServerError(w, err)
+		return
+	}
+	if err := s.decks.SetUndoable(ctx, card.Deck, reviewID); err != nil {
+		coreutils.ServerError(w, err)
+		return
+	}
+	s.writeDeck(w, r, card.Deck, http.StatusCreated)
+}
+
+func (s *ReviewsService) postUndo(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	deck, ok := deckIn(r)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	reviewID, err := s.decks.GetUndoable(ctx, deck)
+	if err != nil {
+		coreutils.ServerError(w, err)
+		return
+	}
+	day, _, err := s.reviewDay(ctx)
+	if err != nil {
+		coreutils.ServerError(w, err)
+		return
+	}
+	review, err := s.reviews.GetOneByID(ctx, reviewID)
+	if errors.Is(err, coreutils.ErrNotFound) || (err == nil && review.ReviewDay != day) {
+		http.Error(w, "nothing to undo: no grade this Review Day since the last Undo", http.StatusConflict)
+		return
+	}
+	if err != nil {
+		coreutils.ServerError(w, err)
+		return
+	}
+	if err := s.cards.Save(ctx, review.Before); err != nil {
+		coreutils.ServerError(w, err)
+		return
+	}
+	if err := s.reviews.Delete(ctx, review.ID); err != nil {
+		coreutils.ServerError(w, err)
+		return
+	}
+	if err := s.decks.SetUndoable(ctx, deck, ""); err != nil {
+		coreutils.ServerError(w, err)
+		return
+	}
+	s.writeDeck(w, r, deck, http.StatusOK)
+}
+
+// reviewDay is the current Review Day and when it ends.
+func (s *ReviewsService) reviewDay(ctx context.Context) (string, time.Time, error) {
+	loc, err := s.core.OwnerTimeZone(ctx)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	day, end := utils.ReviewDay(s.core.Now(), loc)
+	return day, end, nil
+}
+
+// studiedCards are every Card of a Word studied for the JLPT, first giving
+// each such Word that lacks one a new Card in each Deck.
+func (s *ReviewsService) studiedCards(ctx context.Context) ([]model.Card, error) {
+	ids, err := s.words.GetIDsForJLPTDeck(ctx)
+	if err != nil {
+		return nil, err
+	}
+	all, err := s.cards.GetAll(ctx)
+	if err != nil {
+		return nil, err
+	}
+	type key struct {
+		word string
+		deck model.Deck
+	}
+	have := map[key]bool{}
+	for _, card := range all {
+		have[key{card.WordID, card.Deck}] = true
+	}
+	var missing []model.Card
+	for _, id := range ids {
+		for _, deck := range model.Decks {
+			if !have[key{id, deck}] {
+				missing = append(missing, model.Card{WordID: id, Deck: deck, Schedule: fsrs.NewCard(s.core.Now())})
+			}
+		}
+	}
+	if len(missing) > 0 {
+		if err := s.cards.InsertMany(ctx, missing); err != nil {
+			return nil, err
+		}
+		if all, err = s.cards.GetAll(ctx); err != nil {
+			return nil, err
+		}
+	}
+	studied := map[string]bool{}
+	for _, id := range ids {
+		studied[id] = true
+	}
+	return slices.DeleteFunc(all, func(card model.Card) bool { return !studied[card.WordID] }), nil
+}
+
+// deck is the Deck as the Review screen reads it now.
+func (s *ReviewsService) deck(ctx context.Context, deck model.Deck) (model.DeckJSON, error) {
+	day, end, err := s.reviewDay(ctx)
+	if err != nil {
+		return model.DeckJSON{}, err
+	}
+	all, err := s.studiedCards(ctx)
+	if err != nil {
+		return model.DeckJSON{}, err
+	}
+	reviewed, err := s.reviews.CountByDay(ctx, deck, day)
+	if err != nil {
+		return model.DeckJSON{}, err
+	}
+	now := s.core.Now()
+	seen := map[string]bool{}
+	var cards []model.Card
+	introduced, due := 0, 0
+	for _, card := range all {
+		if card.Deck == model.Recognition && card.Schedule.State != fsrs.New {
+			seen[card.WordID] = true
+		}
+		if card.Deck != deck {
+			continue
+		}
+		cards = append(cards, card)
+		if card.FirstReviewDay == day {
+			introduced++
+		}
+		if card.Schedule.State != fsrs.New && card.Schedule.Due.Before(end) {
+			due++
+		}
+	}
+	body := model.DeckJSON{ReviewDay: day, Due: due, NewLeft: max(0, newCardsPerDay-introduced), Reviewed: reviewed}
+	next, nextAt := nextCard(cards, seen, body.NewLeft > 0, day, now, end)
+	if next == nil {
+		body.NextAt = nextAt
+		return body, nil
+	}
+	body.Card, err = s.cardJSON(ctx, *next, now)
+	return body, err
+}
+
+// nextCard is the Card to show next among a Deck's cards, or nil and when
+// the next learning Card is due, if one is later this Review Day:
+//  1. a learning Card due now, the earliest first;
+//  2. a review Card due by end, the Review Day's, the earliest first;
+//  3. a new Card, while showNew;
+//  4. a learning Card due within learnAhead.
+//
+// seen are the Words whose Recognition Card has been reviewed: a Production
+// Card is new only then.
+func nextCard(cards []model.Card, seen map[string]bool, showNew bool, day string, now, end time.Time) (*model.Card, *time.Time) {
+	var learning, review, fresh []model.Card
+	for _, card := range cards {
+		switch card.Schedule.State {
+		case fsrs.Learning, fsrs.Relearning:
+			learning = append(learning, card)
+		case fsrs.Review:
+			review = append(review, card)
+		case fsrs.New:
+			if card.Deck == model.Recognition || seen[card.WordID] {
+				fresh = append(fresh, card)
+			}
+		}
+	}
+	byDue := func(a, b model.Card) int { return a.Schedule.Due.Compare(b.Schedule.Due) }
+	slices.SortFunc(learning, byDue)
+	slices.SortFunc(review, byDue)
+	if len(learning) > 0 && !learning[0].Schedule.Due.After(now) {
+		return &learning[0], nil
+	}
+	if len(review) > 0 && review[0].Schedule.Due.Before(end) {
+		return &review[0], nil
+	}
+	if showNew && len(fresh) > 0 {
+		slices.SortFunc(fresh, newCardOrder(day, now))
+		return &fresh[0], nil
+	}
+	if len(learning) > 0 {
+		due := learning[0].Schedule.Due
+		if !due.After(now.Add(learnAhead)) {
+			return &learning[0], nil
+		}
+		if due.Before(end) {
+			return nil, &due
+		}
+	}
+	return nil, nil
+}
+
+// newCardOrder orders new Cards: those of Words added in the last
+// recentWords first, oldest first, then the rest in a random order fixed for
+// the Review Day day.
+func newCardOrder(day string, now time.Time) func(a, b model.Card) int {
+	added := func(card model.Card) time.Time {
+		id, err := bson.ObjectIDFromHex(card.WordID)
+		if err != nil {
+			return time.Time{}
+		}
+		return id.Timestamp()
+	}
+	shuffled := func(card model.Card) uint64 {
+		h := fnv.New64a()
+		_, _ = h.Write([]byte(day + "/" + card.ID))
+		return h.Sum64()
+	}
+	recent := func(card model.Card) bool { return now.Sub(added(card)) <= recentWords }
+	return func(a, b model.Card) int {
+		ra, rb := recent(a), recent(b)
+		switch {
+		case ra && rb:
+			return cmp.Or(added(a).Compare(added(b)), strings.Compare(a.ID, b.ID))
+		case ra:
+			return -1
+		case rb:
+			return 1
+		}
+		return cmp.Or(cmp.Compare(shuffled(a), shuffled(b)), strings.Compare(a.ID, b.ID))
+	}
+}
+
+// states are the names the API gives each FSRS state.
+var states = map[fsrs.State]string{fsrs.New: "new", fsrs.Learning: "learning", fsrs.Review: "review", fsrs.Relearning: "relearning"}
+
+// cardJSON is card as the Review screen shows it at now: its Word's sides,
+// and when each grade would make it due.
+func (s *ReviewsService) cardJSON(ctx context.Context, card model.Card, now time.Time) (*model.CardJSON, error) {
+	word, err := s.words.GetOneForJLPTDeck(ctx, card.WordID)
+	if err != nil {
+		return nil, err
+	}
+	preview, err := s.fsrs.Repeat(card.Schedule, now)
+	if err != nil {
+		return nil, err
+	}
+	gradesJSON := map[string]model.GradeJSON{}
+	for name, rating := range grades {
+		due := preview[rating].Card.Due
+		gradesJSON[name] = model.GradeJSON{Due: due, Label: intervalLabel(due.Sub(now))}
+	}
+	front, back := cardSides(word, card.Deck)
+	return &model.CardJSON{
+		ID: card.ID, WordID: card.WordID, Deck: card.Deck, State: states[card.Schedule.State],
+		Grades: gradesJSON, Front: front, Back: back,
+	}, nil
+}
+
+// intervalLabel writes d as Anki labels a grade's button: whole minutes,
+// hours or days, then months of 30 days and years of 365 to one decimal
+// ("10m", "4d", "3.2mo"). A value that rounds up to the next unit is written
+// in it: 59.6 minutes is "1h", not "60m".
+func intervalLabel(d time.Duration) string {
+	minutes := math.Round(d.Minutes())
+	if minutes < 60 {
+		return fmt.Sprintf("%dm", max(1, int(minutes)))
+	}
+	if hours := math.Round(d.Hours()); hours < 24 {
+		return fmt.Sprintf("%dh", int(hours))
+	}
+	days := d.Hours() / 24
+	if math.Round(days) < 30 {
+		return fmt.Sprintf("%dd", int(math.Round(days)))
+	}
+	if months := math.Round(days/30*10) / 10; months < 12 && days < 365 {
+		return oneDecimal(days/30) + "mo"
+	}
+	return oneDecimal(days/365) + "y"
+}
+
+// oneDecimal is x to one decimal, without a trailing ".0".
+func oneDecimal(x float64) string {
+	return strconv.FormatFloat(math.Round(x*10)/10, 'f', -1, 64)
+}
