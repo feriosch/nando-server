@@ -300,22 +300,34 @@ func (s *FaresService) tripTotals(ctx context.Context, stays []model.Stay) ([]mo
 // addTripTotals adds to stats what a Trip's Party's Trip Totals say, when the
 // Trip needs Stays. Weeks run Monday to Sunday in the Owner Time Zone.
 func (s *FaresService) addTripTotals(ctx context.Context, trip model.Trip, party model.PartyKey, stats *model.FareStatsJSON) error {
-	if !trip.Stays {
-		return nil
-	}
-	stays, err := s.stays.ListTrip(ctx, trip.ID, party)
-	if err != nil {
-		return err
-	}
-	totals, err := s.tripTotals(ctx, stays)
-	if err != nil {
+	totals, err := s.partyTripTotals(ctx, trip, party)
+	if err != nil || totals == nil {
 		return err
 	}
 	loc, err := s.core.OwnerTimeZone(ctx)
 	if err != nil {
 		return err
 	}
-	thisWeek := coremodel.DayOf(s.core.Now(), loc).Week()
+	tripTotalStats(stats, totals, loc, s.core.Now())
+	return nil
+}
+
+// partyTripTotals are a Trip's Party's Trip Totals, the cheapest first, or
+// nil when the Trip doesn't need Stays.
+func (s *FaresService) partyTripTotals(ctx context.Context, trip model.Trip, party model.PartyKey) ([]model.TripTotalJSON, error) {
+	if !trip.Stays {
+		return nil, nil
+	}
+	stays, err := s.stays.ListTrip(ctx, trip.ID, party)
+	if err != nil {
+		return nil, err
+	}
+	return s.tripTotals(ctx, stays)
+}
+
+// tripTotalStats adds to stats what totals, cheapest first, say at now.
+func tripTotalStats(stats *model.FareStatsJSON, totals []model.TripTotalJSON, loc *time.Location, now time.Time) {
+	thisWeek := coremodel.DayOf(now, loc).Week()
 	lastWeek := thisWeek.AddDays(-7)
 	byWeek := map[string]*model.TripTotalJSON{}
 	// totals are cheapest first, so the first to fit each is its best.
@@ -343,7 +355,60 @@ func (s *FaresService) addTripTotals(ctx context.Context, trip model.Trip, party
 	for i, w := range stats.ByWeek {
 		stats.ByWeek[i].TripTotal = byWeek[w.Week]
 	}
+}
+
+// bestTripTotalNow is the cheapest of totals, cheapest first, whose Fare and
+// Stay were both found in the last 7 days before now, or nil.
+func bestTripTotalNow(totals []model.TripTotalJSON, now time.Time) *model.TripTotalJSON {
+	isCurrent := func(at string) bool {
+		found, err := time.Parse(time.RFC3339, at)
+		return err == nil && now.Sub(found) <= current
+	}
+	for i, t := range totals {
+		if isCurrent(t.Fare.FoundAt) && isCurrent(t.Stay.FoundAt) {
+			return &totals[i]
+		}
+	}
 	return nil
+}
+
+// pageStays is how many Stays a top Fare shows on a Trip's page.
+const pageStays = 3
+
+// withStays is each of fares with its best Stays from totals, the cheapest
+// first, each with its Trip Total with that Fare: null for each when totals
+// is nil, as for a Trip without Stays. A top Fare stands for its itinerary,
+// so it shows the Stays recorded for any Fare of the same itinerary, as one
+// found again in a later check, and a room found again counts once, at its
+// cheapest.
+func withStays(fares []model.FareJSON, totals []model.TripTotalJSON) []model.TopFareJSON {
+	top := make([]model.TopFareJSON, len(fares))
+	for i, f := range fares {
+		top[i].FareJSON = f
+		if totals == nil {
+			continue
+		}
+		key := itinerary(f)
+		var candidates []model.StayJSON
+		for _, t := range totals {
+			if itinerary(t.Fare) == key {
+				stay := t.Stay
+				stay.TripTotal = f.Total + stay.EstimatedTotal
+				candidates = append(candidates, stay)
+			}
+		}
+		slices.SortStableFunc(candidates, func(a, b model.StayJSON) int { return a.EstimatedTotal - b.EstimatedTotal })
+		top[i].Stays = []model.StayJSON{}
+		shown := map[[2]string]bool{}
+		for _, stay := range candidates {
+			room := [2]string{stay.PropertyID, stay.RoomType}
+			if len(top[i].Stays) < pageStays && !shown[room] {
+				shown[room] = true
+				top[i].Stays = append(top[i].Stays, stay)
+			}
+		}
+	}
+	return top
 }
 
 // hasTripTotal explains why fare can't have the lowest_trip_total reason, if

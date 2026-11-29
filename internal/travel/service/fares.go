@@ -552,7 +552,7 @@ func statsOf(fares []model.Fare, loc *time.Location, now time.Time) model.FareSt
 		if _, ok := byWeek[f.DepartDate.Week()]; !ok {
 			byWeek[f.DepartDate.Week()] = j
 		}
-		if key := itinerary(f); len(stats.Top) < topFares && now.Sub(f.FoundAt) <= current && !inTop[key] {
+		if key := itinerary(j); len(stats.Top) < topFares && now.Sub(f.FoundAt) <= current && !inTop[key] {
 			inTop[key] = true
 			stats.Top = append(stats.Top, j)
 		}
@@ -566,9 +566,9 @@ func statsOf(fares []model.Fare, loc *time.Location, now time.Time) model.FareSt
 
 // itinerary is what makes two Fares the same itinerary: their dates, their
 // flights each way, and whether they are on Separate Tickets.
-func itinerary(f model.Fare) string {
-	key := []string{string(f.DepartDate), string(f.ReturnDate), fmt.Sprint(f.SeparateTickets)}
-	for _, leg := range []model.Leg{f.Outbound, f.Inbound} {
+func itinerary(f model.FareJSON) string {
+	key := []string{f.DepartDate, f.ReturnDate, fmt.Sprint(f.SeparateTickets)}
+	for _, leg := range []model.LegJSON{f.Outbound, f.Inbound} {
 		key = append(key, "|")
 		for _, flight := range leg.Flights {
 			key = append(key, flight.Carrier+flight.Number+flight.Departs)

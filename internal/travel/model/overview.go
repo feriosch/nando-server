@@ -29,6 +29,9 @@ type PartySummaryJSON struct {
 	SinceLastWeek *int      `json:"sinceLastWeek"`
 	TargetFare    *int      `json:"targetFare"`
 	VerdictLevel  *string   `json:"verdictLevel"`
+	// BestTripTotal is its best Trip Total now (its Fare and Stay found in the
+	// last 7 days), null without one or for a Trip without Stays.
+	BestTripTotal *TripTotalJSON `json:"bestTripTotal"`
 }
 
 // TripPageJSON is a Trip's page.
@@ -46,10 +49,17 @@ type PartyPageJSON struct {
 	Adults           int                `json:"adults"`
 	History          []DayFareJSON      `json:"history"`
 	ByWeek           []WeekFareJSON     `json:"byWeek"`
-	Top              []FareJSON         `json:"top"`
+	Top              []TopFareJSON      `json:"top"`
 	BestSingleTicket *FareJSON          `json:"bestSingleTicket"`
 	Verdicts         []PriceVerdictJSON `json:"verdicts"`
 	TargetFare       *int               `json:"targetFare"`
+}
+
+// TopFareJSON is a top Fare on a Trip's page, with its best Stays, the
+// cheapest Trip Total first: null for a Trip without Stays.
+type TopFareJSON struct {
+	FareJSON
+	Stays []StayJSON `json:"stays"`
 }
 
 // DayFareJSON is the best Fare per person found on a Day.
@@ -64,12 +74,14 @@ type CardsJSON struct {
 }
 
 // HomeCardJSON is a Watching Trip's Home Card: the cheaper Party's best Fare
-// per person now, and its trend since last week (down, flat or up). Party,
-// PerPerson and Trend are null when there is none.
+// per person now, its trend since last week (down, flat or up), and that
+// Party's best Trip Total now. Party, PerPerson and Trend are null when there
+// is none, and BestTripTotal too, or for a Trip without Stays.
 type HomeCardJSON struct {
-	TripID    string  `json:"tripId"`
-	Name      string  `json:"name"`
-	Party     *string `json:"party"`
-	PerPerson *int    `json:"perPerson"`
-	Trend     *string `json:"trend"`
+	TripID        string         `json:"tripId"`
+	Name          string         `json:"name"`
+	Party         *string        `json:"party"`
+	PerPerson     *int           `json:"perPerson"`
+	Trend         *string        `json:"trend"`
+	BestTripTotal *TripTotalJSON `json:"bestTripTotal"`
 }

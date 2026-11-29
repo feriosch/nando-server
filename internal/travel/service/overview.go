@@ -100,7 +100,17 @@ func (s *OverviewService) partySummary(ctx context.Context, trip model.Trip, par
 	if len(verdicts) > 0 {
 		summary.VerdictLevel = &verdicts[0].Level
 	}
-	return summary, nil
+	summary.BestTripTotal, err = s.bestTripTotal(ctx, trip, party.Key)
+	return summary, err
+}
+
+// bestTripTotal is a Trip's Party's best Trip Total now, or nil.
+func (s *OverviewService) bestTripTotal(ctx context.Context, trip model.Trip, party model.PartyKey) (*model.TripTotalJSON, error) {
+	totals, err := s.stats.partyTripTotals(ctx, trip, party)
+	if err != nil {
+		return nil, err
+	}
+	return bestTripTotalNow(totals, s.stats.core.Now()), nil
 }
 
 // bestNow is a Party's best Fare now: the cheapest found in the last 7
@@ -149,9 +159,14 @@ func (s *OverviewService) partyPage(ctx context.Context, trip model.Trip, party 
 		return model.PartyPageJSON{}, err
 	}
 	stats := statsOf(fares, loc, now)
+	totals, err := s.stats.partyTripTotals(ctx, trip, party.Key)
+	if err != nil {
+		return model.PartyPageJSON{}, err
+	}
+	tripTotalStats(&stats, totals, loc, now)
 	page := model.PartyPageJSON{
 		Key: string(party.Key), Adults: party.Adults, History: []model.DayFareJSON{},
-		ByWeek: stats.ByWeek, Top: stats.Top, TargetFare: targetFare(trip, party.Key),
+		ByWeek: stats.ByWeek, Top: withStays(stats.Top, totals), TargetFare: targetFare(trip, party.Key),
 	}
 	best := map[coremodel.Day]int{}
 	// fares are cheapest first, so the first of each Day is its best.
@@ -201,6 +216,10 @@ func (s *OverviewService) cards(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			card.Party, card.PerPerson, card.Trend = &best.Party, &best.PerPerson, trend(stats)
+			if card.BestTripTotal, err = s.bestTripTotal(ctx, trip, party.Key); err != nil {
+				coreutils.ServerError(w, err)
+				return
+			}
 		}
 		cards.Cards[i] = card
 	}
