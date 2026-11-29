@@ -42,16 +42,16 @@ func TestAllowedOriginMayCallWithCredentials(t *testing.T) {
 	}
 }
 
-func TestAllowedOriginMayReadTheFileNameOfADownload(t *testing.T) {
+func TestAllowedOriginIsNotShownExtraHeaders(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/health", nil)
 	req.Header.Set("Origin", "https://web.example.com")
 	rec := httptest.NewRecorder()
 	newHandler().ServeHTTP(rec, req)
 
-	// The web app names a file it downloads, such as the JLPT deck, from Content-Disposition, which
-	// a browser hides from another origin unless it is exposed.
-	if got := rec.Header().Get("Access-Control-Expose-Headers"); !strings.Contains(got, "Content-Disposition") {
-		t.Errorf("Access-Control-Expose-Headers = %q, want it to include Content-Disposition", got)
+	// The web app downloaded the JLPT deck, named from Content-Disposition; it no longer
+	// downloads anything, so no header is exposed beyond the safe ones (ADR 0018).
+	if got := rec.Header().Get("Access-Control-Expose-Headers"); got != "" {
+		t.Errorf("Access-Control-Expose-Headers = %q, want none", got)
 	}
 }
 

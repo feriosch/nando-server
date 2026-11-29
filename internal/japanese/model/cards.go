@@ -110,7 +110,7 @@ type CardSideJSON struct {
 	// Reading is null when Word is already kana.
 	Reading    *string `json:"reading"`
 	Definition *string `json:"definition"`
-	// Type is its parts of speech, as the deck file writes them: "名、する".
+	// Type is its parts of speech, as the Benkyo cards wrote them: "名、する".
 	Type *string `json:"type"`
 	// Flags are its Word Tags that the cards show on their own, in this
 	// order: common, jlpt_n1, expression, onomatopoeic, transitive and

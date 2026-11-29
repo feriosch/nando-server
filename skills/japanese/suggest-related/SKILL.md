@@ -1,12 +1,12 @@
 ---
 name: suggest-related
 description: >-
-  Check a Word Link the Owner thought of while studying an Anki card and add it to Nando if it holds, or explain why it doesn't. Use whenever the Owner names a word and another word it made them think of, or says a link is missing (e.g. "for 待ち望む I was thinking 期待", "待ち望む reminds me of 期待", "is 杞憂 related to 心配?", "/suggest-related 待ち望む 期待"), even if they don't mention Word Links or Nando.
+  Check a Word Link the Owner thought of while reviewing a Card and add it to Nando if it holds, or explain why it doesn't. Use whenever the Owner names a word and another word it made them think of, or says a link is missing (e.g. "for 待ち望む I was thinking 期待", "待ち望む reminds me of 期待", "is 杞憂 related to 心配?", "/suggest-related 待ち望む 期待"), even if they don't mention Word Links or Nando.
 ---
 
 # Check and add a suggested Word Link
 
-Input: the Owner's message. It has the **studied Word** (the Word on the Anki card, usually a definition card) and one or more **suggested words** the Owner associated with it. If it's unclear which is which, ask.
+Input: the Owner's message. It has the **studied Word** (the Word on the Card in Nando, usually a Production Card) and one or more **suggested words** the Owner associated with it. If it's unclear which is which, ask.
 
 The Owner is studying and wants a quick answer. Lead with the verdict and keep the rest short.
 
@@ -49,4 +49,4 @@ Also check:
 
 1. **Verdict:** right, partly right or not related, with the difference in one or two lines.
 2. **Written:** each Word Link as `studied Word → Word (kind, Nuance Tags): note`; the way back is implied. List any extra Word Links from step 4 separately.
-3. **Anki:** the card shows the new Word Link after the next import of the JLPT deck. The Owner downloads it by opening https://api.nanders.app/api/japanese/anki/jlpt.csv in a browser where they're signed in to Nando, and imports it with **Existing notes: Update**; the `Id` field keeps their review history. Words outside the JLPT deck (Gaming, Literature…) can't be exported from Nando yet.
+3. **Cards:** the Word's Cards show the new Word Link at once: whole on their backs, and on the Production front with the Kanji it shares masked (ADR 0018). Words outside the JLPT set (Gaming, Literature…) have no Cards yet.

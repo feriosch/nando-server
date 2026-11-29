@@ -8,25 +8,25 @@ import (
 	"github.com/feriosch/nando-server/internal/japanese/model"
 )
 
-// The rules for what a Word shows, shared by the JLPT deck file and the
-// Cards (ADR 0018): which spelling, the Type, the notes, the Related entries
-// and the Kanji masked on a front.
+// The rules for what a Word's Cards show (ADR 0018), as the Owner's Benkyo
+// cards in Anki showed them: which spelling, the Type, the notes, the Related
+// entries and the Kanji masked on a front.
 
 // flagTags are the Word Tags that have a field of their own, in field order:
 // Common, JLPT N1, Expression, Onomatopoeic, Transitive and Intransitive.
 var flagTags = []string{"common", "jlpt_n1", "expression", "onomatopoeic", "transitive", "intransitive"}
 
-// exportedSpelling is the Word and Pronunciation fields: a Word usually
+// shownSpelling is the Word and Pronunciation fields: a Word usually
 // written in kana is exported in kana, with no Pronunciation. A kana Word
 // has no reading, so it is exported as spelled.
-func exportedSpelling(word model.AnkiWord) (spelling, reading string) {
+func shownSpelling(word model.CardWord) (spelling, reading string) {
 	if slices.Contains(word.Tags, "usually_kana") && word.Hiragana != "" {
 		return word.Hiragana, ""
 	}
 	return word.Word, word.Hiragana
 }
 
-// partOfSpeechLabels are how the deck writes each part of speech.
+// partOfSpeechLabels are how a Card writes each part of speech.
 var partOfSpeechLabels = map[string]string{
 	"noun":     "名",
 	"suru":     "する",
@@ -43,10 +43,10 @@ var partOfSpeechLabels = map[string]string{
 // formSuffixes follow a part of speech's label for each Form.
 var formSuffixes = map[model.Form]string{model.PlainForm: "", model.ToForm: "と", model.TekiForm: "的"}
 
-// ankiType is the Type field: the Word's parts of speech in their stored
+// typeLabel is the Type field: the Word's parts of speech in their stored
 // order, joined by 、, each followed by と or 的 for those forms. Unknown parts
 // of speech and parts of speech with no form are left out.
-func ankiType(partsOfSpeech []model.PartOfSpeech) string {
+func typeLabel(partsOfSpeech []model.PartOfSpeech) string {
 	var labels []string
 	for _, partOfSpeech := range partsOfSpeech {
 		label, known := partOfSpeechLabels[partOfSpeech.Key]
@@ -75,9 +75,9 @@ var (
 	notesEdges = regexp.MustCompile(`^[;,` + pythonSpace + `]+|[;,` + pythonSpace + `]+$`)
 )
 
-// ankiNotes is the Notes field: notes without legacy Word Link text, which
+// cleanNotes is the Notes field: notes without legacy Word Link text, which
 // the Related fields now show, or the separators it leaves at either end.
-func ankiNotes(notes string) string {
+func cleanNotes(notes string) string {
 	for _, text := range legacyWordLinkText {
 		notes = text.ReplaceAllString(notes, "")
 	}
@@ -111,7 +111,7 @@ func isKanji(r rune) bool {
 // shows it: the other Word's spelling or the Hint's text, and the other
 // Word's JLPT level, or "".
 type relatedEntry struct {
-	item  model.AnkiRelated
+	item  model.CardRelated
 	word  string
 	level string
 }
@@ -119,7 +119,7 @@ type relatedEntry struct {
 // relatedEntries are a Word's Word Links to stored Words and its Hints, in
 // stored order. A Word Link to a Word no longer stored is left out, and so
 // is one whose Word has neither spelling nor reading.
-func relatedEntries(related []model.AnkiRelated) []relatedEntry {
+func relatedEntries(related []model.CardRelated) []relatedEntry {
 	var entries []relatedEntry
 	for _, item := range related {
 		word, level := item.Text, ""
@@ -139,8 +139,8 @@ func relatedEntries(related []model.AnkiRelated) []relatedEntry {
 // Type, Word Tags, notes and Related entries, with the Kanji they share with
 // the Word masked and no notes. Both backs show everything, the Related
 // entries whole.
-func cardSides(word model.AnkiWord, deck model.Deck) (front, back model.CardSideJSON) {
-	spelling, reading := exportedSpelling(word)
+func cardSides(word model.CardWord, deck model.Deck) (front, back model.CardSideJSON) {
+	spelling, reading := shownSpelling(word)
 	flags, usage := []string{}, []string{}
 	for _, tag := range flagTags {
 		if slices.Contains(word.Tags, tag) {
@@ -155,9 +155,9 @@ func cardSides(word model.AnkiWord, deck model.Deck) (front, back model.CardSide
 	entries := relatedEntries(word.Related)
 	back = model.CardSideJSON{
 		Word: optional(spelling), Reading: optional(reading), Definition: optional(word.Spanish),
-		Type: optional(ankiType(word.PartsOfSpeech)), Flags: flags, Usage: usage,
+		Type: optional(typeLabel(word.PartsOfSpeech)), Flags: flags, Usage: usage,
 		Sentence: optional(word.Sentence), Translation: optional(word.Translation),
-		Notes: optional(ankiNotes(word.Notes)), Related: relatedJSON(entries, "", true),
+		Notes: optional(cleanNotes(word.Notes)), Related: relatedJSON(entries, "", true),
 	}
 	if deck == model.Recognition {
 		return model.CardSideJSON{Word: back.Word, Flags: []string{}, Usage: []string{}, Related: []model.RelatedJSON{}}, back

@@ -1,8 +1,8 @@
 # Japanese API
 
-The Japanese Module: searching the Owner's Words and Kanji, the Word and Kanji pages, the JLPT deck for Anki, the Owner's Reviews of their Cards ([ADR 0018](../../docs/adr/0018-japanese-reviews-replace-anki.md)), and the Owner's Word Requests, with their Notifications. Every route is under `/api/japanese/` and, like all of `/api/`, needs a valid Session cookie (see [Core's API](../core/API.md)). Words and Kanji are read-only here: Claude adds and improves Words through the Module's [Tools](#tools), not through this API. The Owner writes only two things: Word Requests, their own asks for Claude ([ADR 0006](../../docs/adr/0006-word-requests-through-a-scheduled-task.md)), and Reviews, the grades they give their Cards. Bodies are JSON, except the deck file. Errors are a status code with a short plain-text message.
+The Japanese Module: searching the Owner's Words and Kanji, the Word and Kanji pages, the Owner's Reviews of their Cards ([ADR 0018](../../docs/adr/0018-japanese-reviews-replace-anki.md)), and the Owner's Word Requests, with their Notifications. Every route is under `/api/japanese/` and, like all of `/api/`, needs a valid Session cookie (see [Core's API](../core/API.md)). Words and Kanji are read-only here: Claude adds and improves Words through the Module's [Tools](#tools), not through this API. The Owner writes only two things: Word Requests, their own asks for Claude ([ADR 0006](../../docs/adr/0006-word-requests-through-a-scheduled-task.md)), and Reviews, the grades they give their Cards. Bodies are JSON, except the deck file. Errors are a status code with a short plain-text message.
 
-Ids are the 24-character hex ObjectIds the Words and Kanji have had since benkyo, which are also Anki's `Id`. Word Tags and Nuance Tags are returned as stored, in snake_case (`usually_kana`, `jlpt_n1`); the web app writes them for display. Optional strings are `null` when not set, and lists are `[]`, never `null`.
+Ids are the 24-character hex ObjectIds the Words and Kanji have had since benkyo, Word Tags and Nuance Tags are returned as stored, in snake_case (`usually_kana`, `jlpt_n1`); the web app writes them for display. Optional strings are `null` when not set, and lists are `[]`, never `null`.
 
 ## Rows
 
@@ -212,7 +212,7 @@ The stored Kanji are checked first; kanjiapi.dev and Jisho are only asked, at th
 
 ## Reviews
 
-The Owner reviews their Words here instead of in Anki ([ADR 0018](../../docs/adr/0018-japanese-reviews-replace-anki.md)). Every Word studied for the JLPT, the same Words as the deck file below, has two Cards: one in the Recognition Deck (the Word shown, its meaning to recall) and one in the Production Deck (the meaning shown, the Word to recall). A Card is made the first time a Deck is read after its Word is stored, so a Word Claude adds shows up by itself. Cards follow their Word: editing it keeps their schedules; a Word that leaves the set (moved out of the JLPT Groups, or losing its `jlpt_n1` Word Tag) has its Cards paused, kept with their schedules and Reviews but never shown, counted or graded (`404`), until it comes back; deleting a Word deletes its Cards and their Reviews, and so does a merge for the Word it removes. Each Card has its own schedule, worked out with FSRS ([`go-fsrs`](https://github.com/open-spaced-repetition/go-fsrs) v4, its default parameters, aiming at the desired retention in the [settings](#review-settings)). New Cards come back after 1 minute and then 10 within the session, as Anki's learning steps do, and a forgotten one after 10.
+The Owner reviews their Words here instead of in Anki ([ADR 0018](../../docs/adr/0018-japanese-reviews-replace-anki.md)). Every Word studied for the JLPT (every Word in the JLPT N3, N2 and N1 Groups, and any other Word with the `jlpt_n1` Word Tag) has two Cards: one in the Recognition Deck (the Word shown, its meaning to recall) and one in the Production Deck (the meaning shown, the Word to recall). A Card is made the first time a Deck is read after its Word is stored, so a Word Claude adds shows up by itself. Cards follow their Word: editing it keeps their schedules; a Word that leaves the set (moved out of the JLPT Groups, or losing its `jlpt_n1` Word Tag) has its Cards paused, kept with their schedules and Reviews but never shown, counted or graded (`404`), until it comes back; deleting a Word deletes its Cards and their Reviews, and so does a merge for the Word it removes. Each Card has its own schedule, worked out with FSRS ([`go-fsrs`](https://github.com/open-spaced-repetition/go-fsrs) v4, its default parameters, aiming at the desired retention in the [settings](#review-settings)). New Cards come back after 1 minute and then 10 within the session, as Anki's learning steps do, and a forgotten one after 10.
 
 A **Review Day** runs from 04:00 to the next 04:00 in the Owner Time Zone, so before 04:00 it is still the day before's. Due Cards and the new-card limit go by it. `{deck}` is `recognition` or `production`; any other is `404`.
 
@@ -258,7 +258,7 @@ A Card:
 - `leech`: `null`, unless the Card is a [Leech](#leeches): then `{ "wordRequest": null }` while nothing was asked, or `{ "wordRequest": "<id>" }` with the open improve Word Request asked for it.
 - `grades`: when each grade would make the Card due next, and that interval as its button labels it, as Anki does: whole minutes, hours or days (`"10m"`, `"1h"`, `"4d"`), then months of 30 days and years of 365 to one decimal (`"3.2mo"`, `"1.1y"`).
 
-A Side is what one side of the Card shows, built with the deck file's rules below. A field the side doesn't show is `null`, or `[]` for a list:
+A Side is what one side of the Card shows, by the rules of the Owner's Benkyo cards in Anki. A field the side doesn't show is `null`, or `[]` for a list:
 
 ```json
 {
@@ -270,17 +270,20 @@ A Side is what one side of the Card shows, built with the deck file's rules belo
 }
 ```
 
-- `word`, `reading`: as the deck file's `Word` and `Pronunciation`: a Word with the `usually_kana` Word Tag is shown in kana, with no reading.
-- `definition`, `type`, `notes`, `sentence`, `translation`: as the deck file's `Definition`, `Type`, `Notes`, `Japanese Sentence` and `Translation Sentence`.
-- `flags`: those of `common`, `jlpt_n1`, `expression`, `onomatopoeic`, `transitive` and `intransitive` the Word has, in that order: the Word Tags the deck file gives fields of their own.
+- `word`, `reading`: its spelling and reading. A Word with the `usually_kana` Word Tag is shown in kana, with no reading (one with no reading, as spelled).
+- `definition`: its Spanish meaning.
+- `type`: its parts of speech in the order they are stored, those stored as 1 (or `true`), 4 or 5, joined by `、`: `名` noun, `する` suru, `の形` no_adj, `な形` na_adj, `い形` i_adj, `副` adv, `動` verb, `名形` adj_noun, `副名` adv_noun, `回` counter, followed by `と` or `的` for those forms (`副と`, `な形的`). `null` when none is.
+- `notes`: its notes, without the Word Links benkyo once wrote into them as text (`rel: …`, `sinonimo: …`, `antonimo: …`, up to the next `;`) or the separators that leaves at either end; `null` when nothing is left.
+- `sentence`, `translation`: its first example sentence, and the first translation, each skipping example sentences stored without one.
+- `flags`: those of `common`, `jlpt_n1`, `expression`, `onomatopoeic`, `transitive` and `intransitive` the Word has, in that order: the Word Tags the Benkyo cards showed on their own.
 - `usage`: its other Word Tags, in stored order, but `usually_kana`, snake_case like every Word Tag here.
-- `related`: its Word Links and Hints, as the deck file's Related fields: `kind` as stored, `word` the other Word's spelling or the Hint's text, `level` the other Word's JLPT level or `null`, its Nuance Tags, and this side's `note` or `null`.
+- `related`: its Word Links and Hints, in the order they are stored: `kind` as stored (`related` for one stored with none), `word` the other Word's spelling as stored (its kana if it has no kanji, `?` if it has neither) or the Hint's text, `level` the other Word's JLPT level (`N3` or `N2` for those Groups, `N1` for the JLPT N1 Group or the `jlpt_n1` Word Tag) or `null`, its Nuance Tags, and this side's `note` or `null`. A Word Link to a Word no longer stored is left out.
 
 The sides:
 
 - The **Recognition front** shows only `word`.
-- The **Production front** shows `definition`, `type`, `flags`, `usage`, `notes` and `related`, as the deck file's `Related Front`: each Kanji a Related entry shares with the Word as shown is masked as `■`, and there are no notes.
-- Both **backs** show everything, `related` whole, as `Related Back`.
+- The **Production front** shows `definition`, `type`, `flags`, `usage`, `notes` and `related`, with each Kanji a Related entry shares with the Word as shown masked as `■`, and no notes.
+- Both **backs** show everything, `related` whole.
 
 ### `POST /api/japanese/cards/{id}/reviews`
 
@@ -330,38 +333,6 @@ Body: all of the settings, as `GET` answers them.
 
 - `204`: saved.
 - `400`: the body isn't the settings, or a value is missing or out of range. The message names it (`newCards.recognition`, `newCards.production` or `desiredRetention`).
-
-## Anki
-
-The Owner studies their Words in Anki. A deck file fills the Owner's note type, Benkyo Note Type V2, documented with its card templates in [`anki/`](anki/README.md); it is the same file benkyo's `GET /words/csv/jlpt` made for the same Words, with two header lines more.
-
-### `GET /api/japanese/anki/jlpt.csv`
-
-`200`: the JLPT deck, as a CSV file to import into Anki, served as `text/csv; charset=utf-8` with `Content-Disposition: attachment; filename="jlpt-<YYYY-MM-DD>.csv"`, dated today in the Owner Time Zone. The name ends in `.csv` so AnkiMobile offers to open it. The web app can read that name from another origin (see [Core's API](../core/API.md)).
-
-It starts with header lines that set up Anki's import screen:
-
-```
-#separator:Comma
-#html:true
-#columns:Id,Word,Pronunciation,Definition,Type,Notes,Japanese Sentence,Translation Sentence,Common,JLPT N1,Expression,Onomatopoeic,Transitive,Intransitive,Related Front,Related Back,Usage
-#notetype:Benkyo Note Type V2
-#deck:JLPT Benkyo Deck V2
-```
-
-Then one row per Word studied for the JLPT: every Word in the JLPT N3, N2 and N1 Groups, and any other Word with the `jlpt_n1` Word Tag, oldest first. A field holding a comma, a quote or a line break is quoted, with its quotes doubled; lines end in `\n`. With no such Words, the file is just the header. The fields:
-
-- `Id`: the Word's id, so re-importing updates the Word's note.
-- `Word`, `Pronunciation`: its spelling and reading. A Word with the `usually_kana` Word Tag is exported in kana: its reading as `Word`, and no `Pronunciation`.
-- `Definition`: its Spanish meaning.
-- `Type`: its parts of speech in the order they are stored, those stored as 1 (or `true`), 4 or 5, joined by `、`: `名` noun, `する` suru, `の形` no_adj, `な形` na_adj, `い形` i_adj, `副` adv, `動` verb, `名形` adj_noun, `副名` adv_noun, `回` counter, followed by `と` or `的` for those forms (`副と`, `な形的`).
-- `Notes`: its notes, without the Word Links benkyo once wrote into them as text (`rel: …`, `sinonimo: …`, `antonimo: …`, up to the next `;`) or the separators that leaves at either end.
-- `Japanese Sentence`, `Translation Sentence`: its first example sentence and its translation; an example sentence stored without one is skipped for that field.
-- `Common`, `JLPT N1`, `Expression`, `Onomatopoeic`, `Transitive`, `Intransitive`: `True` if the Word has that Word Tag (`common`, `jlpt_n1`, `expression`, `onomatopoeic`, `transitive`, `intransitive`), or empty.
-- `Usage`: every other Word Tag except `usually_kana`, each as `<span class="tag usage">Label</span>`, the label being the tag in words with its first letter capitalized (`Elderly speech`), or `Not Joyo` for `joyogai`.
-- `Related Front`, `Related Back`: its Word Links and Hints, in the order they are stored, as `<ul class="related-list">` with one `<li class="rel rel-<kind>">` each. An entry shows the kind's mark (`=` synonym, `✕` antonym, `~` related or any other kind; an entry stored with no kind is related), the other Word (its kanji spelling, as stored, or its kana if it has none, or `?` if it has neither) or the Hint's text, the other Word's JLPT level (`N3` or `N2` for those Groups, `N1` for the JLPT N1 Group or the `jlpt_n1` Word Tag) and this side's Nuance Tags. `Related Front`, on the definition card's front, masks with `■` each Kanji the entry shares with `Word` and leaves out the notes; `Related Back` shows the entry whole, with this side's note. A Word Link to a Word that is no longer stored is left out. Both are empty for a Word with no Word Links or Hints.
-
-The Usage and Related fields are HTML, written as stored, unescaped.
 
 ## Word Requests
 

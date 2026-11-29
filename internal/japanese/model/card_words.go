@@ -5,17 +5,17 @@ import (
 	"slices"
 )
 
-// AnkiWord is a Word as the JLPT deck file exports it, read as benkyo's
-// export read it. It is its own shape, not a Word: the deck depends on details
-// of how benkyo stored Words that nothing else shows.
-type AnkiWord struct {
+// CardWord is a Word as its Cards show it, read as benkyo's JLPT deck export
+// read it (ADR 0018). It is its own shape, not a Word: the Cards depend on
+// details of how benkyo stored Words that nothing else shows.
+type CardWord struct {
 	ID string
 	// Word is the kanji spelling, or the kana if there's none.
 	Word string
 	// Hiragana is the reading; "" when Word is already kana.
 	Hiragana string
 	Spanish  string
-	// PartsOfSpeech are in their stored order, which is the order the deck
+	// PartsOfSpeech are in their stored order, which is the order a Card
 	// lists them in.
 	PartsOfSpeech []PartOfSpeech
 	// Tags are its Word Tags, snake_case, in stored order.
@@ -28,7 +28,7 @@ type AnkiWord struct {
 	Translation string
 	// Related are its sides of its Word Links and its Hints, together in the
 	// order they are stored.
-	Related []AnkiRelated
+	Related []CardRelated
 }
 
 // PartOfSpeech is one of a Word's parts of speech as benkyo stored it.
@@ -52,13 +52,13 @@ const (
 	TekiForm Form = 5
 )
 
-// AnkiRelated is one of a Word's sides of its Word Links, or one of its
+// CardRelated is one of a Word's sides of its Word Links, or one of its
 // Hints, as benkyo stored them. benkyo stored a Hint with a kind and Nuance
-// Tags like a Word Link's, and the deck shows them.
-type AnkiRelated struct {
+// Tags like a Word Link's, and the Cards show them.
+type CardRelated struct {
 	// Other is the other Word of a Word Link, or nil for a Hint or for a Word
 	// Link to a Word that is no longer stored.
-	Other *AnkiOtherWord
+	Other *CardOtherWord
 	// Text is a Hint's text, or "".
 	Text string
 	// Kind is "synonym", "antonym" or "related" as stored, and "related" when
@@ -69,8 +69,8 @@ type AnkiRelated struct {
 	NuanceTags []string
 }
 
-// AnkiOtherWord is the other Word of a Word Link, as the deck shows it.
-type AnkiOtherWord struct {
+// CardOtherWord is the other Word of a Word Link, as a Card shows it.
+type CardOtherWord struct {
 	// Spelling is its kanji spelling, or its kana if it has none, as stored:
 	// never turned to kana for the usually_kana Word Tag.
 	Spelling string
@@ -83,7 +83,7 @@ var jlptLevels = map[string]string{"jlpt_n3": "N3", "jlpt_n2": "N2", "jlpt_n1": 
 
 // StudiedForJLPT reports whether a Word in group with tags is studied for
 // the JLPT, and so has Cards: in a JLPT Group, or with the jlpt_n1 Word Tag.
-// It is the same rule as the words repository's jlptDeckFilter; change both.
+// It is the same rule as the words repository's studiedFilter; change both.
 func StudiedForJLPT(group string, tags []string) bool {
 	_, jlpt := jlptLevels[group]
 	return jlpt || slices.Contains(tags, "jlpt_n1")
@@ -97,7 +97,7 @@ func JLPTGroups() []string {
 // JLPTLevel is the JLPT level the Word is studied for, such as "N2", or "":
 // its JLPT Group's, or N1 for a Word with the jlpt_n1 Word Tag in another
 // Group, as an N1 Word found while doing something else is filed.
-func (w AnkiOtherWord) JLPTLevel() string {
+func (w CardOtherWord) JLPTLevel() string {
 	if level, ok := jlptLevels[w.Group]; ok {
 		return level
 	}
