@@ -395,3 +395,43 @@ func TestTheLowestTripTotalIsAReasonForAFareAlertOnlyWhereItCanHold(t *testing.T
 		}
 	}
 }
+
+func TestATripsStaysAreListedForOneOfItsPartiesCheapestTripTotalFirst(t *testing.T) {
+	_, phone := signedInBrowser(t)
+	trip := tripWithStays(t, phone, nil)
+	fares, checkID := record(t, phone, "weekly",
+		fare(trip, "owner", "2027-05-12", "2027-05-19", 150000, nil),
+		fare(trip, "owner", "2027-05-18", "2027-05-25", 90000, nil))
+	recordStays(t, phone, checkID,
+		stay(fares.Recorded[0].ID, "2027-05-12", "2027-05-19", 200000, map[string]any{"propertyName": "Cheaper stay, dearer Fare"}),
+		stay(fares.Recorded[1].ID, "2027-05-18", "2027-05-25", 230000, map[string]any{"propertyName": "Dearer stay, cheaper Fare"}))
+	session := phone.tools()
+
+	got := callTool[staysJSON](t, session, "travel_list_stays", map[string]any{"tripId": trip.ID, "party": "owner"}).Stays
+
+	if len(got) != 2 || got[0].TripTotal != 320000 || got[1].TripTotal != 350000 {
+		t.Errorf("travel_list_stays = %+v; want ¥320,000 then ¥350,000", got)
+	}
+	for _, party := range []any{"with_companion", nil} {
+		args := map[string]any{"tripId": trip.ID}
+		if party != nil {
+			args["party"] = party
+		}
+		if why := toolError(t, session, "travel_list_stays", args); !strings.Contains(why, "Party") {
+			t.Errorf("party %v refused with %q; want it to name the Party", party, why)
+		}
+	}
+}
+
+func TestAStayOfNoNightsIsRefused(t *testing.T) {
+	_, phone := signedInBrowser(t)
+	trip := tripWithStays(t, phone, nil)
+	callTool[tripJSON](t, phone.tools(), "travel_save_trip", map[string]any{"id": trip.ID, "nights": map[string]any{"min": 1, "max": 9}})
+	fares, checkID := record(t, phone, "weekly", fare(trip, "owner", "2027-05-12", "2027-05-13", 100000, nil))
+
+	got := recordStays(t, phone, checkID, stay(fares.Recorded[0].ID, "2027-05-13", "2027-05-13", 30000, nil))
+
+	if len(got.Refused) != 1 || !strings.Contains(got.Refused[0].Reason, "checkIn") {
+		t.Errorf("travel_record_stays = %+v; want the Stay of no nights refused naming checkIn", got)
+	}
+}

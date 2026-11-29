@@ -105,6 +105,9 @@ func (s *FaresService) stayFrom(ctx context.Context, j model.StayJSON) (model.St
 		return model.Stay{}, "", err
 	}
 	trip, err := s.trips.Find(ctx, fare.TripID)
+	if errors.Is(err, coreutils.ErrNotFound) {
+		return model.Stay{}, "the Fare's Trip is deleted", nil
+	}
 	if err != nil {
 		return model.Stay{}, "", err
 	}
@@ -117,6 +120,9 @@ func (s *FaresService) stayFrom(ctx context.Context, j model.StayJSON) (model.St
 	checkIn, checkOut := coremodel.Day(j.CheckIn), coremodel.Day(j.CheckOut)
 	if err := checkRange("checkIn to checkOut", checkIn, checkOut); err != nil {
 		return model.Stay{}, err.Error(), nil
+	}
+	if checkIn == checkOut {
+		return model.Stay{}, "checkIn must be before checkOut: a Stay is at least one night", nil
 	}
 	var until *time.Time
 	if j.FreeCancellationUntil != nil {
@@ -231,7 +237,11 @@ func (s *FaresService) listStays(ctx context.Context, arguments json.RawMessage)
 		if err != nil {
 			return nil, err
 		}
-		if stays, err = s.stays.ListTrip(ctx, trip.ID, model.PartyKey(args.Party)); err != nil {
+		party := model.PartyKey(args.Party)
+		if !slices.ContainsFunc(trip.Parties, func(p model.Party) bool { return p.Key == party }) {
+			return nil, fmt.Errorf("the Trip has no Party %q: give one of its parties", args.Party)
+		}
+		if stays, err = s.stays.ListTrip(ctx, trip.ID, party); err != nil {
 			return nil, err
 		}
 	}
@@ -252,10 +262,16 @@ func (s *FaresService) tripTotals(ctx context.Context, stays []model.Stay) ([]mo
 	fares, trips := map[string]model.Fare{}, map[string]model.Trip{}
 	totals := []model.TripTotalJSON{}
 	for _, stay := range stays {
+		// A Fare or Trip deleted meanwhile, as travel_delete_trip deletes
+		// Fares before Stays, leaves its Stays out.
 		fare, ok := fares[stay.FareID]
 		if !ok {
 			var err error
-			if fare, err = s.fares.Find(ctx, stay.FareID); err != nil {
+			fare, err = s.fares.Find(ctx, stay.FareID)
+			if errors.Is(err, coreutils.ErrNotFound) {
+				continue
+			}
+			if err != nil {
 				return nil, err
 			}
 			fares[stay.FareID] = fare
@@ -263,7 +279,11 @@ func (s *FaresService) tripTotals(ctx context.Context, stays []model.Stay) ([]mo
 		trip, ok := trips[stay.TripID]
 		if !ok {
 			var err error
-			if trip, err = s.trips.Find(ctx, stay.TripID); err != nil {
+			trip, err = s.trips.Find(ctx, stay.TripID)
+			if errors.Is(err, coreutils.ErrNotFound) {
+				continue
+			}
+			if err != nil {
 				return nil, err
 			}
 			trips[stay.TripID] = trip

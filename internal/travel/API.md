@@ -173,7 +173,7 @@ A **Stay** is one priced place to stay, found in a Fare Check for the dates of o
 - `propertyName`: needed. `stars`: 0 to 5. `score`: a review score out of 10; a source on 5 points is doubled. `reviews`: 0 or more.
 - `freeCancellationUntil`: RFC 3339, or `null` when the rate can't be cancelled for free.
 - `extras`: the nice-to-haves of the Stay Standard it has.
-- `checkIn`, `checkOut`: the nights at the destination. `checkOut` is the Fare's `returnDate`, and `checkIn` the Day its outbound lands: from the Day before its `departDate` (when the Owner asks to have the room on landing) to the Day after. Nando works out `nights`.
+- `checkIn`, `checkOut`: the nights at the destination, at least one. `checkOut` is the Fare's `returnDate`, and `checkIn` the Day its outbound lands: from the Day before its `departDate` (when the Owner asks to have the room on landing) to the Day after. Nando works out `nights`.
 - `sourceTotal`: JPY, more than 0, for the whole stay, as the source shows it. `sourceIncludes`: whether it includes taxes, `yes`, `no` or `unclear`.
 - `estimatedTotal`: the full cost, at least `sourceTotal`, with `taxes` and `resortFee` its parts the Travel Assistant added (JPY, or `null`). Nando sets `estimated` when it is more than `sourceTotal`. Compare a Stay only with its own source's history: sources disagree on what their price includes.
 - `bookingUrl`: an `https://` link, or empty.
@@ -299,7 +299,7 @@ Each Tool answers JSON. A Tool refuses what it can't do with a message saying wh
 | `travel_list_fare_alerts` | `tripId`, `party`; `since` (RFC 3339; 30 days ago when left out) | Answers `{alerts}`, the Fare Alerts sent since then, newest first |
 | `travel_list_price_verdicts` | `tripId`, `party` | Answers `{verdicts}`, the latest 20 fetched, newest first |
 | `travel_fare_stats` | `tripId`, `party` | Answers what that Party's Fares say: `lowestEver`; `bestThisWeek` and `bestLastWeek`, by when they were found, weeks running Monday to Sunday in the Owner Time Zone (each `null` when there is none); `byWeek`, `[{week, fare}]`, the cheapest Fare departing in each week, by its Monday; `top`, the 3 cheapest itineraries found in the last 7 days, each once however many checks found it; `targetFare`, the Party's Target Fare per person, or `null`; and, for a Trip with `stays` on, `lowestTripTotal`, `tripTotalThisWeek` and `tripTotalLastWeek`, by when their Stay was found, each `{total, fare, stay}` or `null` (always `null` without Stays), and each `byWeek` entry's `tripTotal`, the cheapest Trip Total departing that week, or `null` |
-| `travel_list_stays` | `fareId`, or `tripId` and `party` | Answers `{stays}`, that Fare's or Party's Stays that fit today, each with its `tripTotal`, the cheapest Trip Total first |
+| `travel_list_stays` | `fareId`, or `tripId` and `party` | Answers `{stays}`, that Fare's or Party's Stays that fit today, each with its `tripTotal`, the cheapest Trip Total first. A Party the Trip doesn't have is refused, not answered with none |
 
 ### Write
 
