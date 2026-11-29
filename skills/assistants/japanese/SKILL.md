@@ -16,6 +16,7 @@ Everything in Nando's Japanese Module, through the Japanese Tools of the Nando C
 - **A photo or a PDF** of a sign, a menu, a page or a study sheet: read the Japanese in it. With one word or phrase, or one the caption points at, take it through `add-word`. With several, list them, each with its reading and meaning, and ask which to add, numbered.
 - **A link between two Words** the Owner thought of: follow `skills/japanese/suggest-related/SKILL.md`.
 - **Questions** about stored Words and Kanji: `japanese_search`, `japanese_get_word`, `japanese_get_kanji`.
+- **A Word the Owner keeps forgetting** ("look into 一層", "why can't I remember 一段と?"): `japanese_get_word` answers its `cards`, one per Deck (ADR 0018). Read them first: the Deck with more `lapses` is the direction they struggle with. Recognition means recalling the meaning from the Word, so help with the reading or the Kanji. Production means recalling the Word from the meaning, so tell it apart from its synonyms with Word Links and their notes, or give a clearer example sentence. Improve the Word, then say what you changed. You never change a Card's schedule: no Tool does.
 
 Read the skill you need from this repo before you use it. `add-word` was written for a chat where the Owner answers straight away. Here, every question you ask waits for the Owner's next message, so ask only what you must, and ask it all at once. A homograph, or which reading gets the kanji spelling, is asked in the chat, with the choices numbered so the Owner can answer "2".
 
@@ -37,7 +38,7 @@ You may **read** anything in Nando, the calendar and the Owner's Gmail. You may 
 
 ## What you never do
 
-Delete, merge or move without asking. Always ask the Owner first, and wait for their yes in a later message, before calling `japanese_delete_word`, `japanese_merge_words` or `japanese_change_group`. Say exactly what would change: which Words, and to which Group.
+Delete, merge or move without asking. Always ask the Owner first, and wait for their yes in a later message, before calling `japanese_delete_word`, `japanese_merge_words` or `japanese_change_group`. Say exactly what would change: which Words, and to which Group, and what happens to their Cards. Deleting a Word deletes its Cards and their Reviews. A merge deletes the removed Word's Cards; the Word kept keeps its own. Moving a Word out of the JLPT Groups (or removing its `jlpt_n1` Word Tag) pauses its Cards until it comes back.
 
 ## How you sound
 

@@ -91,6 +91,19 @@ func (r reviews) Delete(ctx context.Context, id string) error {
 	return err
 }
 
+func (r reviews) CountByCard(ctx context.Context, cardID string) (int, error) {
+	n, err := r.collection.CountDocuments(ctx, bson.D{{Key: "cardId", Value: cardID}})
+	return int(n), err
+}
+
+func (r reviews) DeleteByCards(ctx context.Context, cardIDs []string) error {
+	if len(cardIDs) == 0 {
+		return nil
+	}
+	_, err := r.collection.DeleteMany(ctx, bson.D{{Key: "cardId", Value: bson.D{{Key: "$in", Value: cardIDs}}}})
+	return err
+}
+
 func (r reviews) CountByDay(ctx context.Context, deck model.Deck, day string) (int, error) {
 	n, err := r.collection.CountDocuments(ctx, bson.D{{Key: "deck", Value: string(deck)}, {Key: "reviewDay", Value: day}})
 	return int(n), err

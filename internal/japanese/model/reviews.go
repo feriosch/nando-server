@@ -30,4 +30,8 @@ type ReviewsRepository interface {
 	Delete(ctx context.Context, id string) error
 	// CountByDay counts the Deck's Reviews given on the Review Day day.
 	CountByDay(ctx context.Context, deck Deck, day string) (int, error)
+	// CountByCard counts the Card's Reviews.
+	CountByCard(ctx context.Context, cardID string) (int, error)
+	// DeleteByCards deletes the Reviews of the Cards with cardIDs.
+	DeleteByCards(ctx context.Context, cardIDs []string) error
 }

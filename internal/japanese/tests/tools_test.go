@@ -84,6 +84,7 @@ func TestAConnectorGetsAWordByIDSpellingOrReading(t *testing.T) {
 		WordLinks: []wordLinkJSON{},
 		Hints:     []hintJSON{},
 		Kanji:     []kanjiRowJSON{},
+		Cards:     []wordCardJSON{},
 	}}
 	for name, args := range map[string]map[string]any{
 		"by id":       {"id": id(footprint)},
@@ -288,6 +289,7 @@ func TestAConnectorAddsAWord(t *testing.T) {
 		WordLinks: []wordLinkJSON{},
 		Hints:     []hintJSON{},
 		Kanji:     []kanjiRowJSON{},
+		Cards:     []wordCardJSON{},
 	}
 	if got := get[wordJSON](phone, "/api/japanese/words/"+added.ID); !reflect.DeepEqual(got, want) {
 		t.Errorf("the added Word's page = %+v,\nwant %+v", got, want)

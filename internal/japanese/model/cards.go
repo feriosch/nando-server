@@ -47,6 +47,10 @@ type CardsRepository interface {
 	InsertMany(ctx context.Context, cards []Card) error
 	// Save replaces the Card's Schedule and FirstReviewDay.
 	Save(ctx context.Context, card Card) error
+	// GetManyByWord returns the Word's Cards, Recognition first.
+	GetManyByWord(ctx context.Context, wordID string) ([]Card, error)
+	// DeleteByWord deletes the Word's Cards.
+	DeleteByWord(ctx context.Context, wordID string) error
 }
 
 // CardJSON is a Card to review.
@@ -92,6 +96,21 @@ type CardSideJSON struct {
 	Notes       *string  `json:"notes"`
 	// Related are its Word Links and Hints.
 	Related []RelatedJSON `json:"related"`
+}
+
+// WordCardJSON is one of a Word's Cards as the Word page and
+// japanese_get_word show it: how it stands, never how to change it.
+type WordCardJSON struct {
+	Deck  Deck   `json:"deck"`
+	State string `json:"state"`
+	// Due is nil for a new Card.
+	Due *time.Time `json:"due"`
+	// Lapses is how often it was forgotten.
+	Lapses  uint64 `json:"lapses"`
+	Leech   bool   `json:"leech"`
+	Reviews int    `json:"reviews"`
+	// Paused is true while its Word isn't studied for the JLPT.
+	Paused bool `json:"paused"`
 }
 
 // RelatedJSON is one of a Card's Word Links or Hints.

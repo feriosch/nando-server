@@ -3,6 +3,7 @@ package tests
 import (
 	"reflect"
 	"testing"
+	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
@@ -21,6 +22,18 @@ type wordJSON struct {
 	WordLinks []wordLinkJSON `json:"wordLinks"`
 	Hints     []hintJSON     `json:"hints"`
 	Kanji     []kanjiRowJSON `json:"kanji"`
+	Cards     []wordCardJSON `json:"cards"`
+}
+
+// wordCardJSON is one of a Word's Cards as the Word page shows it.
+type wordCardJSON struct {
+	Deck    string     `json:"deck"`
+	State   string     `json:"state"`
+	Due     *time.Time `json:"due"`
+	Lapses  int        `json:"lapses"`
+	Leech   bool       `json:"leech"`
+	Reviews int        `json:"reviews"`
+	Paused  bool       `json:"paused"`
 }
 
 // groupJSON is a Word's Group as the Word page shows it.
@@ -90,6 +103,7 @@ func TestAWordPageShowsEverythingAboutTheWord(t *testing.T) {
 		WordLinks: []wordLinkJSON{},
 		Hints:     []hintJSON{},
 		Kanji:     []kanjiRowJSON{},
+		Cards:     []wordCardJSON{},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Word = %+v,\nwant %+v", got, want)

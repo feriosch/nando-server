@@ -95,6 +95,10 @@ A Word is a Japanese word or Expression the Owner is learning.
   "kanji": [
     { "id": "5f1c2b0e9b1d4c0012ab3510", "kanji": "期", "spanish": "período" },
     { "id": "5f1c2b0e9b1d4c0012ab3511", "kanji": "待", "spanish": "esperar" }
+  ],
+  "cards": [
+    { "deck": "recognition", "state": "review", "due": "2026-12-07T11:00:00Z", "lapses": 1, "leech": false, "reviews": 6, "paused": false },
+    { "deck": "production", "state": "new", "due": null, "lapses": 0, "leech": false, "reviews": 0, "paused": false }
   ]
 }
 ```
@@ -107,6 +111,7 @@ A Word is a Japanese word or Expression the Owner is learning.
 - `wordLinks`: this Word's sides of its Word Links, in the order they were made. `kind` is `synonym`, `antonym` or `related`. `note` and `nuanceTags` are this side's: about the other Word, and how it differs from this one. `word` is the other Word as a row, to show and open it. A Word Link to a Word that is no longer stored is left out.
 - `hints`: its Hints, each the `text` of an everyday word that isn't stored as a Word, with an optional `note`. A Hint has no other side and can't be opened.
 - `kanji`: the Kanji in its spelling that are stored, as rows, in the order they first appear in `word`.
+- `cards`: its [Cards](#reviews), Recognition first, as they stand: `state` (`new`, `learning`, `review` or `relearning`), when it is `due` (`null` for a new Card), how often it was forgotten (`lapses`), whether it is a Leech, how many `reviews` it has had, and whether it is `paused` because the Word is no longer studied for the JLPT. `[]` for a Word that has never been studied for the JLPT (Cards are made the first time a Deck is read). Nothing here changes a schedule.
 
 `404`: there's no such Word.
 
@@ -207,7 +212,7 @@ The stored Kanji are checked first; kanjiapi.dev and Jisho are only asked, at th
 
 ## Reviews
 
-The Owner reviews their Words here instead of in Anki ([ADR 0018](../../docs/adr/0018-japanese-reviews-replace-anki.md)). Every Word studied for the JLPT, the same Words as the deck file below, has two Cards: one in the Recognition Deck (the Word shown, its meaning to recall) and one in the Production Deck (the meaning shown, the Word to recall). A Card is made the first time a Deck is read after its Word is stored, so a Word Claude adds shows up by itself. Each Card has its own schedule, worked out with FSRS ([`go-fsrs`](https://github.com/open-spaced-repetition/go-fsrs) v4, its default parameters, aiming at the desired retention in the [settings](#review-settings)). New Cards come back after 1 minute and then 10 within the session, as Anki's learning steps do, and a forgotten one after 10.
+The Owner reviews their Words here instead of in Anki ([ADR 0018](../../docs/adr/0018-japanese-reviews-replace-anki.md)). Every Word studied for the JLPT, the same Words as the deck file below, has two Cards: one in the Recognition Deck (the Word shown, its meaning to recall) and one in the Production Deck (the meaning shown, the Word to recall). A Card is made the first time a Deck is read after its Word is stored, so a Word Claude adds shows up by itself. Cards follow their Word: editing it keeps their schedules; a Word that leaves the set (moved out of the JLPT Groups, or losing its `jlpt_n1` Word Tag) has its Cards paused, kept with their schedules and Reviews but never shown, counted or graded (`404`), until it comes back; deleting a Word deletes its Cards and their Reviews, and so does a merge for the Word it removes. Each Card has its own schedule, worked out with FSRS ([`go-fsrs`](https://github.com/open-spaced-repetition/go-fsrs) v4, its default parameters, aiming at the desired retention in the [settings](#review-settings)). New Cards come back after 1 minute and then 10 within the session, as Anki's learning steps do, and a forgotten one after 10.
 
 A **Review Day** runs from 04:00 to the next 04:00 in the Owner Time Zone, so before 04:00 it is still the day before's. Due Cards and the new-card limit go by it. `{deck}` is `recognition` or `production`; any other is `404`.
 
@@ -490,7 +495,7 @@ The Owner sets these to ask before each use in the Claude app.
 
 | Tool | Arguments | What it does |
 | --- | --- | --- |
-| `japanese_delete_word` | `id` | Deletes the Word and every Word Link to it. Answers `{"deleted": id}` |
-| `japanese_merge_words` | `keep`, `remove` | Merge first, then set `keep`'s fields with `japanese_update_word`: it can only take `remove`'s spelling and reading once `remove` is gone. Moves `remove`'s Word Links and Hints to `keep`, except those it has and any link between the two. Other Words' sides to `remove` now point at `keep`, or go if they already link to it. Deletes `remove` and answers the `keep` Word page. Each step can run again, so a merge that fails halfway is finished by merging again |
+| `japanese_delete_word` | `id` | Deletes the Word, every Word Link to it, and its Cards with their Reviews. Answers `{"deleted": id}` |
+| `japanese_merge_words` | `keep`, `remove` | Merge first, then set `keep`'s fields with `japanese_update_word`: it can only take `remove`'s spelling and reading once `remove` is gone. Moves `remove`'s Word Links and Hints to `keep`, except those it has and any link between the two. Other Words' sides to `remove` now point at `keep`, or go if they already link to it. Deletes `remove`'s Cards with their Reviews (`keep` keeps its own), then `remove`, and answers the `keep` Word page. Each step can run again, so a merge that fails halfway is finished by merging again |
 | `japanese_change_group` | `id`, `group` | Moves the Word to that stored Group and answers its page |
 
