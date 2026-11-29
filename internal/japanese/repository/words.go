@@ -586,12 +586,57 @@ func formOf(v any) model.Form {
 	return model.NoForm
 }
 
+// jlptDeckFilter matches the Words studied for the JLPT: those in the JLPT
+// Groups, and any other Word with the jlpt_n1 Word Tag.
+func jlptDeckFilter() bson.D {
+	return bson.D{{Key: "$or", Value: bson.A{
+		bson.D{{Key: "group", Value: bson.D{{Key: "$in", Value: model.JLPTGroups()}}}},
+		bson.D{{Key: "tags", Value: "jlpt_n1"}},
+	}}}
+}
+
 func (r words) GetManyForJLPTDeck(ctx context.Context) ([]model.AnkiWord, error) {
+	return r.getAnkiWords(ctx, jlptDeckFilter())
+}
+
+func (r words) GetIDsForJLPTDeck(ctx context.Context) ([]string, error) {
+	cursor, err := r.collection.Find(ctx, jlptDeckFilter(), options.Find().SetProjection(bson.D{{Key: "_id", Value: 1}}))
+	if err != nil {
+		return nil, err
+	}
+	var docs []struct {
+		ID bson.ObjectID `bson:"_id"`
+	}
+	if err := cursor.All(ctx, &docs); err != nil {
+		return nil, err
+	}
+	ids := make([]string, len(docs))
+	for i, d := range docs {
+		ids[i] = d.ID.Hex()
+	}
+	return ids, nil
+}
+
+func (r words) GetOneForJLPTDeck(ctx context.Context, id string) (model.AnkiWord, error) {
+	oid, err := bson.ObjectIDFromHex(id)
+	if err != nil {
+		return model.AnkiWord{}, coreutils.ErrNotFound
+	}
+	list, err := r.getAnkiWords(ctx, bson.D{{Key: "$and", Value: bson.A{bson.D{{Key: "_id", Value: oid}}, jlptDeckFilter()}}})
+	if err != nil {
+		return model.AnkiWord{}, err
+	}
+	if len(list) == 0 {
+		return model.AnkiWord{}, coreutils.ErrNotFound
+	}
+	return list[0], nil
+}
+
+// getAnkiWords returns, oldest first, the Words that match filter, as the
+// JLPT deck file reads them.
+func (r words) getAnkiWords(ctx context.Context, filter bson.D) ([]model.AnkiWord, error) {
 	cursor, err := r.collection.Aggregate(ctx, mongo.Pipeline{
-		{{Key: "$match", Value: bson.D{{Key: "$or", Value: bson.A{
-			bson.D{{Key: "group", Value: bson.D{{Key: "$in", Value: model.JLPTGroups()}}}},
-			bson.D{{Key: "tags", Value: "jlpt_n1"}},
-		}}}}},
+		{{Key: "$match", Value: filter}},
 		{{Key: "$sort", Value: bson.D{{Key: "_id", Value: 1}}}},
 		{{Key: "$lookup", Value: bson.D{
 			{Key: "from", Value: "words"},

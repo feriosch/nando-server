@@ -3,7 +3,6 @@ package service
 import (
 	"fmt"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -71,10 +70,6 @@ func (s *AnkiService) getJLPTDeck(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(file.String()))
 }
 
-// flagTags are the Word Tags that have a field of their own, in field order:
-// Common, JLPT N1, Expression, Onomatopoeic, Transitive and Intransitive.
-var flagTags = []string{"common", "jlpt_n1", "expression", "onomatopoeic", "transitive", "intransitive"}
-
 // ankiRow is word's row of the deck file: its fields, in ankiFields order.
 func ankiRow(word model.AnkiWord) []string {
 	spelling, reading := exportedSpelling(word)
@@ -109,48 +104,6 @@ func writeCSVRow(file *strings.Builder, fields []string) {
 		file.WriteString(field)
 	}
 	file.WriteByte('\n')
-}
-
-// exportedSpelling is the Word and Pronunciation fields: a Word usually
-// written in kana is exported in kana, with no Pronunciation. A kana Word
-// has no reading, so it is exported as spelled.
-func exportedSpelling(word model.AnkiWord) (spelling, reading string) {
-	if slices.Contains(word.Tags, "usually_kana") && word.Hiragana != "" {
-		return word.Hiragana, ""
-	}
-	return word.Word, word.Hiragana
-}
-
-// partOfSpeechLabels are how the deck writes each part of speech.
-var partOfSpeechLabels = map[string]string{
-	"noun":     "名",
-	"suru":     "する",
-	"no_adj":   "の形",
-	"na_adj":   "な形",
-	"i_adj":    "い形",
-	"adv":      "副",
-	"verb":     "動",
-	"adj_noun": "名形",
-	"adv_noun": "副名",
-	"counter":  "回",
-}
-
-// formSuffixes follow a part of speech's label for each Form.
-var formSuffixes = map[model.Form]string{model.PlainForm: "", model.ToForm: "と", model.TekiForm: "的"}
-
-// ankiType is the Type field: the Word's parts of speech in their stored
-// order, joined by 、, each followed by と or 的 for those forms. Unknown parts
-// of speech and parts of speech with no form are left out.
-func ankiType(partsOfSpeech []model.PartOfSpeech) string {
-	var labels []string
-	for _, partOfSpeech := range partsOfSpeech {
-		label, known := partOfSpeechLabels[partOfSpeech.Key]
-		suffix, hasForm := formSuffixes[partOfSpeech.Form]
-		if known && hasForm {
-			labels = append(labels, label+suffix)
-		}
-	}
-	return strings.Join(labels, "、")
 }
 
 // ankiFlag is the field for a Word Tag that has its own: "True" if the Word
@@ -193,38 +146,9 @@ func capitalize(s string) string {
 	return string(unicode.ToTitle(first)) + strings.ToLower(s[size:])
 }
 
-// pythonSpace is what Python's \s matches in a string: the Unicode
-// whitespace, which Go's \s, ASCII only, misses.
-const pythonSpace = `\t\n\v\f\r \x{1c}-\x{1f}\x{85}\x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}`
-
-var (
-	// legacyWordLinkText is how benkyo wrote Word Links into notes before it
-	// stored them: "rel: なおさら;", "sinonimo: 更に" or "antonimo: 少し". Each
-	// is removed in turn, in this order, as benkyo did.
-	legacyWordLinkText = []*regexp.Regexp{
-		regexp.MustCompile(`(?i)rel:[` + pythonSpace + `]*[^;]+(?:;|$)`),
-		regexp.MustCompile(`(?i)sinonimo:[` + pythonSpace + `]*[^;]+(?:;|$)`),
-		regexp.MustCompile(`(?i)antonimo:[` + pythonSpace + `]*[^;]+(?:;|$)`),
-	}
-	// notesEdges are separators and spaces left at either end.
-	notesEdges = regexp.MustCompile(`^[;,` + pythonSpace + `]+|[;,` + pythonSpace + `]+$`)
-)
-
-// ankiNotes is the Notes field: notes without legacy Word Link text, which
-// the Related fields now show, or the separators it leaves at either end.
-func ankiNotes(notes string) string {
-	for _, text := range legacyWordLinkText {
-		notes = text.ReplaceAllString(notes, "")
-	}
-	return notesEdges.ReplaceAllString(notes, "")
-}
-
 // kindPrefixes mark each kind of Word Link: = synonym, ✕ antonym, ~ related.
 // Any other stored kind is marked ~.
 var kindPrefixes = map[string]string{"synonym": "=", "antonym": "✕", "related": "~"}
-
-// maskChar hides, on the front, a Kanji the other Word shares with this one.
-const maskChar = "■"
 
 // ankiRelated is the Related Front and Related Back fields: a Word's Word
 // Links to stored Words and its Hints, in stored order, as lists. The front
@@ -237,16 +161,9 @@ func ankiRelated(related []model.AnkiRelated, spelling string) (front, back stri
 		return "", ""
 	}
 	var frontList, backList strings.Builder
-	for _, item := range related {
-		word, level := item.Text, ""
-		if item.Other != nil {
-			word, level = item.Other.Spelling, item.Other.JLPTLevel()
-		}
-		if word == "" {
-			continue
-		}
-		frontList.WriteString(relatedItemHTML(item, maskSharedKanji(word, spelling), level, ""))
-		backList.WriteString(relatedItemHTML(item, word, level, item.Note))
+	for _, entry := range relatedEntries(related) {
+		frontList.WriteString(relatedItemHTML(entry.item, maskSharedKanji(entry.word, spelling), entry.level, ""))
+		backList.WriteString(relatedItemHTML(entry.item, entry.word, entry.level, entry.item.Note))
 	}
 	return `<ul class="related-list">` + frontList.String() + `</ul>`,
 		`<ul class="related-list">` + backList.String() + `</ul>`
@@ -279,24 +196,4 @@ func relatedItemHTML(item model.AnkiRelated, word, level, note string) string {
 	}
 	html.WriteString(`</li>`)
 	return html.String()
-}
-
-// maskSharedKanji is word with each Kanji that is also in target replaced by
-// maskChar.
-func maskSharedKanji(word, target string) string {
-	var masked strings.Builder
-	for _, r := range word {
-		if isKanji(r) && strings.ContainsRune(target, r) {
-			masked.WriteString(maskChar)
-		} else {
-			masked.WriteRune(r)
-		}
-	}
-	return masked.String()
-}
-
-// isKanji reports whether r is a CJK ideograph, as benkyo counted them: the
-// unified block and extensions A and B.
-func isKanji(r rune) bool {
-	return (r >= 0x4E00 && r <= 0x9FFF) || (r >= 0x3400 && r <= 0x4DBF) || (r >= 0x20000 && r <= 0x2A6DF)
 }

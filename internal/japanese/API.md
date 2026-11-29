@@ -1,6 +1,6 @@
 # Japanese API
 
-The Japanese Module: searching the Owner's Words and Kanji, the Word and Kanji pages, the JLPT deck for Anki, and the Owner's Word Requests, with their Notifications. Every route is under `/api/japanese/` and, like all of `/api/`, needs a valid Session cookie (see [Core's API](../core/API.md)). Words and Kanji are read-only here: Claude adds and improves Words through the Module's [Tools](#tools), not through this API. Word Requests are the one thing the Owner writes, since they are the Owner's own asks for Claude ([ADR 0006](../../docs/adr/0006-word-requests-through-a-scheduled-task.md)). Bodies are JSON, except the deck file. Errors are a status code with a short plain-text message.
+The Japanese Module: searching the Owner's Words and Kanji, the Word and Kanji pages, the JLPT deck for Anki, the Owner's Reviews of their Cards ([ADR 0018](../../docs/adr/0018-japanese-reviews-replace-anki.md)), and the Owner's Word Requests, with their Notifications. Every route is under `/api/japanese/` and, like all of `/api/`, needs a valid Session cookie (see [Core's API](../core/API.md)). Words and Kanji are read-only here: Claude adds and improves Words through the Module's [Tools](#tools), not through this API. The Owner writes only two things: Word Requests, their own asks for Claude ([ADR 0006](../../docs/adr/0006-word-requests-through-a-scheduled-task.md)), and Reviews, the grades they give their Cards. Bodies are JSON, except the deck file. Errors are a status code with a short plain-text message.
 
 Ids are the 24-character hex ObjectIds the Words and Kanji have had since benkyo, which are also Anki's `Id`. Word Tags and Nuance Tags are returned as stored, in snake_case (`usually_kana`, `jlpt_n1`); the web app writes them for display. Optional strings are `null` when not set, and lists are `[]`, never `null`.
 
@@ -204,6 +204,92 @@ The stored Kanji are checked first; kanjiapi.dev and Jisho are only asked, at th
 `404`: kanjiapi.dev doesn't know it.
 
 `503`: kanjiapi.dev couldn't be asked, or kept rate-limiting, through its retries: try again later.
+
+## Reviews
+
+The Owner reviews their Words here instead of in Anki ([ADR 0018](../../docs/adr/0018-japanese-reviews-replace-anki.md)). Every Word studied for the JLPT, the same Words as the deck file below, has two Cards: one in the Recognition Deck (the Word shown, its meaning to recall) and one in the Production Deck (the meaning shown, the Word to recall). A Card is made the first time a Deck is read after its Word is stored, so a Word Claude adds shows up by itself. Each Card has its own schedule, worked out with FSRS ([`go-fsrs`](https://github.com/open-spaced-repetition/go-fsrs) v4, its default parameters, desired retention 90%). New Cards come back after 1 minute and then 10 within the session, as Anki's learning steps do, and a forgotten one after 10.
+
+A **Review Day** runs from 04:00 to the next 04:00 in the Owner Time Zone, so before 04:00 it is still the day before's. Due Cards and the new-card limit go by it. `{deck}` is `recognition` or `production`; any other is `404`.
+
+### `GET /api/japanese/decks/{deck}/next`
+
+`200`: the Deck's next Card, and how the Review Day stands.
+
+```json
+{ "reviewDay": "2026-11-29", "card": Card, "due": 12, "newLeft": 7, "reviewed": 30, "nextAt": null }
+```
+
+- `card`: the next Card, or `null` when there is none for now. Which comes next, in this order:
+  1. a learning Card due now, the earliest first;
+  2. a review Card due by the end of the Review Day, the earliest first;
+  3. a new Card, while `newLeft` is above 0;
+  4. a learning Card due in the next 20 minutes, as Anki learns ahead.
+- New Cards: up to 10 per Review Day in each Deck. Those of Words added in the last 7 days come first, oldest first (by when their id was made); then the rest, in a random order fixed for the Review Day, so that asking again shows the same Card. A Production Card is new only once its Word's Recognition Card has been reviewed.
+- `due`: the Deck's Cards due by the end of the Review Day, learning ones included.
+- `newLeft`: how many more new Cards the Deck shows this Review Day: 10 less those first reviewed today, never below 0.
+- `reviewed`: the Deck's Reviews this Review Day.
+- `nextAt`: when `card` is `null` but a learning Card is due later this Review Day, when that is. With the learning steps above, every learning Card is within the 20 minutes, so it is `null` until longer steps are used.
+
+A Card:
+
+```json
+{
+  "id": "6b0c42d61a67888f048360ef",
+  "wordId": "659200801a67888f048360ee",
+  "deck": "recognition",
+  "state": "new",
+  "grades": {
+    "again": { "due": "2026-11-29T20:01:00+09:00", "label": "1m" },
+    "hard": { "due": "2026-11-29T20:06:00+09:00", "label": "6m" },
+    "good": { "due": "2026-11-29T20:10:00+09:00", "label": "10m" },
+    "easy": { "due": "2026-12-07T20:00:00+09:00", "label": "8d" }
+  },
+  "front": Side,
+  "back": Side
+}
+```
+
+- `state`: `"new"`, `"learning"`, `"review"` or `"relearning"`.
+- `grades`: when each grade would make the Card due next, and that interval as its button labels it, as Anki does: whole minutes, hours or days (`"10m"`, `"1h"`, `"4d"`), then months of 30 days and years of 365 to one decimal (`"3.2mo"`, `"1.1y"`).
+
+A Side is what one side of the Card shows, built with the deck file's rules below. A field the side doesn't show is `null`, or `[]` for a list:
+
+```json
+{
+  "word": "一層", "reading": "いっそう", "definition": "aún más", "type": "副",
+  "flags": ["common"], "usage": ["formal"],
+  "sentence": "雨が一層強くなった。", "translation": "La lluvia se hizo aún más fuerte.",
+  "notes": "Más formal que もっと.",
+  "related": [{ "kind": "synonym", "word": "一段と", "level": "N2", "nuanceTags": ["casual"], "note": "más coloquial" }]
+}
+```
+
+- `word`, `reading`: as the deck file's `Word` and `Pronunciation`: a Word with the `usually_kana` Word Tag is shown in kana, with no reading.
+- `definition`, `type`, `notes`, `sentence`, `translation`: as the deck file's `Definition`, `Type`, `Notes`, `Japanese Sentence` and `Translation Sentence`.
+- `flags`: those of `common`, `jlpt_n1`, `expression`, `onomatopoeic`, `transitive` and `intransitive` the Word has, in that order: the Word Tags the deck file gives fields of their own.
+- `usage`: its other Word Tags, in stored order, but `usually_kana`, snake_case like every Word Tag here.
+- `related`: its Word Links and Hints, as the deck file's Related fields: `kind` as stored, `word` the other Word's spelling or the Hint's text, `level` the other Word's JLPT level or `null`, its Nuance Tags, and this side's `note` or `null`.
+
+The sides:
+
+- The **Recognition front** shows only `word`.
+- The **Production front** shows `definition`, `type`, `flags`, `usage`, `notes` and `related`, as the deck file's `Related Front`: each Kanji a Related entry shares with the Word as shown is masked as `■`, and there are no notes.
+- Both **backs** show everything, `related` whole, as `Related Back`.
+
+### `POST /api/japanese/cards/{id}/reviews`
+
+Grades the Card: `{ "grade": "good" }`, one of `"again"`, `"hard"`, `"good"` and `"easy"`. Its schedule moves on as FSRS says, at the current time, and the Review is stored.
+
+- `201`: the Card's Deck, as `GET …/next` answers it.
+- `400`: another grade.
+- `404`: no such Card, or one whose Word is no longer studied for the JLPT.
+
+### `POST /api/japanese/decks/{deck}/undo`
+
+Undoes the Deck's last grade: its Card goes back to how it was before, and the Review is deleted. A new Card's first Review undone gives its place back to `newLeft`.
+
+- `200`: the Deck, as `GET …/next` answers it, which shows that Card again.
+- `409`: nothing to undo. Only the last grade is undone: after an Undo there is none until the next grade. A grade from an earlier Review Day can't be undone either.
 
 ## Anki
 

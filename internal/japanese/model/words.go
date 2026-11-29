@@ -161,6 +161,12 @@ type WordsRepository interface {
 	// as the JLPT deck file exports it: those in the JLPT Groups, and any other
 	// Word with the jlpt_n1 Word Tag.
 	GetManyForJLPTDeck(ctx context.Context) ([]AnkiWord, error)
+	// GetIDsForJLPTDeck returns the IDs of every Word studied for the JLPT,
+	// the Words that have Cards.
+	GetIDsForJLPTDeck(ctx context.Context) ([]string, error)
+	// GetOneForJLPTDeck returns the Word with id as the JLPT deck file reads
+	// it, or Core's utils.ErrNotFound if no Word studied for the JLPT has it.
+	GetOneForJLPTDeck(ctx context.Context, id string) (AnkiWord, error)
 }
 
 // The JSON shapes below are what the API answers with.
