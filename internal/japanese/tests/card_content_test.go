@@ -238,7 +238,8 @@ func TestACardsAnswerShowsTheWordsJLPTLevel(t *testing.T) {
 	n3 := word("天気", "てんき", "tiempo", "jlpt_n3")
 	n2 := word("一層", "いっそう", "aún más", "jlpt_n2")
 	n1 := word("甚だ", "はなはだ", "sumamente", "jlpt_n1")
-	// An N1 Word found while doing something else is filed in that Group.
+	// An N1 Word found while doing something else stays in the Group it was
+	// found in, with the jlpt_n1 Word Tag.
 	n1Tag := word("囁く", "ささやく", "susurrar", "literature")
 	n1Tag["tags"] = bson.A{"jlpt_n1"}
 	n.store("words", n3, n2, n1, n1Tag)
