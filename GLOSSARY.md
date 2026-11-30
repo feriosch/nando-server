@@ -32,6 +32,10 @@ _Avoid_: Dashboard, start page, landing
 A small summary that a Module (or Core itself) supplies for Home, such as today's Consumed Calories against the Daily Limit, with its Steps and Burned Calories, or the latest Weigh-in. A Module may supply more than one.
 _Avoid_: Widget, tile, panel
 
+**Main Tab Screen**:
+Home, Modules or Settings: the three screens the tab bar opens, side by side in one strip the Owner swipes across (ADR 0019). A Module's screens are not Main Tab Screens, even while the Modules tab is current.
+_Avoid_: Tab, root screen, tab page
+
 **Tool**:
 An action Core or a Module offers to Connectors, such as searching Words or adding one. Core serves every Tool to every Connector without knowing what any Module's Tools do.
 _Avoid_: Command, endpoint, function, skill
