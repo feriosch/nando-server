@@ -494,6 +494,7 @@ type cardWordDocument struct {
 	Word     string        `bson:"word"`
 	Hiragana string        `bson:"hiragana"`
 	Spanish  string        `bson:"spanish"`
+	Group    string        `bson:"group"`
 	// Type is decoded in order, and its values as stored, which aren't always
 	// whole numbers.
 	Type        bson.D   `bson:"type"`
@@ -527,6 +528,7 @@ func (d cardWordDocument) toCardWord() model.CardWord {
 		Word:        d.Word,
 		Hiragana:    d.Hiragana,
 		Spanish:     d.Spanish,
+		Group:       d.Group,
 		Tags:        d.Tags,
 		Notes:       d.Notes,
 		Sentence:    d.Sentence,
@@ -647,6 +649,7 @@ func (r words) getCardWords(ctx context.Context, filter bson.D) ([]model.CardWor
 			{Key: "word", Value: 1},
 			{Key: "hiragana", Value: 1},
 			{Key: "spanish", Value: 1},
+			{Key: "group", Value: 1},
 			{Key: "type", Value: 1},
 			{Key: "tags", Value: 1},
 			{Key: "notes", Value: 1},

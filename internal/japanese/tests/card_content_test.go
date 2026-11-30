@@ -233,6 +233,37 @@ func TestAUsuallyKanaWordsProductionFrontMasksNothing(t *testing.T) {
 	}
 }
 
+func TestACardsAnswerShowsTheWordsJLPTLevel(t *testing.T) {
+	n, phone := reviewing(t)
+	n3 := word("天気", "てんき", "tiempo", "jlpt_n3")
+	n2 := word("一層", "いっそう", "aún más", "jlpt_n2")
+	n1 := word("甚だ", "はなはだ", "sumamente", "jlpt_n1")
+	// An N1 Word found while doing something else is filed in that Group.
+	n1Tag := word("囁く", "ささやく", "susurrar", "literature")
+	n1Tag["tags"] = bson.A{"jlpt_n1"}
+	n.store("words", n3, n2, n1, n1Tag)
+	want := map[string]string{id(n3): "N3", id(n2): "N2", id(n1): "N1", id(n1Tag): "N1"}
+
+	recognition := allCards(phone, "recognition")
+	production := allCards(phone, "production")
+
+	for wordID, level := range want {
+		for deck, cards := range map[string]map[string]*cardJSON{"recognition": recognition, "production": production} {
+			card := cards[wordID]
+			if card == nil {
+				t.Fatalf("%s: no %s Card for %s", deck, deck, wordID)
+			}
+			if str(card.Back.Level) != level {
+				t.Errorf("%s back of %s: level = %q, want %q", deck, str(card.Back.Word), str(card.Back.Level), level)
+			}
+			// The front never gives it away.
+			if card.Front.Level != nil {
+				t.Errorf("%s front of %s: level = %q, want null", deck, str(card.Back.Word), *card.Front.Level)
+			}
+		}
+	}
+}
+
 func TestTheJLPTDeckFileIsGone(t *testing.T) {
 	_, phone := reviewing(t)
 

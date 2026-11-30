@@ -126,6 +126,9 @@ type CardSideJSON struct {
 	Notes       *string  `json:"notes"`
 	// Related are its Word Links and Hints.
 	Related []RelatedJSON `json:"related"`
+	// Level is the Word's JLPT level, "N3", "N2" or "N1", on the backs
+	// only: null on the fronts.
+	Level *string `json:"level"`
 }
 
 // WordCardJSON is one of a Word's Cards as the Word page and

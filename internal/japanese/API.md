@@ -267,7 +267,8 @@ A Side is what one side of the Card shows, by the rules of the Owner's Benkyo ca
   "flags": ["common"], "usage": ["formal"],
   "sentence": "雨が一層強くなった。", "translation": "La lluvia se hizo aún más fuerte.",
   "notes": "Más formal que もっと.",
-  "related": [{ "kind": "synonym", "word": "一段と", "level": "N2", "nuanceTags": ["casual"], "note": "más coloquial" }]
+  "related": [{ "kind": "synonym", "word": "一段と", "level": "N2", "nuanceTags": ["casual"], "note": "más coloquial" }],
+  "level": "N2"
 }
 ```
 
@@ -279,12 +280,13 @@ A Side is what one side of the Card shows, by the rules of the Owner's Benkyo ca
 - `flags`: those of `common`, `jlpt_n1`, `expression`, `onomatopoeic`, `transitive` and `intransitive` the Word has, in that order: the Word Tags the Benkyo cards showed on their own.
 - `usage`: its other Word Tags, in stored order, but `usually_kana`, snake_case like every Word Tag here.
 - `related`: its Word Links and Hints, in the order they are stored: `kind` as stored (`related` for one stored with none), `word` the other Word's spelling as stored (its kana if it has no kanji, `?` if it has neither) or the Hint's text, `level` the other Word's JLPT level (`N3` or `N2` for those Groups, `N1` for the JLPT N1 Group or the `jlpt_n1` Word Tag) or `null`, its Nuance Tags, and this side's `note` or `null`. A Word Link to a Word no longer stored is left out.
+- `level`: the Word's own JLPT level, by the same rule as a Related entry's `level`.
 
 The sides:
 
 - The **Recognition front** shows only `word`.
 - The **Production front** shows `definition`, `type`, `flags`, `usage`, `notes` and `related`, with each Kanji a Related entry shares with the Word as shown masked as `■`, and no `note` on the Related entries.
-- Both **backs** show everything, `related` whole.
+- Both **backs** show everything, `related` whole. Only the backs show `level`.
 
 ### `POST /api/japanese/cards/{id}/reviews`
 
