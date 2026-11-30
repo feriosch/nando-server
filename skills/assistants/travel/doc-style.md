@@ -48,7 +48,7 @@ Once a Tentative Date is booked, "✅ Booked" goes above the title in each tab: 
 
 ## Ranking Doc
 
-The same tabs, page, type and tables. Title, "Updated" line, a few lines on what's cheapest and what changed, then the best dates in one table of 5 columns, cheapest first: Dates (the dates and nights, with the season and Leave Needed as a grey second line) / Flight per person / Best Stay / Total for 2 / Date Doc (the link, for a Tentative Date). Widths: 150 / 80 / 130 / 84 / 60. End with how to pick a date, as a short bullet list.
+The same tabs, page, type and tables. Title, "Updated" line, a few lines on what's cheapest and what changed, then the best dates in one table of 5 columns, cheapest first: Dates (the dates and nights, with the season and Leave Needed as a grey second line) / Flight per person / Best Stay / Total for 2 / Date Doc (the link, for a Tentative Date). Widths: 178 / 80 / 110 / 72 / 64, which keep each date range on one line and a hotel name unbroken. End with how to pick a date, as a short bullet list.
 
 ## Tables
 
