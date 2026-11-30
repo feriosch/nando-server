@@ -110,7 +110,7 @@ func TestAskingClaudeToImproveALeechLinksTheWordRequest(t *testing.T) {
 	due, _ = forget(t, n, phone, due, 8)
 
 	asked := askToImprove(phone, id(w), "recognition", http.StatusCreated)
-	if !equalStrings(asked.Leeches, []string{"recognition"}) || asked.Kind != "improve" {
+	if !equalStrings(asked.Decks, []string{"recognition"}) || asked.Kind != "improve" {
 		t.Errorf("word request = %+v, want an improve naming the recognition Leech", asked)
 	}
 	n.clock.Set(due)
@@ -123,8 +123,6 @@ func TestAskingClaudeToImproveALeechLinksTheWordRequest(t *testing.T) {
 	}
 
 	phone.must(http.MethodPost, "/api/japanese/word-requests", map[string]any{"kind": "improve", "wordId": id(w), "leech": "kanji"}, http.StatusBadRequest)
-	// The Production Card was never forgotten.
-	phone.must(http.MethodPost, "/api/japanese/word-requests", map[string]any{"kind": "improve", "wordId": id(w), "leech": "production"}, http.StatusBadRequest)
 }
 
 func TestAnOpenImproveTakesOnALeechAskedLater(t *testing.T) {
@@ -137,7 +135,7 @@ func TestAnOpenImproveTakesOnALeechAskedLater(t *testing.T) {
 
 	asked := askToImprove(phone, id(w), "recognition", http.StatusOK)
 
-	if asked.ID != first.ID || !equalStrings(asked.Leeches, []string{"recognition"}) {
+	if asked.ID != first.ID || !equalStrings(asked.Decks, []string{"recognition"}) {
 		t.Errorf("word request = %+v, want the open %s now naming the Leech", asked, first.ID)
 	}
 }
@@ -152,7 +150,7 @@ func TestAWordRequestDoneClearsTheLeechAndTheNextComesFourLapsesLater(t *testing
 	session := phone.connect()
 
 	claimed := callTool[claimedJSON](t, session, "japanese_list_word_requests", map[string]any{})
-	if len(claimed.WordRequests) != 1 || !equalStrings(claimed.WordRequests[0].Leeches, []string{"recognition"}) {
+	if len(claimed.WordRequests) != 1 || !equalStrings(claimed.WordRequests[0].Decks, []string{"recognition"}) {
 		t.Fatalf("claimed = %+v, want the Word Request naming the recognition Leech", claimed.WordRequests)
 	}
 	callTool[wordRequestJSON](t, session, "japanese_resolve_word_request", map[string]any{
@@ -241,7 +239,7 @@ func TestOneImproveCoversBothLeechesOfAWord(t *testing.T) {
 	first := askToImprove(phone, id(w), "recognition", http.StatusCreated)
 	both := askToImprove(phone, id(w), "production", http.StatusOK)
 
-	if both.ID != first.ID || !equalStrings(both.Leeches, []string{"recognition", "production"}) {
+	if both.ID != first.ID || !equalStrings(both.Decks, []string{"recognition", "production"}) {
 		t.Errorf("word request = %+v, want the one Word Request naming both Leeches", both)
 	}
 	session := phone.connect()
@@ -267,7 +265,7 @@ func TestALeechAddedAfterClaudeTookTheWordRequestStaysFlagged(t *testing.T) {
 	callTool[claimedJSON](t, session, "japanese_list_word_requests", map[string]any{})
 
 	// Claude already has it, without the Leech.
-	if late := askToImprove(phone, id(w), "recognition", http.StatusOK); !equalStrings(late.Leeches, []string{"recognition"}) {
+	if late := askToImprove(phone, id(w), "recognition", http.StatusOK); !equalStrings(late.Decks, []string{"recognition"}) {
 		t.Errorf("late ask = %+v, want it to name the Leech", late)
 	}
 	callTool[wordRequestJSON](t, session, "japanese_resolve_word_request", map[string]any{

@@ -48,43 +48,45 @@ type wordRequests struct {
 type wordRequestDocument struct {
 	ID bson.ObjectID `bson:"_id"`
 	// Key is what it asks for (askKey), unique among open Word Requests.
-	Key          string     `bson:"key"`
-	Text         string     `bson:"text"`
-	Kind         string     `bson:"kind"`
-	Group        string     `bson:"group,omitempty"`
-	WordID       string     `bson:"wordId,omitempty"`
-	State        string     `bson:"state"`
-	Attempts     int        `bson:"attempts"`
-	Answer       string     `bson:"answer,omitempty"`
-	Summary      string     `bson:"summary,omitempty"`
-	Suggestions  []string   `bson:"suggestions,omitempty"`
-	Question     string     `bson:"question,omitempty"`
-	Choices      []string   `bson:"choices,omitempty"`
-	Leeches      []string   `bson:"leeches,omitempty"`
-	ShownLeeches []string   `bson:"shownLeeches,omitempty"`
-	CreatedAt    time.Time  `bson:"createdAt"`
-	UpdatedAt    time.Time  `bson:"updatedAt"`
-	DismissedAt  *time.Time `bson:"dismissedAt,omitempty"`
+	Key         string   `bson:"key"`
+	Text        string   `bson:"text"`
+	Kind        string   `bson:"kind"`
+	Group       string   `bson:"group,omitempty"`
+	WordID      string   `bson:"wordId,omitempty"`
+	State       string   `bson:"state"`
+	Attempts    int      `bson:"attempts"`
+	Answer      string   `bson:"answer,omitempty"`
+	Summary     string   `bson:"summary,omitempty"`
+	Suggestions []string `bson:"suggestions,omitempty"`
+	Question    string   `bson:"question,omitempty"`
+	Choices     []string `bson:"choices,omitempty"`
+	// Decks and ShownDecks keep the field names from when only Leeches
+	// could be named.
+	Decks       []string   `bson:"leeches,omitempty"`
+	ShownDecks  []string   `bson:"shownLeeches,omitempty"`
+	CreatedAt   time.Time  `bson:"createdAt"`
+	UpdatedAt   time.Time  `bson:"updatedAt"`
+	DismissedAt *time.Time `bson:"dismissedAt,omitempty"`
 }
 
 func (d wordRequestDocument) wordRequest() model.WordRequest {
 	return model.WordRequest{
-		ID:           d.ID.Hex(),
-		Text:         d.Text,
-		Kind:         model.WordRequestKind(d.Kind),
-		Group:        d.Group,
-		WordID:       d.WordID,
-		State:        model.WordRequestState(d.State),
-		Attempts:     d.Attempts,
-		Answer:       d.Answer,
-		Summary:      d.Summary,
-		Suggestions:  d.Suggestions,
-		Question:     d.Question,
-		Choices:      d.Choices,
-		Leeches:      toDecks(d.Leeches),
-		ShownLeeches: toDecks(d.ShownLeeches),
-		CreatedAt:    d.CreatedAt,
-		UpdatedAt:    d.UpdatedAt,
+		ID:          d.ID.Hex(),
+		Text:        d.Text,
+		Kind:        model.WordRequestKind(d.Kind),
+		Group:       d.Group,
+		WordID:      d.WordID,
+		State:       model.WordRequestState(d.State),
+		Attempts:    d.Attempts,
+		Answer:      d.Answer,
+		Summary:     d.Summary,
+		Suggestions: d.Suggestions,
+		Question:    d.Question,
+		Choices:     d.Choices,
+		Decks:       toDecks(d.Decks),
+		ShownDecks:  toDecks(d.ShownDecks),
+		CreatedAt:   d.CreatedAt,
+		UpdatedAt:   d.UpdatedAt,
 	}
 }
 
@@ -98,7 +100,7 @@ func (r wordRequests) InsertUnlessOpen(ctx context.Context, request model.WordRe
 		Kind:      string(request.Kind),
 		Group:     request.Group,
 		WordID:    request.WordID,
-		Leeches:   fromDecks(request.Leeches),
+		Decks:     fromDecks(request.Decks),
 		State:     string(request.State),
 		CreatedAt: request.CreatedAt,
 		UpdatedAt: request.UpdatedAt,
@@ -195,8 +197,8 @@ func (r wordRequests) Update(ctx context.Context, id string, from []model.WordRe
 	if changes.DismissedAt != nil {
 		set = append(set, bson.E{Key: "dismissedAt", Value: *changes.DismissedAt})
 	}
-	if changes.Leeches != nil {
-		set = append(set, bson.E{Key: "leeches", Value: fromDecks(*changes.Leeches)})
+	if changes.Decks != nil {
+		set = append(set, bson.E{Key: "leeches", Value: fromDecks(*changes.Decks)})
 	}
 	var doc wordRequestDocument
 	err = r.collection.FindOneAndUpdate(ctx,
@@ -261,7 +263,7 @@ func (r wordRequests) ClaimNext(ctx context.Context, now, claimedUntil time.Time
 			{Key: "claimedUntil", Value: claimedUntil},
 			{Key: "updatedAt", Value: now},
 			{Key: "attempts", Value: bson.D{{Key: "$add", Value: bson.A{bson.D{{Key: "$ifNull", Value: bson.A{"$attempts", 0}}}, 1}}}},
-			{Key: "shownLeeches", Value: bson.D{{Key: "$ifNull", Value: bson.A{"$leeches", bson.A{}}}}},
+			{Key: "shownLeeches", Value: bson.D{{Key: "$ifNull", Value: bson.A{"$leeches", bson.A{}}}}}, // the Decks shown
 		}}}},
 		options.FindOneAndUpdate().
 			SetSort(bson.D{{Key: "createdAt", Value: 1}, {Key: "_id", Value: 1}}).

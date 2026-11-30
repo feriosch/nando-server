@@ -85,6 +85,9 @@ type CardJSON struct {
 	Back   CardSideJSON         `json:"back"`
 	// Leech is null unless the Card is a Leech.
 	Leech *LeechJSON `json:"leech"`
+	// WordRequest is the open improve Word Request naming this Card's Deck,
+	// or null.
+	WordRequest *string `json:"wordRequest"`
 }
 
 // LeechJSON is a Leech's flag on a Card to review.

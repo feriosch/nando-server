@@ -483,15 +483,15 @@ func (s *ReviewsService) cardJSON(ctx context.Context, card model.Card, now time
 		ID: card.ID, WordID: card.WordID, Deck: card.Deck, State: states[card.Schedule.State],
 		Grades: gradesJSON, Front: front, Back: back,
 	}
+	asked, err := s.requests.GetOpenImprove(ctx, card.WordID)
+	if err != nil && !errors.Is(err, coreutils.ErrNotFound) {
+		return nil, err
+	}
+	if err == nil && slices.Contains(asked.Decks, card.Deck) {
+		j.WordRequest = &asked.ID
+	}
 	if card.Leech {
-		j.Leech = &model.LeechJSON{}
-		asked, err := s.requests.GetOpenImprove(ctx, card.WordID)
-		if err != nil && !errors.Is(err, coreutils.ErrNotFound) {
-			return nil, err
-		}
-		if err == nil && slices.Contains(asked.Leeches, card.Deck) {
-			j.Leech.WordRequest = &asked.ID
-		}
+		j.Leech = &model.LeechJSON{WordRequest: j.WordRequest}
 	}
 	return j, nil
 }

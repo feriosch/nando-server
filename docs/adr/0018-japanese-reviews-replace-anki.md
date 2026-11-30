@@ -59,6 +59,7 @@ The Owner studied their JLPT Words in Anki: download the deck file from Nando, i
 - The Japanese database gains `cards`, one per Word and direction, with its FSRS state, and `reviews`, one per grade, holding the Card's state before it so a Review can be undone (`go-fsrs`'s `Rollback`). It also gains the Module's settings.
 - The API gains the Review routes, the Japanese Home Card, and the Japanese settings, which the Owner writes, like Word Requests.
 - Word Requests to improve can say which Card is a Leech, and the `word-requests` skill reads it.
+  - Amended 2026-11 (#281): any Card, Leech or not, offers "Ask Claude to improve" once flipped, and the improve names its direction in `decks`. Done still clears only the Leeches among them.
 - `japanese_get_word` answers the Word's Cards.
 - Once reviews ship, the deck file (`GET /api/japanese/anki/jlpt.csv`), the note type in `internal/japanese/anki`, its tests and the web app's export button are deleted. Its rules for what a Card shows move into the Cards.
 - The glossary's Japanese section gains Card, Recognition Deck, Production Deck, Review, Review Day and Leech, and drops Anki.

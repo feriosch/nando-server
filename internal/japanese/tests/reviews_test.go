@@ -31,6 +31,8 @@ type cardJSON struct {
 	Front  cardSideJSON         `json:"front"`
 	Back   cardSideJSON         `json:"back"`
 	Leech  *leechJSON           `json:"leech"`
+	// WordRequest is the open improve Word Request naming this Card's Deck.
+	WordRequest *string `json:"wordRequest"`
 }
 
 // leechJSON is a Leech's flag on a Card: the open improve Word Request for
