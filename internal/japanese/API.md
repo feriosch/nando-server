@@ -398,7 +398,7 @@ Answers:
 
 - `201`: the new Word Request, `"pending"`.
 - `200`: an open Word Request already asks for the same (the same `text` to add, or the same Word to improve, even if its spelling has changed since), and it is returned as it is, with its own `group`, instead of a second one. A finished one doesn't count. This holds when the Owner taps twice at once. Asking again also wakes Claude, under the same rules as a new Word Request, so a retry after a failed wake works.
-- `400`: blank `text`, a `group` not in the list above, a `kind` that isn't `"add"` or `"improve"`, or a `deck` (or `leech`) that isn't `"recognition"` or `"production"`, or comes with an add.
+- `400`: blank `text`, a `group` not in the list above, a `kind` that isn't `"add"` or `"improve"`, or a `deck` (or `leech`) that isn't `"recognition"` or `"production"`, isn't one the Word has a Card in, disagrees with the other, or comes with an add.
 - `404`: no Word with that `wordId`.
 
 ### `POST /api/japanese/word-requests/{id}/answer`
