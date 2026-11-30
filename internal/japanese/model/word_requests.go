@@ -54,14 +54,14 @@ type WordRequest struct {
 	Suggestions []string
 	Question    string
 	Choices     []string
-	// Leeches are the Decks of the Word's Cards the Owner keeps forgetting,
-	// for an ImproveWord asked from Leeches.
-	Leeches []Deck
-	// ShownLeeches are the Leeches a Claude run was shown when it last
-	// claimed it: done clears only these.
-	ShownLeeches []Deck
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
+	// Decks are the directions the Owner found the Word hard in, for an
+	// ImproveWord asked from its Cards: Leeches or not.
+	Decks []Deck
+	// ShownDecks are the Decks a Claude run was shown when it last claimed
+	// it: done clears the Leeches among only these.
+	ShownDecks []Deck
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
 }
 
 // WordRequestJSON is a Word Request as the API writes it.
@@ -78,8 +78,8 @@ type WordRequestJSON struct {
 	Suggestions []string `json:"suggestions"`
 	Question    *string  `json:"question"`
 	Choices     []string `json:"choices"`
-	// Leeches are the Decks of the Leeches this improve is for, [] if none.
-	Leeches []Deck `json:"leeches"`
+	// Decks are the directions this improve is for, [] if none.
+	Decks []Deck `json:"decks"`
 }
 
 // ClaimedWordRequestsJSON is what japanese_list_word_requests answers: the
@@ -99,8 +99,8 @@ type ClaimedWordRequestJSON struct {
 	Question *string  `json:"question"`
 	Choices  []string `json:"choices"`
 	Answer   *string  `json:"answer"`
-	// Leeches are the Decks the Owner keeps forgetting the Word in, [] if none.
-	Leeches []Deck `json:"leeches"`
+	// Decks are the directions the Owner found the Word hard in, [] if none.
+	Decks []Deck `json:"decks"`
 }
 
 // NewWordRequestJSON is the body of a new Word Request.
@@ -109,7 +109,9 @@ type NewWordRequestJSON struct {
 	Kind   string `json:"kind"`
 	Group  string `json:"group"`
 	WordID string `json:"wordId"`
-	// Leech names, for an improve, the Deck of the Word's Leech.
+	// Deck names, for an improve, the direction the Owner found hard.
+	Deck string `json:"deck"`
+	// Leech is the older name for Deck.
 	Leech string `json:"leech"`
 }
 
@@ -125,7 +127,7 @@ type WordRequestChanges struct {
 	Question    *string
 	Choices     *[]string
 	DismissedAt *time.Time
-	Leeches     *[]Deck
+	Decks       *[]Deck
 	UpdatedAt   time.Time
 }
 

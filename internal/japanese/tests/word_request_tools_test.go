@@ -29,7 +29,7 @@ type claimedRequestJSON struct {
 	Question *string  `json:"question"`
 	Choices  []string `json:"choices"`
 	Answer   *string  `json:"answer"`
-	Leeches  []string `json:"leeches"`
+	Decks    []string `json:"decks"`
 }
 
 func TestARunClaimsTheWordsTheOwnerAskedFor(t *testing.T) {
@@ -39,7 +39,7 @@ func TestARunClaimsTheWordsTheOwnerAskedFor(t *testing.T) {
 
 	got := callTool[claimedJSON](t, run, "japanese_list_word_requests", nil)
 
-	want := claimedRequestJSON{ID: asked.ID, Text: "食べた", Kind: "add", Group: ptr("gaming"), Choices: []string{}, Leeches: []string{}}
+	want := claimedRequestJSON{ID: asked.ID, Text: "食べた", Kind: "add", Group: ptr("gaming"), Choices: []string{}, Decks: []string{}}
 	if len(got.WordRequests) != 1 || !equalJSON(t, got.WordRequests[0], want) {
 		t.Fatalf("claimed %+v; want only %+v", got.WordRequests, want)
 	}
@@ -213,7 +213,7 @@ func TestAWordRequestResolvedAsDoneShowsTheOwnerWhatClaudeDid(t *testing.T) {
 		Summary:     ptr("Added 食べる · 3 Word Links · 1 Hint"),
 		Suggestions: []string{"Move 食う to jlpt_n2"},
 		Choices:     []string{},
-		Leeches:     []string{},
+		Decks:       []string{},
 	}
 	if len(listed) != 1 || !equalJSON(t, listed[0], want) {
 		t.Fatalf("the Owner sees %+v; want %+v", listed, want)
@@ -248,7 +248,7 @@ func TestClaudesQuestionReachesTheOwnerAndTheirAnswerReachesTheNextRun(t *testin
 		Question: ptr("Which かける: to hang, or to call?"),
 		Choices:  []string{"掛ける (to hang)", "架ける (to call)"},
 		Answer:   ptr("掛ける (to hang)"),
-		Leeches:  []string{},
+		Decks:    []string{},
 	}
 	if len(next.WordRequests) != 1 || !equalJSON(t, next.WordRequests[0], want) {
 		t.Fatalf("the next run claimed %+v; want %+v", next.WordRequests, want)

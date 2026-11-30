@@ -25,7 +25,7 @@ type wordRequestJSON struct {
 	Suggestions []string `json:"suggestions"`
 	Question    *string  `json:"question"`
 	Choices     []string `json:"choices"`
-	Leeches     []string `json:"leeches"`
+	Decks       []string `json:"decks"`
 }
 
 // askFor sends a new Word Request from the web app and answers the Word
@@ -54,7 +54,7 @@ func TestAWordTheOwnerAsksClaudeForIsListedAsWaiting(t *testing.T) {
 		State:       "pending",
 		Suggestions: []string{},
 		Choices:     []string{},
-		Leeches:     []string{},
+		Decks:       []string{},
 	}
 	if len(got) != 1 || !equalJSON(t, got[0], want) {
 		t.Fatalf("Word Requests = %+v; want only %+v", got, want)
@@ -147,7 +147,7 @@ func TestTheOwnerCanAskClaudeToImproveAStoredWord(t *testing.T) {
 		State:       "pending",
 		Suggestions: []string{},
 		Choices:     []string{},
-		Leeches:     []string{},
+		Decks:       []string{},
 	}
 	if !equalJSON(t, asked, want) {
 		t.Fatalf("Word Request = %+v; want %+v", asked, want)
