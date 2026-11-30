@@ -2,6 +2,7 @@ package tests
 
 import (
 	"net/http"
+	"reflect"
 	"testing"
 )
 
@@ -49,6 +50,21 @@ func TestADirectionIsOnlyForAnImproveAndOnlyADeck(t *testing.T) {
 
 	phone.must(http.MethodPost, "/api/japanese/word-requests", map[string]any{"kind": "improve", "wordId": id(w), "deck": "kanji"}, http.StatusBadRequest)
 	phone.must(http.MethodPost, "/api/japanese/word-requests", map[string]any{"kind": "add", "text": "食べた", "group": "gaming", "deck": "recognition"}, http.StatusBadRequest)
+	next(phone, "recognition")
+	phone.must(http.MethodPost, "/api/japanese/word-requests", map[string]any{"kind": "improve", "wordId": id(w), "deck": "recognition", "leech": "production"}, http.StatusBadRequest)
+}
+
+func TestADirectionMustBeOneTheOwnerReviewsTheWordIn(t *testing.T) {
+	n, phone := reviewing(t)
+	notStudied := oldWord("食べる", "たべる", "comer", "gaming")
+	n.store("words", notStudied)
+	next(phone, "recognition")
+
+	// A Word not studied for the JLPT has no Cards to find hard.
+	phone.must(http.MethodPost, "/api/japanese/word-requests", map[string]any{"kind": "improve", "wordId": id(notStudied), "deck": "recognition"}, http.StatusBadRequest)
+	if asked := askFor(phone, map[string]any{"kind": "improve", "wordId": id(notStudied)}, http.StatusCreated); len(asked.Decks) != 0 {
+		t.Errorf("decks = %v, want [] for an improve naming no direction", asked.Decks)
+	}
 }
 
 func TestDoneClearsOnlyTheLeechesAmongTheDirectionsShown(t *testing.T) {
@@ -61,6 +77,10 @@ func TestDoneClearsOnlyTheLeechesAmongTheDirectionsShown(t *testing.T) {
 	askFor(phone, map[string]any{"kind": "improve", "wordId": id(w), "deck": "production"}, http.StatusCreated)
 	asked := askFor(phone, map[string]any{"kind": "improve", "wordId": id(w), "deck": "recognition"}, http.StatusOK)
 	session := phone.connect()
+	before := cardsOf(t, phone, id(w))
+	if !before["recognition"].Leech || before["production"].Leech {
+		t.Fatalf("before done: %+v, want only Recognition a Leech", before)
+	}
 
 	claimed := callTool[claimedJSON](t, session, "japanese_list_word_requests", map[string]any{})
 	if len(claimed.WordRequests) != 1 || !equalStrings(claimed.WordRequests[0].Decks, []string{"production", "recognition"}) {
@@ -74,7 +94,7 @@ func TestDoneClearsOnlyTheLeechesAmongTheDirectionsShown(t *testing.T) {
 	if c := cards["recognition"]; c.Leech {
 		t.Errorf("recognition after done: %+v, want its Leech cleared", c)
 	}
-	if c := cards["production"]; c.Leech || c.State == "" {
-		t.Errorf("production after done: %+v, want it as it was, no Leech", c)
+	if c := cards["production"]; !reflect.DeepEqual(c, before["production"]) {
+		t.Errorf("production after done: %+v, want it as it was: %+v", c, before["production"])
 	}
 }

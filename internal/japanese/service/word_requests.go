@@ -103,11 +103,22 @@ func (s *WordRequestsService) newWordRequest(r *http.Request, body model.NewWord
 		request.Text = word.Word
 		request.WordID = word.ID
 		// The direction the Owner found hard; leech is its older name.
+		if body.Deck != "" && body.Leech != "" && body.Deck != body.Leech {
+			return request, badWordRequest("deck and leech name different directions")
+		}
 		named := cmp.Or(body.Deck, body.Leech)
 		if named != "" {
 			deck := model.Deck(named)
 			if !slices.Contains(model.Decks, deck) {
 				return request, badWordRequest(`deck must be "recognition" or "production"`)
+			}
+			// Only a direction the Owner reviews the Word in.
+			cards, err := s.cards.GetManyByWord(r.Context(), word.ID)
+			if err != nil {
+				return request, err
+			}
+			if !slices.ContainsFunc(cards, func(c model.Card) bool { return c.Deck == deck }) {
+				return request, badWordRequest("the Word has no " + named + " Card")
 			}
 			request.Decks = []model.Deck{deck}
 		}
