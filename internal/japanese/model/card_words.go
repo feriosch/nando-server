@@ -15,6 +15,8 @@ type CardWord struct {
 	// Hiragana is the reading; "" when Word is already kana.
 	Hiragana string
 	Spanish  string
+	// Group is the key of its Group, such as "jlpt_n2".
+	Group string
 	// PartsOfSpeech are in their stored order, which is the order a Card
 	// lists them in.
 	PartsOfSpeech []PartOfSpeech
@@ -94,14 +96,24 @@ func JLPTGroups() []string {
 	return slices.Sorted(maps.Keys(jlptLevels))
 }
 
-// JLPTLevel is the JLPT level the Word is studied for, such as "N2", or "":
-// its JLPT Group's, or N1 for a Word with the jlpt_n1 Word Tag in another
-// Group, as an N1 Word found while doing something else is filed.
+// JLPTLevel is the JLPT level the Word is studied for, such as "N2", or "".
+func (w CardWord) JLPTLevel() string {
+	return jlptLevel(w.Group, w.Tags)
+}
+
+// JLPTLevel is the JLPT level the Word is studied for, such as "N2", or "".
 func (w CardOtherWord) JLPTLevel() string {
-	if level, ok := jlptLevels[w.Group]; ok {
+	return jlptLevel(w.Group, w.Tags)
+}
+
+// jlptLevel is the JLPT level a Word in group with tags is studied for: its
+// JLPT Group's, or N1 for a Word with the jlpt_n1 Word Tag in another Group,
+// as an N1 Word found while doing something else is filed. "" for none.
+func jlptLevel(group string, tags []string) string {
+	if level, ok := jlptLevels[group]; ok {
 		return level
 	}
-	if slices.Contains(w.Tags, "jlpt_n1") {
+	if slices.Contains(tags, "jlpt_n1") {
 		return "N1"
 	}
 	return ""

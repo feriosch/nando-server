@@ -57,6 +57,8 @@ type cardSideJSON struct {
 	Translation *string       `json:"translation"`
 	Notes       *string       `json:"notes"`
 	Related     []relatedJSON `json:"related"`
+	// Level is the Word's JLPT level, on the backs only.
+	Level *string `json:"level"`
 }
 
 type relatedJSON struct {
