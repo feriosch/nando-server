@@ -166,6 +166,16 @@ type WordsRepository interface {
 	// GetManyByIDs returns the Words with these IDs that are stored, in no
 	// particular order, filled in as by GetManyBySearch.
 	GetManyByIDs(ctx context.Context, ids []string) ([]Word, error)
+	// GetManyUnrated returns up to limit Unrated Words, those with Cards
+	// first, then the rest, each oldest first.
+	GetManyUnrated(ctx context.Context, limit int) ([]Word, error)
+	// CountUnrated counts the Unrated Words.
+	CountUnrated(ctx context.Context) (int, error)
+	// SetRegisters rates the Words, by id, and takes removeTags out of each
+	// one's Word Tags, and returns how many it rated: fewer than given when
+	// one was deleted meanwhile. It returns Core's utils.ErrNotFound, rating
+	// none, if any id isn't a stored Word's when it starts.
+	SetRegisters(ctx context.Context, registers map[string]Register, removeTags []string) (int, error)
 	// GetManyByKanji returns up to limit Words whose spelling contains
 	// kanji (a Kanji's character), shorter ones first, filled in as by GetManyBySearch.
 	GetManyByKanji(ctx context.Context, kanji string, limit int) ([]Word, error)
@@ -191,6 +201,51 @@ type WordRowJSON struct {
 	Hiragana *string `json:"hiragana"`
 	Spanish  string  `json:"spanish"`
 	Group    string  `json:"group"`
+}
+
+// UnratedJSON is what japanese_list_unrated_words answers: a batch of
+// Unrated Words, and how many are Unrated in all, the batch included.
+type UnratedJSON struct {
+	Words     []UnratedWordJSON `json:"words"`
+	Remaining int               `json:"remaining"`
+}
+
+// UnratedWordJSON is an Unrated Word with what rating its Register needs.
+type UnratedWordJSON struct {
+	ID       string   `json:"id"`
+	Word     string   `json:"word"`
+	Hiragana *string  `json:"hiragana"`
+	Spanish  string   `json:"spanish"`
+	Group    string   `json:"group"`
+	Tags     []string `json:"tags"`
+	Notes    *string  `json:"notes"`
+	// Sentence is its first example sentence, or null.
+	Sentence  *SentenceJSON     `json:"sentence"`
+	WordLinks []UnratedLinkJSON `json:"wordLinks"`
+}
+
+// UnratedLinkJSON is an Unrated Word's side of a Word Link, with the other
+// Word's Register.
+type UnratedLinkJSON struct {
+	Kind       string       `json:"kind"`
+	Note       *string      `json:"note"`
+	NuanceTags []string     `json:"nuanceTags"`
+	Word       RatedRowJSON `json:"word"`
+}
+
+// RatedRowJSON is a Word as a row, with its Register (null while Unrated).
+type RatedRowJSON struct {
+	ID       string        `json:"id"`
+	Word     string        `json:"word"`
+	Spanish  string        `json:"spanish"`
+	Register *RegisterJSON `json:"register"`
+}
+
+// RatedJSON is what japanese_rate_words answers: how many Words it rated,
+// and how many are still Unrated.
+type RatedJSON struct {
+	Rated     int `json:"rated"`
+	Remaining int `json:"remaining"`
 }
 
 // TagsJSON is the Word Tags and Nuance Tags in use, each with how many
