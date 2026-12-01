@@ -37,14 +37,16 @@ type words struct {
 
 // wordDocument is a Word as it is stored.
 type wordDocument struct {
-	ID        bson.ObjectID  `bson:"_id"`
-	Word      string         `bson:"word"`
-	Hiragana  string         `bson:"hiragana"`
-	Spanish   string         `bson:"spanish"`
-	Group     string         `bson:"group"`
-	Type      map[string]int `bson:"type"`
-	Tags      []string       `bson:"tags"`
-	Notes     string         `bson:"notes"`
+	ID       bson.ObjectID  `bson:"_id"`
+	Word     string         `bson:"word"`
+	Hiragana string         `bson:"hiragana"`
+	Spanish  string         `bson:"spanish"`
+	Group    string         `bson:"group"`
+	Type     map[string]int `bson:"type"`
+	Tags     []string       `bson:"tags"`
+	// Register is nil while the Word is Unrated.
+	Register  *registerDocument `bson:"register"`
+	Notes     string            `bson:"notes"`
 	Sentences []struct {
 		Sentence    string `bson:"sentence"`
 		Translation string `bson:"translation"`
@@ -60,6 +62,25 @@ type wordDocument struct {
 	} `bson:"related"`
 }
 
+// registerDocument is a Word's Register as it is stored.
+type registerDocument struct {
+	Medium    int `bson:"medium"`
+	Formality int `bson:"formality"`
+}
+
+// toRegister is the Register d stores, or nil while the Word is Unrated.
+func (d *registerDocument) toRegister() *model.Register {
+	if d == nil {
+		return nil
+	}
+	return &model.Register{Medium: d.Medium, Formality: d.Formality}
+}
+
+// registerBSON is register as it is stored.
+func registerBSON(register model.Register) bson.D {
+	return bson.D{{Key: "medium", Value: register.Medium}, {Key: "formality", Value: register.Formality}}
+}
+
 func (d wordDocument) toWord() model.Word {
 	w := model.Word{
 		ID:       d.ID.Hex(),
@@ -71,6 +92,7 @@ func (d wordDocument) toWord() model.Word {
 		Tags:     d.Tags,
 		Notes:    d.Notes,
 	}
+	w.Register = d.Register.toRegister()
 	for _, s := range d.Sentences {
 		w.Sentences = append(w.Sentences, model.Sentence(s))
 	}
@@ -200,6 +222,10 @@ func (r words) Insert(ctx context.Context, word model.Word) (string, error) {
 		bson.E{Key: "group", Value: word.Group},
 		bson.E{Key: "tags", Value: word.Tags},
 	)
+	// An Unrated Word has no register field.
+	if word.Register != nil {
+		doc = append(doc, bson.E{Key: "register", Value: registerBSON(*word.Register)})
+	}
 	if word.Notes != "" {
 		doc = append(doc, bson.E{Key: "notes", Value: word.Notes})
 	}
@@ -243,6 +269,9 @@ func (r words) Update(ctx context.Context, id string, changes model.WordChanges)
 	if changes.Tags != nil {
 		set = append(set, bson.E{Key: "tags", Value: *changes.Tags})
 	}
+	if changes.Register != nil {
+		set = append(set, bson.E{Key: "register", Value: registerBSON(*changes.Register)})
+	}
 	setOrUnset("notes", changes.Notes)
 	if changes.Sentences != nil {
 		set = append(set, bson.E{Key: "sentences", Value: sentencesBSON(*changes.Sentences)})
@@ -258,7 +287,17 @@ func (r words) Update(ctx context.Context, id string, changes model.WordChanges)
 	if mongo.IsDuplicateKeyError(err) {
 		return model.ErrWordExists
 	}
-	return coreutils.Matched(res, err)
+	if err := coreutils.Matched(res, err); err != nil {
+		return err
+	}
+	if len(changes.RemoveTags) == 0 || changes.Tags != nil {
+		return nil
+	}
+	// Only where tags is a list: $pull fails on a Word stored with none.
+	_, err = r.collection.UpdateOne(ctx,
+		bson.D{{Key: "_id", Value: oid}, {Key: "tags", Value: bson.D{{Key: "$type", Value: "array"}}}},
+		bson.D{{Key: "$pull", Value: bson.D{{Key: "tags", Value: bson.D{{Key: "$in", Value: changes.RemoveTags}}}}}})
+	return err
 }
 
 func (r words) AddWordLinkSide(ctx context.Context, id string, side model.WordLink) (bool, error) {
@@ -497,11 +536,12 @@ type cardWordDocument struct {
 	Group    string        `bson:"group"`
 	// Type is decoded in order, and its values as stored, which aren't always
 	// whole numbers.
-	Type        bson.D   `bson:"type"`
-	Tags        []string `bson:"tags"`
-	Notes       string   `bson:"notes"`
-	Sentence    string   `bson:"sentence"`
-	Translation string   `bson:"translation"`
+	Type        bson.D            `bson:"type"`
+	Tags        []string          `bson:"tags"`
+	Register    *registerDocument `bson:"register"`
+	Notes       string            `bson:"notes"`
+	Sentence    string            `bson:"sentence"`
+	Translation string            `bson:"translation"`
 	// Related holds both the Word's sides of its Word Links and its Hints.
 	Related []struct {
 		WordID *bson.ObjectID `bson:"wordId"`
@@ -533,6 +573,7 @@ func (d cardWordDocument) toCardWord() model.CardWord {
 		Notes:       d.Notes,
 		Sentence:    d.Sentence,
 		Translation: d.Translation,
+		Register:    d.Register.toRegister(),
 	}
 	for _, e := range d.Type {
 		w.PartsOfSpeech = append(w.PartsOfSpeech, model.PartOfSpeech{Key: e.Key, Form: formOf(e.Value)})
@@ -652,6 +693,7 @@ func (r words) getCardWords(ctx context.Context, filter bson.D) ([]model.CardWor
 			{Key: "group", Value: 1},
 			{Key: "type", Value: 1},
 			{Key: "tags", Value: 1},
+			{Key: "register", Value: 1},
 			{Key: "notes", Value: 1},
 			// The first stored sentence and the first stored translation, each
 			// skipping example sentences without one, as benkyo took them.

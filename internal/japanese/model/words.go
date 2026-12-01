@@ -25,12 +25,23 @@ type Word struct {
 	Type map[string]int
 	// Tags are its Word Tags, snake_case.
 	Tags []string
+	// Register is nil while the Word is Unrated.
+	Register *Register
 	// Notes is "" when there are none.
 	Notes     string
 	Sentences []Sentence
 	// WordLinks are its sides of its Word Links.
 	WordLinks []WordLink
 	Hints     []Hint
+}
+
+// Register is where a Word sits on two scales, each rated by Claude in 5
+// steps from −2 to +2 with 0 neutral (ADR 0021).
+type Register struct {
+	// Medium is from −2 very spoken to +2 very written.
+	Medium int
+	// Formality is from −2 very casual to +2 very formal.
+	Formality int
 }
 
 // WordLink is a Word's side of a Word Link to another Word.
@@ -66,13 +77,18 @@ const (
 // WordChanges are the fields of a Word to change; a nil one is left as it
 // is. An empty Hiragana or Notes removes it.
 type WordChanges struct {
-	Word      *string
-	Hiragana  *string
-	Spanish   *string
-	Type      map[string]int
-	Tags      *[]string
-	Notes     *string
-	Sentences *[]Sentence
+	Word     *string
+	Hiragana *string
+	Spanish  *string
+	Type     map[string]int
+	Tags     *[]string
+	// Register rates the Word; a Word is never made Unrated again.
+	Register *Register
+	// RemoveTags are Word Tags to take out of those stored, unless Tags
+	// replaces them all.
+	RemoveTags []string
+	Notes      *string
+	Sentences  *[]Sentence
 }
 
 // WordLinkChanges are the fields of one side of a Word Link to change; a nil
@@ -225,6 +241,7 @@ type WordBody struct {
 	Type      map[string]int `json:"type"`
 	Group     string         `json:"group"`
 	Tags      []string       `json:"tags"`
+	Register  *RegisterJSON  `json:"register"`
 	Notes     string         `json:"notes"`
 	Sentences []SentenceJSON `json:"sentences"`
 }
@@ -237,13 +254,15 @@ type WordsJSON struct {
 
 // WordJSON is a Word as its page shows it.
 type WordJSON struct {
-	ID        string         `json:"id"`
-	Word      string         `json:"word"`
-	Hiragana  *string        `json:"hiragana"`
-	Spanish   string         `json:"spanish"`
-	Type      map[string]int `json:"type"`
-	Group     GroupJSON      `json:"group"`
-	Tags      []string       `json:"tags"`
+	ID       string         `json:"id"`
+	Word     string         `json:"word"`
+	Hiragana *string        `json:"hiragana"`
+	Spanish  string         `json:"spanish"`
+	Type     map[string]int `json:"type"`
+	Group    GroupJSON      `json:"group"`
+	Tags     []string       `json:"tags"`
+	// Register is null while the Word is Unrated.
+	Register  *RegisterJSON  `json:"register"`
 	Notes     *string        `json:"notes"`
 	Sentences []SentenceJSON `json:"sentences"`
 	WordLinks []WordLinkJSON `json:"wordLinks"`
@@ -251,6 +270,22 @@ type WordJSON struct {
 	Kanji     []KanjiRowJSON `json:"kanji"`
 	// Cards are its Cards, [] for a Word never studied for the JLPT.
 	Cards []WordCardJSON `json:"cards"`
+}
+
+// RegisterJSON is a Word's Register as the Word page, its Cards and the
+// Tools show and take it. A pointer field is one a Tool may leave out, to be
+// refused.
+type RegisterJSON struct {
+	Medium    *int `json:"medium"`
+	Formality *int `json:"formality"`
+}
+
+// ToRegisterJSON is register as JSON, or nil while Unrated.
+func ToRegisterJSON(register *Register) *RegisterJSON {
+	if register == nil {
+		return nil
+	}
+	return &RegisterJSON{Medium: &register.Medium, Formality: &register.Formality}
 }
 
 // SentenceJSON is an example sentence as the Word page shows it.

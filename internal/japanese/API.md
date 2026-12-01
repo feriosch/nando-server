@@ -73,6 +73,7 @@ A Word is a Japanese word or Expression the Owner is learning.
     "imageUrl": "https://storage.googleapis.com/benkyo/jlpt_n2.png"
   },
   "tags": ["common"],
+  "register": { "medium": 0, "formality": 0 },
   "notes": null,
   "sentences": [
     { "sentence": "期待に胸を膨らませる。", "translation": "Tener el corazón lleno de ilusión." }
@@ -105,7 +106,8 @@ A Word is a Japanese word or Expression the Owner is learning.
 
 - `type`: its parts of speech as benkyo stored them: each key (`noun`, `suru`, `no_adj`, `na_adj`, `i_adj`, `adv`, `verb`, `adj_noun`, `adv_noun`, `counter`) with `1`, or `4` for its と form, or `5` for its 的 form.
 - `group`: its Group, with the Group's display `name` and picture (`imageUrl`).
-- `tags`: its Word Tags.
+- `tags`: its Word Tags. `written`, `spoken`, `casual` and `formal` are never Word Tags: the Register says that (ADR 0021).
+- `register`: its Register, `null` while it is Unrated. `medium` is from `-2` very spoken to `2` very written, `formality` from `-2` very casual to `2` very formal, each in whole steps with `0` neutral. It rates the sense in `spanish`.
 - `notes`: free text, or `null`.
 - `sentences`: example sentences, each with its Spanish translation.
 - `wordLinks`: this Word's sides of its Word Links, in the order they were made. `kind` is `synonym`, `antonym` or `related`. `note` and `nuanceTags` are this side's: about the other Word, and how it differs from this one. `word` is the other Word as a row, to show and open it. A Word Link to a Word that is no longer stored is left out.
@@ -264,11 +266,12 @@ A Side is what one side of the Card shows, by the rules of the Owner's Benkyo ca
 ```json
 {
   "word": "一層", "reading": "いっそう", "definition": "aún más", "type": "副",
-  "flags": ["common"], "usage": ["formal"],
+  "flags": ["common"], "usage": ["literary"],
   "sentence": "雨が一層強くなった。", "translation": "La lluvia se hizo aún más fuerte.",
   "notes": "Más formal que もっと.",
   "related": [{ "kind": "synonym", "word": "一段と", "level": "N2", "nuanceTags": ["casual"], "note": "más coloquial" }],
-  "level": "N2"
+  "level": "N2",
+  "register": { "medium": 1, "formality": 1 }
 }
 ```
 
@@ -281,11 +284,12 @@ A Side is what one side of the Card shows, by the rules of the Owner's Benkyo ca
 - `usage`: its other Word Tags, in stored order, but `usually_kana`, snake_case like every Word Tag here.
 - `related`: its Word Links and Hints, in the order they are stored: `kind` as stored (`related` for one stored with none), `word` the other Word's spelling as stored (its kana if it has no kanji, `?` if it has neither) or the Hint's text, `level` the other Word's JLPT level (`N3` or `N2` for those Groups, `N1` for the JLPT N1 Group or the `jlpt_n1` Word Tag) or `null`, its Nuance Tags, and this side's `note` or `null`. A Word Link to a Word no longer stored is left out.
 - `level`: the Word's own JLPT level, by the same rule as a Related entry's `level`.
+- `register`: the Word's Register, as on the [Word page](#words); `null` while the Word is Unrated.
 
 The sides:
 
 - The **Recognition front** shows only `word`.
-- The **Production front** shows `definition`, `type`, `flags`, `usage`, `notes` and `related`, with each Kanji a Related entry shares with the Word as shown masked as `■`, and no `note` on the Related entries.
+- The **Production front** shows `definition`, `type`, `flags`, `usage`, `register`, `notes` and `related`, with each Kanji a Related entry shares with the Word as shown masked as `■`, and no `note` on the Related entries.
 - Both **backs** show everything, `related` whole. Only the backs show `level`.
 
 ### `POST /api/japanese/cards/{id}/reviews`
@@ -452,8 +456,8 @@ The server asks jisho.org and kanjiapi.dev itself. It asks kanjiapi.dev at most 
 
 | Tool | Arguments | What it does |
 | --- | --- | --- |
-| `japanese_add_word` | `word`, `hiragana` (left out for a kana Word), `spanish`, `type`, `group`, `tags`, `notes`, `sentences` (`sentence`, `translation`) | Adds a Word and answers `{"id"}`. A spelling with a Kanji needs its reading in kana; a kana Word has none, a reading equal to its spelling counting as none. `type` maps `noun`, `suru`, `no_adj`, `na_adj`, `i_adj`, `adv`, `verb`, `adj_noun`, `adv_noun` or `counter` to a form 1 to 8; `group` must be stored; Word Tags are snake_case. Refused if a Word with the same spelling and reading is stored, by a unique index, so it holds when several chats add at once |
-| `japanese_update_word` | `id` and any of the fields above except `group` | Changes only the fields given and answers the Word page. An empty `hiragana` or `notes` removes it. Only the fields given are checked, a new spelling or reading against the other as it will be stored. Refused for a `group`, Word Links, or another Word's spelling and reading |
+| `japanese_add_word` | `word`, `hiragana` (left out for a kana Word), `spanish`, `type`, `group`, `tags`, `register` (`medium`, `formality`), `notes`, `sentences` (`sentence`, `translation`) | Adds a Word and answers `{"id"}`. A spelling with a Kanji needs its reading in kana; a kana Word has none, a reading equal to its spelling counting as none. `type` maps `noun`, `suru`, `no_adj`, `na_adj`, `i_adj`, `adv`, `verb`, `adj_noun`, `adv_noun` or `counter` to a form 1 to 8; `group` must be stored; Word Tags are snake_case, and never `written`, `spoken`, `casual` or `formal`. `register` needs both ratings, each `-2` to `2`; left out or `null`, the Word is Unrated. Refused if a Word with the same spelling and reading is stored, by a unique index, so it holds when several chats add at once |
+| `japanese_update_word` | `id` and any of the fields above except `group` | Changes only the fields given and answers the Word page. An empty `hiragana` or `notes` removes it. A `register` replaces the Word's rating, and removes `written`, `spoken`, `casual` and `formal` from its stored Word Tags; it can't be `null`, as no Tool makes a rated Word Unrated again. Only the fields given are checked, a new spelling or reading against the other as it will be stored. Refused for a `group`, Word Links, or another Word's spelling and reading |
 | `japanese_add_word_link` | `from`, `to`, `kind` (`synonym`, `antonym`, `related`), `note`, `nuanceTags`, optional `noteBack` | Writes both sides. `to` gets `noteBack` (or `note`) and the opposite Nuance Tags: `formal` and `casual`, `spoken` and `written`, `expression` and `part` swap. A side is skipped if that Word already links to the other. Answers `{"fromSideWritten", "backSideWritten"}` |
 | `japanese_update_word_link` | `from`, `to`, any of `kind`, `note`, `nuanceTags` | Changes only `from`'s side; the way back is left as it is. Answers the `from` Word page |
 | `japanese_remove_word_link` | `from`, `to` | Removes both sides. Answers `{"fromSideRemoved", "backSideRemoved"}`; fails if there's neither |

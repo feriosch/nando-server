@@ -22,6 +22,8 @@ type CardWord struct {
 	PartsOfSpeech []PartOfSpeech
 	// Tags are its Word Tags, snake_case, in stored order.
 	Tags []string
+	// Register is nil while the Word is Unrated.
+	Register *Register
 	// Notes is "" when there are none.
 	Notes string
 	// Sentence and Translation are the first stored sentence and the first
