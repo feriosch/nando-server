@@ -11,7 +11,7 @@ The design's ADR and glossary PR is merged, so each branch starts from a `main` 
 Take the parent's sub-issues **one at a time, in order**. Each runs the whole loop, and the next starts only from the `main` the last one merged into.
 
 1. **Branch** from the latest `main` of the repo the PR goes to: `claude/<topic>-<issue number>`. A `nando-web` issue lives in `nando-server`'s tracker, but its branch and PR are in `nando-web`.
-2. **Build test-first** with the `tdd` skill (`mattpocock-skills:tdd`), at the seams the issue's Tests section names. Done when every behaviour in the issue has a test that went red, then green, and the repo's checks pass:
+2. **Build test-first** with the `tdd` skill (`mattpocock-skills:tdd`), at the seams the issue's Tests section names. Where the skill asks which seams to test at, go with its recommended seams without asking: the Owner settled that for every issue. Done when every behaviour in the issue has a test that went red, then green, and the repo's checks pass:
    - `nando-server`: `go vet ./...` and `go test ./...`. Tests need Docker; in a cloud session start `dockerd` first.
    - `nando-web`: `bun run typecheck`, `bun run lint`, `bun run test`. A screen change also gets light and dark iPhone 17 shots with the `pr-media` skill, before and after, posted on the PR.
 3. **Commit, push, open the PR.** Title it like the issue, with its number. The body says `Closes #n` (from `nando-web`: `Closes feriosch/nando-server#n`) and `Part of` the parent, then a **What** and a **Tests** section.
