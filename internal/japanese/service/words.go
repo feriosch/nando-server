@@ -1072,20 +1072,34 @@ func (s *WordsService) listUnratedWordsTool(ctx context.Context, arguments json.
 	if err != nil {
 		return nil, err
 	}
-	answer := model.UnratedJSON{Words: []model.UnratedWordJSON{}, Remaining: remaining}
+	// The other Words of the whole batch's Word Links, read at once.
+	ids := []string{}
 	for _, word := range words {
-		j, err := s.unratedWordJSON(ctx, word)
+		for _, wordLink := range word.WordLinks {
+			ids = append(ids, wordLink.WordID)
+		}
+	}
+	byID := map[string]model.Word{}
+	if len(ids) > 0 {
+		others, err := s.words.GetManyByIDs(ctx, ids)
 		if err != nil {
 			return nil, err
 		}
-		answer.Words = append(answer.Words, j)
+		for _, other := range others {
+			byID[other.ID] = other
+		}
+	}
+	answer := model.UnratedJSON{Words: []model.UnratedWordJSON{}, Remaining: remaining}
+	for _, word := range words {
+		answer.Words = append(answer.Words, unratedWordJSON(word, byID))
 	}
 	return answer, nil
 }
 
 // unratedWordJSON is word with what rating it needs, the other Word of each
-// of its Word Links with its Register. Hints have no other Word to compare.
-func (s *WordsService) unratedWordJSON(ctx context.Context, word model.Word) (model.UnratedWordJSON, error) {
+// of its Word Links, found in byID, with its Register. Hints have no other
+// Word to compare.
+func unratedWordJSON(word model.Word, byID map[string]model.Word) model.UnratedWordJSON {
 	j := model.UnratedWordJSON{
 		ID: word.ID, Word: word.Word, Hiragana: utils.OrNull(word.Hiragana), Spanish: word.Spanish, Group: word.Group,
 		Tags: utils.OrEmptyList(word.Tags), Notes: utils.OrNull(word.Notes), WordLinks: []model.UnratedLinkJSON{},
@@ -1093,21 +1107,6 @@ func (s *WordsService) unratedWordJSON(ctx context.Context, word model.Word) (mo
 	if len(word.Sentences) > 0 {
 		sentence := model.SentenceJSON(word.Sentences[0])
 		j.Sentence = &sentence
-	}
-	if len(word.WordLinks) == 0 {
-		return j, nil
-	}
-	ids := make([]string, len(word.WordLinks))
-	for i, wordLink := range word.WordLinks {
-		ids[i] = wordLink.WordID
-	}
-	others, err := s.words.GetManyByIDs(ctx, ids)
-	if err != nil {
-		return j, err
-	}
-	byID := map[string]model.Word{}
-	for _, other := range others {
-		byID[other.ID] = other
 	}
 	for _, wordLink := range word.WordLinks {
 		other, ok := byID[wordLink.WordID]
@@ -1119,7 +1118,7 @@ func (s *WordsService) unratedWordJSON(ctx context.Context, word model.Word) (mo
 			Word: model.RatedRowJSON{ID: other.ID, Word: other.Word, Spanish: other.Spanish, Register: model.ToRegisterJSON(other.Register)},
 		})
 	}
-	return j, nil
+	return j
 }
 
 // rateWordsTool answers japanese_rate_words.
@@ -1137,20 +1136,41 @@ func (s *WordsService) rateWordsTool(ctx context.Context, arguments json.RawMess
 		return nil, fmt.Errorf("ratings needs 1 to %d of {id, medium, formality}", maxRatedAtOnce)
 	}
 	registers := map[string]model.Register{}
+	ids := []string{}
 	for _, rating := range args.Ratings {
 		if rating.ID == "" {
 			return nil, errors.New("each rating needs the Word's id")
 		}
-		if _, twice := registers[rating.ID]; twice {
+		// An id is hex, stored in lower case: in capitals it is the same Word.
+		id := strings.ToLower(rating.ID)
+		if _, twice := registers[id]; twice {
 			return nil, fmt.Errorf("Word %q is rated twice; rate each Word once", rating.ID)
 		}
 		register, err := checkRegister(rating.RegisterJSON)
 		if err != nil {
 			return nil, fmt.Errorf("Word %q: %w", rating.ID, err)
 		}
-		registers[rating.ID] = *register
+		registers[id] = *register
+		ids = append(ids, id)
 	}
-	err := s.words.SetRegisters(ctx, registers, registerTags)
+	stored, err := s.words.GetManyByIDs(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	found := map[string]bool{}
+	for _, word := range stored {
+		found[word.ID] = true
+	}
+	missing := []string{}
+	for _, id := range ids {
+		if !found[id] {
+			missing = append(missing, strconv.Quote(id))
+		}
+	}
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("no Word was rated: %s aren't stored Words; check each id with japanese_get_word", strings.Join(missing, ", "))
+	}
+	rated, err := s.words.SetRegisters(ctx, registers, registerTags)
 	if errors.Is(err, coreutils.ErrNotFound) {
 		return nil, errors.New("some ids aren't stored Words, so no Word was rated: check each id with japanese_get_word")
 	}
@@ -1161,7 +1181,7 @@ func (s *WordsService) rateWordsTool(ctx context.Context, arguments json.RawMess
 	if err != nil {
 		return nil, err
 	}
-	return model.RatedJSON{Rated: len(registers), Remaining: remaining}, nil
+	return model.RatedJSON{Rated: rated, Remaining: remaining}, nil
 }
 
 // listTagsTool answers japanese_list_tags.

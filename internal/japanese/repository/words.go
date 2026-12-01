@@ -518,11 +518,14 @@ func unratedFilter() bson.D {
 }
 
 func (r words) GetManyUnrated(ctx context.Context, limit int) ([]model.Word, error) {
+	// _studied is studiedFilter's rule as an expression; change both. $in
+	// fails on anything but a list, so tags that isn't one counts as none.
+	tags := bson.D{{Key: "$cond", Value: bson.A{bson.D{{Key: "$isArray", Value: "$tags"}}, "$tags", bson.A{}}}}
 	cursor, err := r.collection.Aggregate(ctx, mongo.Pipeline{
 		{{Key: "$match", Value: unratedFilter()}},
 		{{Key: "$addFields", Value: bson.D{{Key: "_studied", Value: bson.D{{Key: "$or", Value: bson.A{
 			bson.D{{Key: "$in", Value: bson.A{"$group", model.JLPTGroups()}}},
-			bson.D{{Key: "$in", Value: bson.A{"jlpt_n1", bson.D{{Key: "$ifNull", Value: bson.A{"$tags", bson.A{}}}}}}},
+			bson.D{{Key: "$in", Value: bson.A{"jlpt_n1", tags}}},
 		}}}}}}},
 		{{Key: "$sort", Value: bson.D{{Key: "_studied", Value: -1}, {Key: "_id", Value: 1}}}},
 		{{Key: "$limit", Value: limit}},
@@ -538,37 +541,47 @@ func (r words) CountUnrated(ctx context.Context) (int, error) {
 	return int(n), err
 }
 
-func (r words) SetRegisters(ctx context.Context, registers map[string]model.Register, removeTags []string) error {
+func (r words) SetRegisters(ctx context.Context, registers map[string]model.Register, removeTags []string) (int, error) {
 	oids := bson.A{}
-	writes := []mongo.WriteModel{}
+	rate, pull := []mongo.WriteModel{}, []mongo.WriteModel{}
 	for id, register := range registers {
 		oid, err := bson.ObjectIDFromHex(id)
 		if err != nil {
-			return coreutils.ErrNotFound
+			return 0, coreutils.ErrNotFound
 		}
 		oids = append(oids, oid)
-		writes = append(writes, mongo.NewUpdateOneModel().
+		rate = append(rate, mongo.NewUpdateOneModel().
 			SetFilter(bson.D{{Key: "_id", Value: oid}}).
 			SetUpdate(bson.D{{Key: "$set", Value: bson.D{{Key: "register", Value: registerBSON(register)}}}}))
 		if len(removeTags) > 0 {
 			// Only where tags is a list: $pull fails on a Word stored with none.
-			writes = append(writes, mongo.NewUpdateOneModel().
+			pull = append(pull, mongo.NewUpdateOneModel().
 				SetFilter(bson.D{{Key: "_id", Value: oid}, {Key: "tags", Value: bson.D{{Key: "$type", Value: "array"}}}}).
 				SetUpdate(bson.D{{Key: "$pull", Value: bson.D{{Key: "tags", Value: bson.D{{Key: "$in", Value: removeTags}}}}}}))
 		}
 	}
+	if len(rate) == 0 {
+		return 0, nil
+	}
 	stored, err := r.collection.CountDocuments(ctx, bson.D{{Key: "_id", Value: bson.D{{Key: "$in", Value: oids}}}})
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if int(stored) != len(registers) {
-		return coreutils.ErrNotFound
+		return 0, coreutils.ErrNotFound
 	}
-	if len(writes) == 0 {
-		return nil
+	// Without a transaction, a Word deleted after the count is simply not
+	// rated: what matched is what was rated.
+	rated, err := r.collection.BulkWrite(ctx, rate)
+	if err != nil {
+		return 0, err
 	}
-	_, err = r.collection.BulkWrite(ctx, writes)
-	return err
+	if len(pull) > 0 {
+		if _, err := r.collection.BulkWrite(ctx, pull); err != nil {
+			return int(rated.MatchedCount), err
+		}
+	}
+	return int(rated.MatchedCount), nil
 }
 
 func (r words) GetManyByKanji(ctx context.Context, kanji string, limit int) ([]model.Word, error) {
@@ -689,7 +702,8 @@ func formOf(v any) model.Form {
 }
 
 // studiedFilter matches the Words studied for the JLPT: those in the JLPT
-// Groups, and any other Word with the jlpt_n1 Word Tag.
+// Groups, and any other Word with the jlpt_n1 Word Tag. GetManyUnrated sorts
+// by the same rule; change both.
 func studiedFilter() bson.D {
 	return bson.D{{Key: "$or", Value: bson.A{
 		bson.D{{Key: "group", Value: bson.D{{Key: "$in", Value: model.JLPTGroups()}}}},

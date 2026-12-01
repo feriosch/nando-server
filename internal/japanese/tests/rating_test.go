@@ -2,6 +2,7 @@ package tests
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -200,5 +201,33 @@ func TestABatchWithOneBadRatingRatesNone(t *testing.T) {
 	}
 	if left := callTool[unratedJSON](t, session, "japanese_list_unrated_words", map[string]any{}); left.Remaining != 2 {
 		t.Errorf("Unrated after only refused batches: %d, want 2", left.Remaining)
+	}
+}
+
+func TestARefusedBatchSaysWhichIdsArentStored(t *testing.T) {
+	n, phone := signedInBrowser(t)
+	extremely := word("甚だ", "はなはだ", "sumamente", "jlpt_n2")
+	n.store("words", extremely)
+	session := phone.connect()
+	unknown := bson.NewObjectID().Hex()
+
+	said := toolError(t, session, "japanese_rate_words", map[string]any{"ratings": []map[string]any{
+		{"id": id(extremely), "medium": 2, "formality": 2},
+		{"id": unknown, "medium": 0, "formality": 0},
+	}})
+
+	if !strings.Contains(said, unknown) || strings.Contains(said, id(extremely)) {
+		t.Errorf("refused with %q; want it to name %s alone", said, unknown)
+	}
+	// An id in capitals is the same Word.
+	toolFails(t, session, "japanese_rate_words", map[string]any{"ratings": []map[string]any{
+		{"id": id(extremely), "medium": 2, "formality": 2},
+		{"id": strings.ToUpper(id(extremely)), "medium": 0, "formality": 0},
+	}})
+	rated := callTool[ratedJSON](t, session, "japanese_rate_words", map[string]any{"ratings": []map[string]any{
+		{"id": strings.ToUpper(id(extremely)), "medium": 1, "formality": 1},
+	}})
+	if rated != (ratedJSON{Rated: 1, Remaining: 0}) {
+		t.Errorf("rating by an id in capitals answered %+v, want 1 rated, 0 remaining", rated)
 	}
 }
