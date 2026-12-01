@@ -15,7 +15,11 @@ import (
 const skillsDir = "../../../skills/japanese"
 
 // requiredSkills are the skills that must exist among them.
-var requiredSkills = []string{"add-word", "suggest-related", "word-requests"}
+var requiredSkills = []string{"add-word", "suggest-related", "word-requests", "rate-registers"}
+
+// unattendedSkills are the skills a scheduled task runs with no Owner
+// watching: Word Requests (ADR 0006) and the Register backfill (ADR 0021).
+var unattendedSkills = []string{"word-requests", "rate-registers"}
 
 // skillToolName is how a skill names a Japanese Tool.
 var skillToolName = regexp.MustCompile(`japanese_[a-z_]+`)
@@ -80,11 +84,11 @@ func TestTheSkillsUseOnlyTheToolsNandoServes(t *testing.T) {
 	}
 }
 
-// TestTheUnattendedSkillBansEveryDestructiveTool keeps the one guard ADR 0006
-// relies on: no Owner watches a scheduled run, so the word-requests skill's
+// TestTheUnattendedSkillsBanEveryDestructiveTool keeps the one guard ADR 0006
+// relies on: no Owner watches a scheduled run, so each unattended skill's
 // NEVER sentence must name every Tool Nando marks destructive, including any
 // added later.
-func TestTheUnattendedSkillBansEveryDestructiveTool(t *testing.T) {
+func TestTheUnattendedSkillsBanEveryDestructiveTool(t *testing.T) {
 	_, phone := signedInBrowser(t)
 	listed, err := phone.connect().ListTools(context.Background(), nil)
 	if err != nil {
@@ -100,23 +104,27 @@ func TestTheUnattendedSkillBansEveryDestructiveTool(t *testing.T) {
 		t.Fatal("no Tool is marked destructive; this test would check nothing")
 	}
 
-	b, err := os.ReadFile(filepath.Join(skillsDir, "word-requests", "SKILL.md"))
-	if err != nil {
-		t.Fatalf("read the skill: %v", err)
-	}
-	var ban string
-	for line := range strings.SplitSeq(string(b), "\n") {
-		if strings.Contains(line, "NEVER call") {
-			ban = line
-		}
-	}
-	if ban == "" {
-		t.Fatal("the word-requests skill has no NEVER call sentence banning the destructive Tools")
-	}
-	for _, name := range destructive {
-		if !strings.Contains(ban, "`"+name+"`") {
-			t.Errorf("the word-requests skill's NEVER call sentence doesn't name %s", name)
-		}
+	for _, skill := range unattendedSkills {
+		t.Run(skill, func(t *testing.T) {
+			b, err := os.ReadFile(filepath.Join(skillsDir, skill, "SKILL.md"))
+			if err != nil {
+				t.Fatalf("read the skill: %v", err)
+			}
+			var ban string
+			for line := range strings.SplitSeq(string(b), "\n") {
+				if strings.Contains(line, "NEVER call") {
+					ban = line
+				}
+			}
+			if ban == "" {
+				t.Fatalf("the %s skill has no NEVER call sentence banning the destructive Tools", skill)
+			}
+			for _, name := range destructive {
+				if !strings.Contains(ban, "`"+name+"`") {
+					t.Errorf("the %s skill's NEVER call sentence doesn't name %s", skill, name)
+				}
+			}
+		})
 	}
 }
 

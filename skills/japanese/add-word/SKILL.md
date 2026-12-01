@@ -14,6 +14,7 @@ Every lookup and write goes through the Japanese Tools of the Nando Connector. N
 - **Readings.** A spelling with a Kanji needs its reading in kana; a kana Word has none, and a reading equal to its kana spelling counts as none.
 - **Word Links are two-sided.** `japanese_add_word_link` writes both sides and gives the way back the opposite Nuance Tags (`formal`↔`casual`, `spoken`↔`written`, `expression`↔`part`). It skips a side that already exists.
 - **Groups, Word Tags and Nuance Tags.** A Word goes in a stored Group; Word Tags and Nuance Tags are snake_case.
+- **Every Word gets a Register.** How spoken or written, and how casual or formal, a Word is lives in its `register`, never in Word Tags: the Tools refuse `written`, `spoken`, `casual` and `formal` as Word Tags (ADR 0021).
 
 A Tool that refuses says why; read its message and adjust.
 
@@ -68,6 +69,7 @@ If it's unclear whether the Owner knows a Part, say what you assumed so they can
   "type": { "verb": 1 },
   "group": "jlpt_n2",
   "tags": ["common", "usually_kana"],
+  "register": { "medium": 0, "formality": 0 },
   "notes": "JLPT N2",
   "sentences": [{ "sentence": "彼は耳元で囁いた。", "translation": "He whispered in my ear." }]
 }
@@ -75,6 +77,7 @@ If it's unclear whether the Owner knows a Part, say what you assumed so they can
 
 - `word`: always the kanji spelling if one exists (see **Kanji spelling**).
 - `spanish`: in Spanish, short, comma-separated senses, context in parentheses. It is what the Production Card shows, so it must tell this Word apart from its near-synonyms (`premio (objeto)` vs `premio (dinero)`).
+- `register`: see **Register** below. Every Word you add gets one.
 - `notes`: `JLPT Nx` when jisho has a level; otherwise a short Spanish note, or none.
 - `sentences`: 2 natural sentences at the Word's level, with English translations.
 - It answers the new Word's `id`. Word Links and Hints come after, in step 5.
@@ -115,8 +118,8 @@ Word Tags tell the Owner, who meets Words they have never heard, **whether and w
 **Jōyō check (every new Word, and every new spelling):** `japanese_check_joyo` with the spelling. Any Kanji with `joyo: false` gets the Word the `joyogai` Word Tag (捏 in 捏造, 嘔 in 嘔吐). `joyo: null` means kanjiapi.dev couldn't tell yet: check again a little later, and tag only on an answer.
 
 **Usage Word Tags,** from jisho's sense tags and your own knowledge:
-- Register: `formal`, `casual`, `polite`, `business`
-- Medium: `written`, `spoken`, `literary`, `poetic`, `technical`
+- Politeness: `polite`, `business` (how formal or casual a Word is goes in its **Register**, not here)
+- Medium: `literary`, `poetic`, `technical` (how spoken or written a Word is goes in its **Register**, not here)
 - Age and frequency: `archaic`, `obsolete`, `dated`, `rare`
 - Social: `slang`, `internet_slang`, `vulgar`, `derogatory`, `euphemistic`
 - Who uses it: `feminine`, `masculine`, `elderly_speech`, `youth_speech`, `childish`
@@ -126,6 +129,42 @@ Word Tags tell the Owner, who meets Words they have never heard, **whether and w
 You may invent a Word Tag when none of these captures something useful. First check `japanese_list_tags`, and reuse an existing Word Tag over a near-duplicate (`rare`, not `uncommon`). Keep Word Tags lowercase snake_case English, one idea each.
 
 Usage Word Tags show on the Word's Cards, beside the flag Word Tags.
+
+`written`, `spoken`, `casual` and `formal` are not Word Tags: the Tools refuse them. `literary`, `poetic`, `technical`, `slang`, `archaic`, `honorific` and `humble` stay Word Tags, since each says more than a place on a scale ("literary" belongs to prose and poetry, not just to writing).
+
+### Register
+
+The Owner can't tell from a Word alone whether it's spoken or written, or casual or formal, nor how the two differ. The `register` answers both, on two scales, each a whole step from −2 to 2, with 0 neutral (ADR 0021):
+
+- **Medium** (`medium`): where the Word is used, from speech to writing. −2 very spoken, −1 spoken, 0 neutral, 1 written, 2 very written.
+- **Formality** (`formality`): the situation and the distance between the people, from close friends to ceremony. −2 very casual, −1 casual, 0 neutral, 1 formal, 2 very formal.
+
+The two usually move together: Sino-Japanese compounds (了承, 購入) lean written and formal, and everyday native words and mimetics (めっちゃ, ちゃんと) lean spoken and casual. But they split exactly where the Owner gets confused, so rate each on its own:
+
+| Word | Medium | Formality | Why |
+|---|---|---|---|
+| でございます | −1 | 2 | said aloud, in the most formal service speech |
+| 草 | 1 | −2 | chat and internet writing among friends |
+| 〜である | 1 | 0 | essays and reports, but not polite or rude |
+| 甚だ | 2 | 1 | written, and stiff |
+
+**Anchors.** Rate against these, so ratings stay steady across thousands of Words (the Owner may change them):
+
+| Step | Medium | Formality |
+|---|---|---|
+| −2 | めっちゃ, じゃん: almost only in speech, or writing that mimics it | 俺, うざい, マジ: close friends only; rude elsewhere |
+| −1 | すごく, しゃべる, ちゃんと: at home in conversation, odd in an essay | やっぱり, 超: relaxed, fine with friends and family |
+| 0 | 食べる, 電車, 大切: fine anywhere | 会う, 学校, 大切: fine with anyone |
+| 1 | 購入, 及び, 至急: documents, news and signs; stiff when chatting | 本日, 先ほど, 少々: polite settings, work, announcements |
+| 2 | 〜につき, 甚だ, 鑑みる: almost only in writing | 誠に, 恐縮, 存じる: ceremony, business letters, keigo at its stiffest |
+
+**Rules:**
+- Rate the sense in the Word's `spanish`, not its other senses: 結構 as "bastante" is casual; 結構 as "no, gracias, está bien" is formal.
+- Rate modern standard Japanese as adult native speakers use it now. Manga dialogue and chat that mimic speech count as speech.
+- A dialect or archaic Word is rated where it is used, and keeps its `<region>_dialect` or `archaic` Word Tag.
+- Keigo stays in Word Tags (`honorific`, `humble`): it says whose action it is. A keigo Word still gets a Formality, usually 1 or 2.
+- jisho's "Colloquial" means spoken and casual: about −1 on both. Its "Formal or literary term" means written and formal: about 1 on both. Adjust from the anchors.
+- A Word's Nuance Tags should agree with the Registers: on its side of a Word Link, `formal` says the other Word's Formality is higher, `casual` lower, `written` says its Medium is higher, `spoken` lower. When they disagree, fix whichever is wrong.
 
 ## 5. Word Links
 
@@ -153,6 +192,7 @@ An everyday N4/N5 word that isn't stored gets a **Hint** instead: `japanese_add_
 If the Word is already stored, review the whole Word and improve it:
 - Is the `spanish` accurate, and does it tell the Word apart from its synonyms?
 - Are the type, Group and Word Tags right under the current rules? Add any missing usage Word Tags, and run the **Jōyō check** for a missing `joyogai`. A Group change goes through step 6.
+- Does it have a `register`? An Unrated Word (`register: null`) gets one now (see **Register**); one that looks wrong gets fixed. `japanese_update_word` with `register` also removes the old `written`, `spoken`, `casual` and `formal` Word Tags; when you also send `tags`, leave those four out of the list, or the Tool refuses it. Do this for **every** stored Word you work on, for whatever reason.
 - Is it stored in kana although it has a kanji spelling? Move it to the kanji spelling with its reading and `usually_kana` (see **Kanji spelling**), unless another, more common reading owns that spelling.
 - Are the sentences natural and at the right level? Does a Part use its own Expression in its sentences?
 - Is `notes` clean?
@@ -169,7 +209,7 @@ Apply the improvements directly: `japanese_update_word` changes only the fields 
 **Ask first** for the destructive Tools, which the Claude app is also set to confirm: deleting a Word (`japanese_delete_word`), merging two (`japanese_merge_words`: merge first, then set the kept Word's fields with `japanese_update_word`), and moving a Word to another Group (`japanese_change_group`).
 
 When you ask, show one compact draft of everything:
-- each Word's spelling, reading, spanish, type, Group (and why), Word Tags, notes and sentences;
+- each Word's spelling, reading, spanish, type, Group (and why), Word Tags, Register, notes and sentences;
 - each Word Link, with both sides' notes and Nuance Tags;
 - your assumptions (known or unknown Parts, the activity Group).
 
@@ -181,7 +221,7 @@ In this order, so that Words in the same batch can link to each other:
 
 1. `japanese_add_word` for each new Word, keeping each `id`.
 2. `japanese_add_word_link` for each Word Link, and `japanese_add_hint` for each Hint.
-3. `japanese_update_word` and `japanese_update_word_link` for the improvements to stored Words.
+3. `japanese_update_word` and `japanese_update_word_link` for the improvements to stored Words, each Unrated Word you touched rated with its `register`.
 
 Each Tool answers what it wrote. Other chats may be adding Words at the same moment: a refused add means the Word is stored now, so look at it with `japanese_get_word` and review it instead. If a call fails partway through, tell the Owner exactly what was and wasn't written.
 

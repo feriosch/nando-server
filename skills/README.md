@@ -1,6 +1,6 @@
 # Skills
 
-Skills Claude follows to work with the Owner's data in Nando, through the Nando Connector's Tools. The chat skills are written for the Claude app (chat on the iPhone, with no filesystem) and work the same in Claude Code. `word-requests` and `career-sync` are for cloud scheduled tasks that Nando wakes, with no Owner present.
+Skills Claude follows to work with the Owner's data in Nando, through the Nando Connector's Tools. The chat skills are written for the Claude app (chat on the iPhone, with no filesystem) and work the same in Claude Code. `word-requests` and `career-sync` are for cloud scheduled tasks that Nando wakes, and `rate-registers` for a cloud scheduled task, all with no Owner present.
 
 ### Japanese
 
@@ -9,6 +9,7 @@ Skills Claude follows to work with the Owner's data in Nando, through the Nando 
 | [`japanese/add-word`](japanese/add-word/SKILL.md) | Adds a Japanese word or Expression, or reviews and improves a stored Word |
 | [`japanese/suggest-related`](japanese/suggest-related/SKILL.md) | Checks a Word Link the Owner thought of while studying, and adds it if it holds |
 | [`japanese/word-requests`](japanese/word-requests/SKILL.md) | Works through the Owner's Word Requests, following `add-word` for each, and records what came of them (scheduled task) |
+| [`japanese/rate-registers`](japanese/rate-registers/SKILL.md) | Rates every Unrated Word's Register in batches, and reports what needs the Owner in one GitHub issue (scheduled task, ADR 0021) |
 
 ### Career
 

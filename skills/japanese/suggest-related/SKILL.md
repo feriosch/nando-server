@@ -14,7 +14,7 @@ This skill relies on the `add-word` skill for adding new Words and for the rules
 
 ## 1. Look both up
 
-- **Nando:** `japanese_get_word` with `word` set to the studied Word and to each suggestion. Note each Word's `id`, `spanish`, `group`, Word Tags and Word Links. The studied Word is usually stored; if it isn't, ask the Owner which Word they mean.
+- **Nando:** `japanese_get_word` with `word` set to the studied Word and to each suggestion. Note each Word's `id`, `spanish`, `group`, Word Tags, `register` and Word Links. The studied Word is usually stored; if it isn't, ask the Owner which Word they mean.
 - **jisho.org:** `japanese_lookup_jisho` for both: the meanings, JLPT level and `isCommon`.
 
 ## 2. Judge the association
@@ -38,6 +38,8 @@ Tell the Owner plainly whether they were right. When they were partly right (the
 ## 4. Write the Word Link
 
 `japanese_add_word_link` from the studied Word to the suggested Word, with the `kind` from step 2 and the `note`, `nuanceTags` and `noteBack` that `add-word` step 5 describes.
+
+**Registers.** Rate each Word you touch that is Unrated (`register: null`) with `japanese_update_word`, as `add-word`'s **Register** says, and fix one that looks wrong. The Nuance Tags you write must agree with the two Registers: `formal` on the side whose other Word has the higher Formality, `written` on the side whose other Word has the higher Medium, and their opposites on the way back. Name any Register you set in the report.
 
 Also check:
 - **The Word Link already exists:** `japanese_add_word_link` skips a side that exists, and says so. Tell the Owner it was already there, and that the card shows it after the next deck import (step 5). If its note or Nuance Tags are weak, improve them with `japanese_update_word_link`, one side per call.

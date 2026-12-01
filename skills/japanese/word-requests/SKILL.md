@@ -27,8 +27,9 @@ Resolve the claimed Word Request (step 4) before claiming the next, so its 15 mi
 
 **`improve`**
 - Run add-word's **Repeated Words** on the Word with id `wordId` (`japanese_get_word` with `id`), including Word Links missing between it and other stored Words.
-- Word Links of this Word, both sides, are part of improving it. Changes to another Word's own fields go in `suggestions`.
-- **With `decks`** (`"recognition"` and/or `"production"`), the Owner found the Word hard in those directions while reviewing it; any of those Cards may be a Leech (ADR 0018). Read the Word's `cards` first. Then improve what makes each direction hard. For Recognition (the Word shown, its meaning to recall), add a note on the reading or the Kanji, or a sentence where the meaning is plain. For Production (the meaning shown, the Word to recall), tell it apart from its synonyms with Word Links, their notes and Nuance Tags, and make the meaning precise. Say in the `summary` what you changed for each. Resolving `done` clears those Cards' Leech flags; the Cards keep their schedules.
+- Word Links of this Word, both sides, are part of improving it. Changes to another Word's own fields go in `suggestions`, except its Register: rate an Unrated Word you touch, as add-word's **Register** says.
+- Rate the Word's `register` if it is Unrated, and fix it if it looks wrong; say so in the `summary` ("Register rated: Medium 1, Formality 1").
+- **With `decks`** (`"recognition"` and/or `"production"`), the Owner found the Word hard in those directions while reviewing it; any of those Cards may be a Leech (ADR 0018). Read the Word's `cards` first. Then improve what makes each direction hard. For Recognition (the Word shown, its meaning to recall), add a note on the reading or the Kanji, or a sentence where the meaning is plain. For Production (the meaning shown, the Word to recall), tell it apart from its synonyms with Word Links, their notes and Nuance Tags, and its Register, and make the meaning precise. Say in the `summary` what you changed for each. Resolving `done` clears those Cards' Leech flags; the Cards keep their schedules.
 
 **An `answer`** comes with the `question` and `choices` you asked before. It settles that question; carry on from there. The Owner may answer in their own words.
 
