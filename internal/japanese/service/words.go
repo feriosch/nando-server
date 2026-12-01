@@ -829,14 +829,6 @@ func checkWordTags(tags []string) ([]string, error) {
 	return tags, nil
 }
 
-// withoutRegisterTags is tags without registerTags, which a Word loses once
-// it is rated.
-func withoutRegisterTags(tags []string) []string {
-	return slices.DeleteFunc(slices.Clone(utils.OrEmptyList(tags)), func(tag string) bool {
-		return slices.Contains(registerTags, tag)
-	})
-}
-
 // checkTags checks Word Tags or Nuance Tags, as kind names them.
 func checkTags(tags []string, kind string) ([]string, error) {
 	tags = utils.OrEmptyList(tags)
@@ -857,9 +849,12 @@ func checkRegister(sent model.RegisterJSON) (*model.Register, error) {
 	if sent.Medium == nil || sent.Formality == nil {
 		return nil, errors.New("register needs both medium and formality, each from -2 to 2")
 	}
-	for name, step := range map[string]int{"medium": *sent.Medium, "formality": *sent.Formality} {
-		if step < -2 || step > 2 {
-			return nil, fmt.Errorf("register's %s is %d; each rating is a step from -2 to 2", name, step)
+	for _, rating := range []struct {
+		name string
+		step int
+	}{{"medium", *sent.Medium}, {"formality", *sent.Formality}} {
+		if rating.step < -2 || rating.step > 2 {
+			return nil, fmt.Errorf("register's %s is %d; each rating is a step from -2 to 2", rating.name, rating.step)
 		}
 	}
 	return &model.Register{Medium: *sent.Medium, Formality: *sent.Formality}, nil
@@ -1007,11 +1002,9 @@ func checkChanges(sentFields map[string]json.RawMessage, body model.WordBody, st
 		if changes.Register, err = checkRegister(*body.Register); err != nil {
 			return changes, err
 		}
-		if changes.Tags == nil {
-			if kept := withoutRegisterTags(stored.Tags); len(kept) != len(stored.Tags) {
-				changes.Tags = &kept
-			}
-		}
+		// Taken out where they are stored, so a change to the Word Tags made
+		// meanwhile isn't lost; Tags sent are checked without them already.
+		changes.RemoveTags = registerTags
 	}
 	if isSent(sentFields, "sentences") {
 		sentences, err := checkSentences(body.Sentences)

@@ -83,9 +83,12 @@ type WordChanges struct {
 	Type     map[string]int
 	Tags     *[]string
 	// Register rates the Word; a Word is never made Unrated again.
-	Register  *Register
-	Notes     *string
-	Sentences *[]Sentence
+	Register *Register
+	// RemoveTags are Word Tags to take out of those stored, unless Tags
+	// replaces them all.
+	RemoveTags []string
+	Notes      *string
+	Sentences  *[]Sentence
 }
 
 // WordLinkChanges are the fields of one side of a Word Link to change; a nil

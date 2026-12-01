@@ -78,8 +78,10 @@ func TestAConnectorRatesAStoredWordAndOtherUpdatesKeepItsRegister(t *testing.T) 
 func TestARegisterThatIsntTwoStepsFromMinus2To2IsRefused(t *testing.T) {
 	n, phone := signedInBrowser(t)
 	n.store("groups", group("jlpt_n2", "JLPT N2", n2Picture))
-	whispering := word("囁く", "ささやく", "susurrar", "jlpt_n2")
-	n.store("words", whispering)
+	// Not whisper()'s Word, so japanese_add_word is refused for its register
+	// alone, not as a duplicate.
+	murmuring := word("呟く", "つぶやく", "murmurar", "jlpt_n2")
+	n.store("words", murmuring)
 	session := phone.connect()
 
 	for name, register := range map[string]any{
@@ -90,15 +92,19 @@ func TestARegisterThatIsntTwoStepsFromMinus2To2IsRefused(t *testing.T) {
 		"null":               nil,
 		"a step that's half": map[string]any{"medium": 0.5, "formality": 0},
 	} {
-		// No Tool turns a rated Word back to Unrated, so null is refused too.
-		toolFails(t, session, "japanese_update_word", map[string]any{"id": id(whispering), "register": register})
-		if register != nil {
-			toolFails(t, session, "japanese_add_word", with(whisper(), "register", register))
-		}
-		_ = name
+		t.Run(name, func(t *testing.T) {
+			// No Tool turns a rated Word back to Unrated, so null is refused too.
+			toolFails(t, session, "japanese_update_word", map[string]any{"id": id(murmuring), "register": register})
+			if register != nil {
+				toolFails(t, session, "japanese_add_word", with(whisper(), "register", register))
+			}
+		})
 	}
-	if got := get[wordJSON](phone, "/api/japanese/words/"+id(whispering)).Register; got != nil {
+	if got := get[wordJSON](phone, "/api/japanese/words/"+id(murmuring)).Register; got != nil {
 		t.Errorf("after only refused ratings, register = %+v, want null", got)
+	}
+	if found := callTool[wordsJSON](t, session, "japanese_get_word", map[string]any{"word": "囁く"}); len(found.Words) != 0 {
+		t.Errorf("after only refused ratings, japanese_get_word 囁く = %+v, want no Word", found.Words)
 	}
 }
 

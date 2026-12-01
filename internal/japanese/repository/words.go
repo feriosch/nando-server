@@ -287,7 +287,17 @@ func (r words) Update(ctx context.Context, id string, changes model.WordChanges)
 	if mongo.IsDuplicateKeyError(err) {
 		return model.ErrWordExists
 	}
-	return coreutils.Matched(res, err)
+	if err := coreutils.Matched(res, err); err != nil {
+		return err
+	}
+	if len(changes.RemoveTags) == 0 || changes.Tags != nil {
+		return nil
+	}
+	// Only where tags is a list: $pull fails on a Word stored with none.
+	_, err = r.collection.UpdateOne(ctx,
+		bson.D{{Key: "_id", Value: oid}, {Key: "tags", Value: bson.D{{Key: "$type", Value: "array"}}}},
+		bson.D{{Key: "$pull", Value: bson.D{{Key: "tags", Value: bson.D{{Key: "$in", Value: changes.RemoveTags}}}}}})
+	return err
 }
 
 func (r words) AddWordLinkSide(ctx context.Context, id string, side model.WordLink) (bool, error) {
