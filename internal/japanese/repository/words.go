@@ -155,7 +155,7 @@ func toWords(ctx context.Context, cursor *mongo.Cursor) ([]model.Word, error) {
 }
 
 // rowFields projects what a list shows of a Word.
-var rowFields = bson.D{{Key: "word", Value: 1}, {Key: "hiragana", Value: 1}, {Key: "spanish", Value: 1}, {Key: "group", Value: 1}}
+var rowFields = bson.D{{Key: "word", Value: 1}, {Key: "hiragana", Value: 1}, {Key: "spanish", Value: 1}, {Key: "group", Value: 1}, {Key: "register", Value: 1}}
 
 func (r words) GetOneByID(ctx context.Context, id string) (model.Word, error) {
 	oid, err := objectID(id)
@@ -510,6 +510,65 @@ func (r words) GetManyByIDs(ctx context.Context, ids []string) ([]model.Word, er
 		return nil, err
 	}
 	return toWords(ctx, cursor)
+}
+
+// unratedFilter matches the Unrated Words: those with no register.
+func unratedFilter() bson.D {
+	return bson.D{{Key: "register", Value: nil}}
+}
+
+func (r words) GetManyUnrated(ctx context.Context, limit int) ([]model.Word, error) {
+	cursor, err := r.collection.Aggregate(ctx, mongo.Pipeline{
+		{{Key: "$match", Value: unratedFilter()}},
+		{{Key: "$addFields", Value: bson.D{{Key: "_studied", Value: bson.D{{Key: "$or", Value: bson.A{
+			bson.D{{Key: "$in", Value: bson.A{"$group", model.JLPTGroups()}}},
+			bson.D{{Key: "$in", Value: bson.A{"jlpt_n1", bson.D{{Key: "$ifNull", Value: bson.A{"$tags", bson.A{}}}}}}},
+		}}}}}}},
+		{{Key: "$sort", Value: bson.D{{Key: "_studied", Value: -1}, {Key: "_id", Value: 1}}}},
+		{{Key: "$limit", Value: limit}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return toWords(ctx, cursor)
+}
+
+func (r words) CountUnrated(ctx context.Context) (int, error) {
+	n, err := r.collection.CountDocuments(ctx, unratedFilter())
+	return int(n), err
+}
+
+func (r words) SetRegisters(ctx context.Context, registers map[string]model.Register, removeTags []string) error {
+	oids := bson.A{}
+	writes := []mongo.WriteModel{}
+	for id, register := range registers {
+		oid, err := bson.ObjectIDFromHex(id)
+		if err != nil {
+			return coreutils.ErrNotFound
+		}
+		oids = append(oids, oid)
+		writes = append(writes, mongo.NewUpdateOneModel().
+			SetFilter(bson.D{{Key: "_id", Value: oid}}).
+			SetUpdate(bson.D{{Key: "$set", Value: bson.D{{Key: "register", Value: registerBSON(register)}}}}))
+		if len(removeTags) > 0 {
+			// Only where tags is a list: $pull fails on a Word stored with none.
+			writes = append(writes, mongo.NewUpdateOneModel().
+				SetFilter(bson.D{{Key: "_id", Value: oid}, {Key: "tags", Value: bson.D{{Key: "$type", Value: "array"}}}}).
+				SetUpdate(bson.D{{Key: "$pull", Value: bson.D{{Key: "tags", Value: bson.D{{Key: "$in", Value: removeTags}}}}}}))
+		}
+	}
+	stored, err := r.collection.CountDocuments(ctx, bson.D{{Key: "_id", Value: bson.D{{Key: "$in", Value: oids}}}})
+	if err != nil {
+		return err
+	}
+	if int(stored) != len(registers) {
+		return coreutils.ErrNotFound
+	}
+	if len(writes) == 0 {
+		return nil
+	}
+	_, err = r.collection.BulkWrite(ctx, writes)
+	return err
 }
 
 func (r words) GetManyByKanji(ctx context.Context, kanji string, limit int) ([]model.Word, error) {

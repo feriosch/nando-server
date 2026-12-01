@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -247,6 +248,30 @@ func (s *WordsService) Tools() []coremodel.Tool {
 			`"sentence":{"type":"string"},"translation":{"type":"string"}},"required":["sentence","translation"]}}},` +
 			`"required":["id"]}`),
 		Handle: s.updateWordTool,
+	}, {
+		Name: "japanese_list_unrated_words",
+		Description: "Lists a batch of Unrated Words, those whose register is null, to rate with japanese_rate_words: " +
+			"Words with Cards (studied for the JLPT) first, then the rest, each oldest first. limit is 1 to 50, 25 if left out. " +
+			"Each Word comes with what rating it needs: its Word Tags (written, spoken, casual and formal among them on Words not yet rated), " +
+			"notes, first example sentence, and its sides of its Word Links, each with its Nuance Tags (how the other Word differs from this one) " +
+			"and the other Word's register (null while Unrated). A Word skipped stays first in the next batch. " +
+			"Answers {\"words\": [...], \"remaining\"}: how many Words are Unrated in all, this batch included.",
+		InputSchema: json.RawMessage(`{"type":"object","properties":{` +
+			`"limit":{"type":"integer","minimum":1,"maximum":` + strconv.Itoa(maxRatedAtOnce) + `}}}`),
+		ReadOnly: true,
+		Handle:   s.listUnratedWordsTool,
+	}, {
+		Name: "japanese_rate_words",
+		Description: "Rates many Words' Registers at once, as japanese_update_word's register does: each one's medium from -2 (very spoken) " +
+			"to 2 (very written) and formality from -2 (very casual) to 2 (very formal), replacing any rating and removing the Word Tags " +
+			"written, spoken, casual and formal. ratings is 1 to 50 of {id, medium, formality}. Every rating is checked first: " +
+			"if any is invalid or names a Word that isn't stored, none is written. Answers {\"rated\", \"remaining\"}: " +
+			"how many Words are still Unrated.",
+		InputSchema: json.RawMessage(`{"type":"object","properties":{"ratings":{"type":"array","minItems":1,"maxItems":` +
+			strconv.Itoa(maxRatedAtOnce) + `,"items":{"type":"object","properties":{"id":{"type":"string"},` +
+			`"medium":{"type":"integer","minimum":-2,"maximum":2},"formality":{"type":"integer","minimum":-2,"maximum":2}},` +
+			`"required":["id","medium","formality"]}}},"required":["ratings"]}`),
+		Handle: s.rateWordsTool,
 	}, {
 		Name: "japanese_add_word_link",
 		Description: "Links two stored Words both ways. from gets a side about to: kind (synonym, antonym or related), " +
@@ -1014,6 +1039,129 @@ func checkChanges(sentFields map[string]json.RawMessage, body model.WordBody, st
 		changes.Sentences = &sentences
 	}
 	return changes, nil
+}
+
+// maxRatedAtOnce is how many Words japanese_list_unrated_words lists, and
+// japanese_rate_words rates, at most at once; defaultUnratedListed is how
+// many it lists when not told.
+const (
+	maxRatedAtOnce       = 50
+	defaultUnratedListed = 25
+)
+
+// listUnratedWordsTool answers japanese_list_unrated_words.
+func (s *WordsService) listUnratedWordsTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+	var args struct {
+		Limit *int `json:"limit"`
+	}
+	if err := json.Unmarshal(arguments, &args); err != nil {
+		return nil, err
+	}
+	limit := defaultUnratedListed
+	if args.Limit != nil {
+		limit = *args.Limit
+	}
+	if limit < 1 || limit > maxRatedAtOnce {
+		return nil, fmt.Errorf("limit is 1 to %d", maxRatedAtOnce)
+	}
+	words, err := s.words.GetManyUnrated(ctx, limit)
+	if err != nil {
+		return nil, err
+	}
+	remaining, err := s.words.CountUnrated(ctx)
+	if err != nil {
+		return nil, err
+	}
+	answer := model.UnratedJSON{Words: []model.UnratedWordJSON{}, Remaining: remaining}
+	for _, word := range words {
+		j, err := s.unratedWordJSON(ctx, word)
+		if err != nil {
+			return nil, err
+		}
+		answer.Words = append(answer.Words, j)
+	}
+	return answer, nil
+}
+
+// unratedWordJSON is word with what rating it needs, the other Word of each
+// of its Word Links with its Register. Hints have no other Word to compare.
+func (s *WordsService) unratedWordJSON(ctx context.Context, word model.Word) (model.UnratedWordJSON, error) {
+	j := model.UnratedWordJSON{
+		ID: word.ID, Word: word.Word, Hiragana: utils.OrNull(word.Hiragana), Spanish: word.Spanish, Group: word.Group,
+		Tags: utils.OrEmptyList(word.Tags), Notes: utils.OrNull(word.Notes), WordLinks: []model.UnratedLinkJSON{},
+	}
+	if len(word.Sentences) > 0 {
+		sentence := model.SentenceJSON(word.Sentences[0])
+		j.Sentence = &sentence
+	}
+	if len(word.WordLinks) == 0 {
+		return j, nil
+	}
+	ids := make([]string, len(word.WordLinks))
+	for i, wordLink := range word.WordLinks {
+		ids[i] = wordLink.WordID
+	}
+	others, err := s.words.GetManyByIDs(ctx, ids)
+	if err != nil {
+		return j, err
+	}
+	byID := map[string]model.Word{}
+	for _, other := range others {
+		byID[other.ID] = other
+	}
+	for _, wordLink := range word.WordLinks {
+		other, ok := byID[wordLink.WordID]
+		if !ok {
+			continue
+		}
+		j.WordLinks = append(j.WordLinks, model.UnratedLinkJSON{
+			Kind: wordLink.Kind, Note: utils.OrNull(wordLink.Note), NuanceTags: utils.OrEmptyList(wordLink.NuanceTags),
+			Word: model.RatedRowJSON{ID: other.ID, Word: other.Word, Spanish: other.Spanish, Register: model.ToRegisterJSON(other.Register)},
+		})
+	}
+	return j, nil
+}
+
+// rateWordsTool answers japanese_rate_words.
+func (s *WordsService) rateWordsTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+	var args struct {
+		Ratings []struct {
+			ID string `json:"id"`
+			model.RegisterJSON
+		} `json:"ratings"`
+	}
+	if err := json.Unmarshal(arguments, &args); err != nil {
+		return nil, err
+	}
+	if len(args.Ratings) == 0 || len(args.Ratings) > maxRatedAtOnce {
+		return nil, fmt.Errorf("ratings needs 1 to %d of {id, medium, formality}", maxRatedAtOnce)
+	}
+	registers := map[string]model.Register{}
+	for _, rating := range args.Ratings {
+		if rating.ID == "" {
+			return nil, errors.New("each rating needs the Word's id")
+		}
+		if _, twice := registers[rating.ID]; twice {
+			return nil, fmt.Errorf("Word %q is rated twice; rate each Word once", rating.ID)
+		}
+		register, err := checkRegister(rating.RegisterJSON)
+		if err != nil {
+			return nil, fmt.Errorf("Word %q: %w", rating.ID, err)
+		}
+		registers[rating.ID] = *register
+	}
+	err := s.words.SetRegisters(ctx, registers, registerTags)
+	if errors.Is(err, coreutils.ErrNotFound) {
+		return nil, errors.New("some ids aren't stored Words, so no Word was rated: check each id with japanese_get_word")
+	}
+	if err != nil {
+		return nil, err
+	}
+	remaining, err := s.words.CountUnrated(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return model.RatedJSON{Rated: len(registers), Remaining: remaining}, nil
 }
 
 // listTagsTool answers japanese_list_tags.
