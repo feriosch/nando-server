@@ -9,6 +9,7 @@ Skills Claude follows to work with the Owner's data in Nando, through the Nando 
 | [`japanese/add-word`](japanese/add-word/SKILL.md) | Adds a Japanese word or Expression, or reviews and improves a stored Word |
 | [`japanese/suggest-related`](japanese/suggest-related/SKILL.md) | Checks a Word Link the Owner thought of while studying, and adds it if it holds |
 | [`japanese/word-requests`](japanese/word-requests/SKILL.md) | Works through the Owner's Word Requests, following `add-word` for each, and records what came of them (scheduled task) |
+| [`japanese/rate-registers`](japanese/rate-registers/SKILL.md) | Rates every Unrated Word's Register in batches, and reports what needs the Owner in one GitHub issue (scheduled task, ADR 0021) |
 
 ### Career
 
