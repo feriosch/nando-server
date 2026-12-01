@@ -118,7 +118,7 @@ Word Tags tell the Owner, who meets Words they have never heard, **whether and w
 **Jōyō check (every new Word, and every new spelling):** `japanese_check_joyo` with the spelling. Any Kanji with `joyo: false` gets the Word the `joyogai` Word Tag (捏 in 捏造, 嘔 in 嘔吐). `joyo: null` means kanjiapi.dev couldn't tell yet: check again a little later, and tag only on an answer.
 
 **Usage Word Tags,** from jisho's sense tags and your own knowledge:
-- Register: `polite`, `business` (how formal or casual a Word is goes in its **Register**, not here)
+- Politeness: `polite`, `business` (how formal or casual a Word is goes in its **Register**, not here)
 - Medium: `literary`, `poetic`, `technical` (how spoken or written a Word is goes in its **Register**, not here)
 - Age and frequency: `archaic`, `obsolete`, `dated`, `rare`
 - Social: `slang`, `internet_slang`, `vulgar`, `derogatory`, `euphemistic`
@@ -192,7 +192,7 @@ An everyday N4/N5 word that isn't stored gets a **Hint** instead: `japanese_add_
 If the Word is already stored, review the whole Word and improve it:
 - Is the `spanish` accurate, and does it tell the Word apart from its synonyms?
 - Are the type, Group and Word Tags right under the current rules? Add any missing usage Word Tags, and run the **Jōyō check** for a missing `joyogai`. A Group change goes through step 6.
-- Does it have a `register`? An Unrated Word (`register: null`) gets one now (see **Register**); one that looks wrong gets fixed. `japanese_update_word` with `register` also removes the old `written`, `spoken`, `casual` and `formal` Word Tags. Do this for **every** stored Word you work on, for whatever reason.
+- Does it have a `register`? An Unrated Word (`register: null`) gets one now (see **Register**); one that looks wrong gets fixed. `japanese_update_word` with `register` also removes the old `written`, `spoken`, `casual` and `formal` Word Tags; when you also send `tags`, leave those four out of the list, or the Tool refuses it. Do this for **every** stored Word you work on, for whatever reason.
 - Is it stored in kana although it has a kanji spelling? Move it to the kanji spelling with its reading and `usually_kana` (see **Kanji spelling**), unless another, more common reading owns that spelling.
 - Are the sentences natural and at the right level? Does a Part use its own Expression in its sentences?
 - Is `notes` clean?

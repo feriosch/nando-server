@@ -1,6 +1,6 @@
 # Skills
 
-Skills Claude follows to work with the Owner's data in Nando, through the Nando Connector's Tools. The chat skills are written for the Claude app (chat on the iPhone, with no filesystem) and work the same in Claude Code. `word-requests` and `career-sync` are for cloud scheduled tasks that Nando wakes, with no Owner present.
+Skills Claude follows to work with the Owner's data in Nando, through the Nando Connector's Tools. The chat skills are written for the Claude app (chat on the iPhone, with no filesystem) and work the same in Claude Code. `word-requests` and `career-sync` are for cloud scheduled tasks that Nando wakes, and `rate-registers` for a cloud scheduled task, all with no Owner present.
 
 ### Japanese
 

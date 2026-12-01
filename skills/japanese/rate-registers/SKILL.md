@@ -19,14 +19,14 @@ Call `japanese_list_unrated_words` with `limit: 25`. Each Word comes with:
 - its notes and first sentence;
 - its sides of its Word Links, each with its Nuance Tags (how the other Word differs from this one) and the other Word's `register`.
 
-If `words` is empty (`remaining: 0`), go to step 5 and finish.
+If `words` is empty (`remaining: 0`), go to step 5 and finish. If it is empty on this run's first listing, the backfill was already done: rate nothing, touch no issue, and stop.
 
 ## 2. Rate the batch
 
 For each Word, decide its `medium` and `formality` from:
 - the anchors;
 - its meaning;
-- its Word Tags (`written`, `literary`, `formal` and `honorific` lean one way; `spoken`, `casual`, `slang` and `childish` the other);
+- its Word Tags, each on its own scale: `written` and `literary` lean toward written Medium, `spoken` toward spoken; `formal` and `honorific` lean toward formal Formality, `casual`, `slang` and `childish` toward casual;
 - its notes;
 - its Nuance Tags against the other Words' Registers;
 - `japanese_lookup_jisho` when you're unsure. jisho's sense tags "Colloquial", "Formal or literary term", "Slang" and "Archaic" are evidence too.
@@ -39,7 +39,7 @@ Then call `japanese_rate_words` with all of them. It removes the retired Word Ta
 
 Rating may show that a Word's register-related Word Tags are wrong, or that its Nuance Tags contradict the Registers.
 
-**Word Tags.** You may add or remove `literary`, `poetic`, `technical`, `slang`, `internet_slang`, `vulgar`, `archaic`, `dated`, `obsolete`, `polite`, `business`, `honorific`, `humble`, `childish`, `youth_speech`, `elderly_speech`, `feminine`, `masculine` and `<region>_dialect`. Use `japanese_update_word` with the whole `tags` list. Check `japanese_list_tags` before adding one that isn't in use. Change no other Word Tag.
+**Word Tags.** You may add or remove `literary`, `poetic`, `technical`, `slang`, `internet_slang`, `vulgar`, `archaic`, `dated`, `obsolete`, `polite`, `business`, `honorific`, `humble`, `childish`, `youth_speech`, `elderly_speech`, `feminine`, `masculine` and `<region>_dialect`. Use `japanese_update_word` with the whole `tags` list, without the retired `written`, `spoken`, `casual` and `formal`: the listing still shows them, but the Tools refuse them as Word Tags. Check `japanese_list_tags` before adding one that isn't in use. Change no other Word Tag.
 
 **Nuance Tags.** On a Word's side of a Word Link to another Word:
 
@@ -53,14 +53,14 @@ Rating may show that a Word's register-related Word Tags are wrong, or that its 
 Equal steps are not a contradiction: a Nuance Tag can mark a difference inside one step. A contradiction is a Nuance Tag pointing the wrong way once both Words are rated.
 
 - **Clear-cut:** the evidence plainly says which is wrong. Examples: a rating two steps the wrong way against the anchors; a Nuance Tag that the Word Link's note itself contradicts ("more casual" with `formal`).
-  - Fix the Register with `japanese_rate_words`, or fix the Nuance Tag with `japanese_update_word_link`.
+  - Fix the Register with `japanese_rate_words`, or fix the Nuance Tag with `japanese_update_word_link`. Its `nuanceTags` is the whole list: send the side's other Nuance Tags too, changing only the wrong one.
   - `japanese_update_word_link` changes one side only. Fix both sides: the way back has the opposite Nuance Tag.
   - List each fix under **Fixed, no action needed**.
 - **Ambiguous:** both readings are defensible, or the two Words differ in a sense you can't settle. Leave the Nuance Tag as it is and keep your best-guess rating. List it under **Needs you**.
 
 **Never change anything else on a Word**: its spelling, reading, Spanish meaning, type, notes, sentences, Group, Hints, or a Word Link's kind or note. Something else that looks wrong (a reading, a meaning, a missing Word Link) goes in the report under **Other errors spotted**, with the fix you'd make.
 
-**The destructive Tools are the Owner's.** NEVER call `japanese_delete_word`, `japanese_merge_words` or `japanese_change_group`, even when a Word looks like a duplicate or in the wrong Group. Write it under **Other errors spotted** instead.
+**The destructive Tools are the Owner's.** In a scheduled run, NEVER call `japanese_delete_word`, `japanese_merge_words` or `japanese_change_group`, even when a Word looks like a duplicate or in the wrong Group. Write it under **Other errors spotted** instead.
 
 ## 4. Note the batch, and repeat
 
@@ -82,7 +82,7 @@ Rated by the Register backfill (ADR 0021). Tick an item to accept it, or comment
 
 ## Needs you
 Tick to accept Claude's guess.
-- [ ] 承知 (id …) ↔ 了解 (id …): the link says 了解 is more casual, but both are Formality 1. Guess: 了解 is 0, fix its rating.
+- [ ] 承知 (id …) ↔ 了解 (id …): the link says 了解 is more casual, but 了解 is Formality 1 and 承知 0. Guess: the ratings are swapped; 承知 is 1 and 了解 is 0.
 
 ## Other errors spotted
 Tick to approve the fix.
@@ -90,9 +90,9 @@ Tick to approve the fix.
 ```
 
 **Each run:**
-- Read the body, add this run's items under their headings, and write it back with a `PATCH`. Never touch the lines already there: the Owner's ticks are on them.
+- Read the body, add this run's items under their headings, and write it back with a `PATCH`. Never touch the lines already there: the Owner's ticks are on them. The Owner may tick while you write, so read the body again right before the `PATCH` and build on that copy, and after it check that every tick from that copy is still there; restore any that went missing.
 - Then add one comment with this run's counts (Words rated, Word Tags fixed, Nuance Tags fixed, items under each section), the `remaining` from the last listing, and its **Fixed, no action needed** list. That list is long, so it goes in the comment and not the body.
-- When `remaining` is 0, say in the comment that the backfill is done.
+- When `remaining` is 0, say in the comment that the backfill is done, so the Owner can turn the scheduled task off.
 - End the body and every comment with the footer your session asks for on GitHub posts.
 
 ## Applying the ticked items
