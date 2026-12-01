@@ -109,7 +109,7 @@ _Avoid_: Workout, exercise, session, run
 The Module for the Owner's Japanese vocabulary and kanji study: Claude adds and improves what is stored, either in the Claude app or by working through the Owner's Word Requests, and the Owner searches it and reviews its Cards in Nando (ADR 0018).
 
 **Word**:
-A Japanese word or Expression the Owner is learning, stored once in its kanji spelling (if it has one) with its reading, Spanish meaning, Group, Word Tags, example sentences and Word Links.
+A Japanese word or Expression the Owner is learning, stored once in its kanji spelling (if it has one) with its reading, Spanish meaning, Group, Register, Word Tags, example sentences and Word Links.
 _Avoid_: Vocabulary, entry, card, note, item
 
 **Expression**:
@@ -125,8 +125,20 @@ The one place a Word is filed. A Word that jisho.org tags N2 or N3 goes in JLPT 
 _Avoid_: Collection, deck, category, level
 
 **Word Tag**:
-A label on a Word, from a mostly fixed list, saying when or how to use it (formal, archaic, spoken…) or a fact about it (common, usually written in kana, uses a kanji outside the jōyō list, JLPT N1). Unlike a Meal Tag, some Word Tags change how the Word's Cards show it.
+A label on a Word, from a mostly fixed list, saying when or how to use it (archaic, literary, slang, honorific…) or a fact about it (common, usually written in kana, uses a kanji outside the jōyō list, JLPT N1). How spoken or written, and how casual or formal, a Word is belongs to its Register, not to Word Tags (ADR 0021). Unlike a Meal Tag, some Word Tags change how the Word's Cards show it.
 _Avoid_: Tag (alone), label, category
+
+**Register**:
+Where a Word sits on two scales, each rated by Claude in 5 steps from −2 to +2: its Medium and its Formality. It rates the sense that matches the Word's Spanish meaning, as used in modern standard Japanese. A Word not rated yet is Unrated and shows no Register (ADR 0021).
+_Avoid_: Intensity bar, nuance (that is a Nuance Tag's), politeness (that is keigo, kept as Word Tags), level
+
+**Medium**:
+The Register's scale from spoken to written: whether a Word is heard in conversation or read in documents, newspapers and books.
+_Avoid_: Mode, channel, style
+
+**Formality**:
+The Register's scale from casual to formal: how much distance or ceremony the situation has where a Word is used.
+_Avoid_: Politeness, keigo, respect, tone
 
 **Word Link**:
 A two-way connection between two Words, of one of three kinds: Synonym, Antonym or Related. Each side has its own note and Nuance Tags about the other Word. Changing one side leaves the other as it is; removing a Word Link removes both sides.
