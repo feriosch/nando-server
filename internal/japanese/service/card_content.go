@@ -136,7 +136,7 @@ func relatedEntries(related []model.CardRelated) []relatedEntry {
 
 // cardSides are what word's Card in deck shows on its front and its back.
 // The Recognition front shows the Word; the Production front its meaning,
-// Type, Word Tags, notes and Related entries, with the Kanji they share with
+// Type, Word Tags, Register, notes and Related entries, with the Kanji they share with
 // the Word masked and no notes. Both backs show everything, the Related
 // entries whole, and the Word's JLPT level.
 func cardSides(word model.CardWord, deck model.Deck) (front, back model.CardSideJSON) {
@@ -158,14 +158,14 @@ func cardSides(word model.CardWord, deck model.Deck) (front, back model.CardSide
 		Type: optional(typeLabel(word.PartsOfSpeech)), Flags: flags, Usage: usage,
 		Sentence: optional(word.Sentence), Translation: optional(word.Translation),
 		Notes: optional(cleanNotes(word.Notes)), Related: relatedJSON(entries, "", true),
-		Level: optional(word.JLPTLevel()),
+		Level: optional(word.JLPTLevel()), Register: model.ToRegisterJSON(word.Register),
 	}
 	if deck == model.Recognition {
 		return model.CardSideJSON{Word: back.Word, Flags: []string{}, Usage: []string{}, Related: []model.RelatedJSON{}}, back
 	}
 	return model.CardSideJSON{
 		Definition: back.Definition, Type: back.Type, Flags: flags, Usage: usage, Notes: back.Notes,
-		Related: relatedJSON(entries, spelling, false),
+		Related: relatedJSON(entries, spelling, false), Register: back.Register,
 	}, back
 }
 

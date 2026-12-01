@@ -59,6 +59,8 @@ type cardSideJSON struct {
 	Related     []relatedJSON `json:"related"`
 	// Level is the Word's JLPT level, on the backs only.
 	Level *string `json:"level"`
+	// Register is null on the Recognition front and for an Unrated Word.
+	Register *registerJSON `json:"register"`
 }
 
 type relatedJSON struct {

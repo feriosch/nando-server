@@ -17,12 +17,20 @@ type wordJSON struct {
 	Type      map[string]int `json:"type"`
 	Group     groupJSON      `json:"group"`
 	Tags      []string       `json:"tags"`
+	Register  *registerJSON  `json:"register"`
 	Notes     *string        `json:"notes"`
 	Sentences []sentenceJSON `json:"sentences"`
 	WordLinks []wordLinkJSON `json:"wordLinks"`
 	Hints     []hintJSON     `json:"hints"`
 	Kanji     []kanjiRowJSON `json:"kanji"`
 	Cards     []wordCardJSON `json:"cards"`
+}
+
+// registerJSON is a Word's Register: its Medium (−2 very spoken to +2 very
+// written) and its Formality (−2 very casual to +2 very formal).
+type registerJSON struct {
+	Medium    int `json:"medium"`
+	Formality int `json:"formality"`
 }
 
 // wordCardJSON is one of a Word's Cards as the Word page shows it.

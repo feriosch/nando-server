@@ -77,6 +77,7 @@ func (s *WordsService) wordJSON(ctx context.Context, word model.Word) (model.Wor
 		Type:      word.Type,
 		Group:     model.GroupJSON{Key: group.Key, Name: group.Name, ImageURL: utils.OrNull(group.ImageURL)},
 		Tags:      utils.OrEmptyList(word.Tags),
+		Register:  model.ToRegisterJSON(word.Register),
 		Notes:     utils.OrNull(word.Notes),
 		Sentences: []model.SentenceJSON{},
 		Hints:     []model.HintJSON{},
@@ -210,7 +211,9 @@ func (s *WordsService) Tools() []coremodel.Tool {
 			"a Word with no kanji spelling is stored in kana with no hiragana (a reading equal to its kana spelling counts as none). spanish is short, comma-separated senses with context in parentheses. " +
 			"type maps parts of speech (noun, suru, no_adj, na_adj, i_adj, adv, verb, adj_noun, adv_noun, counter) to the form shown: " +
 			"1 or 2 plain, 3 ～に, 4 ～と, 5 ～的, 6 ～的に, 7 ～たる, 8 ～を. group must be a stored Group's key. " +
-			"tags are Word Tags in snake_case; check japanese_list_tags first. " +
+			"tags are Word Tags in snake_case; check japanese_list_tags first. written, spoken, casual and formal aren't Word Tags: " +
+			"register rates the Word instead, medium from -2 (very spoken) to 2 (very written) and formality from -2 (very casual) to 2 (very formal), 0 neutral; " +
+			"rate every Word you add. " +
 			"Refused if a Word with the same spelling and reading is stored (another reading of a spelling is a different Word). " +
 			"Add Word Links and Hints afterwards. Answers {\"id\"}.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{` +
@@ -220,6 +223,7 @@ func (s *WordsService) Tools() []coremodel.Tool {
 			`"type":{"type":"object","additionalProperties":{"type":"integer","minimum":1,"maximum":8}},` +
 			`"group":{"type":"string","description":"A Group's key, such as jlpt_n2."},` +
 			`"tags":{"type":"array","items":{"type":"string"}},` +
+			registerSchema + `,` +
 			`"notes":{"type":"string","description":"Such as JLPT N2, or a short Spanish note."},` +
 			`"sentences":{"type":"array","items":{"type":"object","properties":{` +
 			`"sentence":{"type":"string"},"translation":{"type":"string","description":"In English."}},` +
@@ -229,14 +233,16 @@ func (s *WordsService) Tools() []coremodel.Tool {
 	}, {
 		Name: "japanese_update_word",
 		Description: "Changes only the fields given of the Word with id, leaving the rest as they are: word, hiragana, spanish, type, " +
-			"tags (the whole list), notes, sentences (the whole list). An empty hiragana makes it a kana Word; empty notes removes them. " +
+			"tags (the whole list), register, notes, sentences (the whole list). An empty hiragana makes it a kana Word; empty notes removes them. " +
+			"register rates the Word as japanese_add_word says, replacing any rating, and removes the Word Tags written, spoken, casual and formal; " +
+			"rate an Unrated Word (register null) whenever you work on it. " +
 			"Use it to improve a Word already stored, such as moving a kana Word to its kanji spelling with usually_kana. " +
 			"It never changes the Group (japanese_change_group) or Word Links and Hints (their own Tools). " +
 			"Refused if the new spelling and reading are another Word's. Answers the Word as it is now.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{` +
 			`"id":{"type":"string"},"word":{"type":"string"},"hiragana":{"type":"string"},"spanish":{"type":"string"},` +
 			`"type":{"type":"object","additionalProperties":{"type":"integer","minimum":1,"maximum":8}},` +
-			`"tags":{"type":"array","items":{"type":"string"}},"notes":{"type":"string"},` +
+			`"tags":{"type":"array","items":{"type":"string"}},` + registerSchema + `,"notes":{"type":"string"},` +
 			`"sentences":{"type":"array","items":{"type":"object","properties":{` +
 			`"sentence":{"type":"string"},"translation":{"type":"string"}},"required":["sentence","translation"]}}},` +
 			`"required":["id"]}`),
@@ -698,6 +704,13 @@ const (
 // wordTypes are the parts of speech a Word's type may have.
 var wordTypes = []string{"noun", "suru", "no_adj", "na_adj", "i_adj", "adv", "verb", "adj_noun", "adv_noun", "counter"}
 
+// registerSchema is the register property of the Tools that take one.
+const registerSchema = `"register":{"type":"object","description":"The Word's Register (ADR 0021): ` +
+	`where it sits from spoken to written, and from casual to formal, for the sense in its Spanish meaning.",` +
+	`"properties":{"medium":{"type":"integer","minimum":-2,"maximum":2,"description":"-2 very spoken, -1 spoken, 0 neutral, 1 written, 2 very written."},` +
+	`"formality":{"type":"integer","minimum":-2,"maximum":2,"description":"-2 very casual, -1 casual, 0 neutral, 1 formal, 2 very formal."}},` +
+	`"required":["medium","formality"]}`
+
 // snakeCase is a tag's form: lowercase English words joined by _.
 var snakeCase = regexp.MustCompile(`^[a-z0-9]+(_[a-z0-9]+)*$`)
 
@@ -721,8 +734,13 @@ func (s *WordsService) checkNewWord(ctx context.Context, fields model.WordBody) 
 	if word.Type, err = checkType(fields.Type); err != nil {
 		return word, err
 	}
-	if word.Tags, err = checkTags(fields.Tags, "Word Tag"); err != nil {
+	if word.Tags, err = checkWordTags(fields.Tags); err != nil {
 		return word, err
+	}
+	if fields.Register != nil {
+		if word.Register, err = checkRegister(*fields.Register); err != nil {
+			return word, err
+		}
 	}
 	if word.Notes, err = checkNotes(fields.Notes); err != nil {
 		return word, err
@@ -792,6 +810,33 @@ func checkType(partsOfSpeech map[string]int) (map[string]int, error) {
 	return partsOfSpeech, nil
 }
 
+// registerTags are the Word Tags a Word's Register replaced (ADR 0021). They
+// stay Nuance Tags, which say how one Word differs from another.
+var registerTags = []string{"written", "spoken", "casual", "formal"}
+
+// checkWordTags checks Word Tags, which are never one of registerTags.
+func checkWordTags(tags []string) ([]string, error) {
+	tags, err := checkTags(tags, "Word Tag")
+	if err != nil {
+		return nil, err
+	}
+	for _, tag := range tags {
+		if slices.Contains(registerTags, tag) {
+			return nil, fmt.Errorf("%s isn't a Word Tag any more: rate how spoken or written, and how casual or formal, "+
+				"the Word is with its register (medium and formality, each from -2 to 2)", tag)
+		}
+	}
+	return tags, nil
+}
+
+// withoutRegisterTags is tags without registerTags, which a Word loses once
+// it is rated.
+func withoutRegisterTags(tags []string) []string {
+	return slices.DeleteFunc(slices.Clone(utils.OrEmptyList(tags)), func(tag string) bool {
+		return slices.Contains(registerTags, tag)
+	})
+}
+
 // checkTags checks Word Tags or Nuance Tags, as kind names them.
 func checkTags(tags []string, kind string) ([]string, error) {
 	tags = utils.OrEmptyList(tags)
@@ -804,6 +849,20 @@ func checkTags(tags []string, kind string) ([]string, error) {
 		}
 	}
 	return tags, nil
+}
+
+// checkRegister checks a Register as sent: both ratings, each a step from
+// −2 to +2.
+func checkRegister(sent model.RegisterJSON) (*model.Register, error) {
+	if sent.Medium == nil || sent.Formality == nil {
+		return nil, errors.New("register needs both medium and formality, each from -2 to 2")
+	}
+	for name, step := range map[string]int{"medium": *sent.Medium, "formality": *sent.Formality} {
+		if step < -2 || step > 2 {
+			return nil, fmt.Errorf("register's %s is %d; each rating is a step from -2 to 2", name, step)
+		}
+	}
+	return &model.Register{Medium: *sent.Medium, Formality: *sent.Formality}, nil
 }
 
 // readingOf is the reading a Word spelled spelling is stored with: a Word
@@ -840,7 +899,7 @@ func checkSentences(sent []model.SentenceJSON) ([]model.Sentence, error) {
 }
 
 // updatableFields are the fields japanese_update_word changes.
-var updatableFields = []string{"word", "hiragana", "spanish", "type", "tags", "notes", "sentences"}
+var updatableFields = []string{"word", "hiragana", "spanish", "type", "tags", "register", "notes", "sentences"}
 
 // updateWordTool answers japanese_update_word with the Word as it is now.
 func (s *WordsService) updateWordTool(ctx context.Context, arguments json.RawMessage) (any, error) {
@@ -934,11 +993,25 @@ func checkChanges(sentFields map[string]json.RawMessage, body model.WordBody, st
 		}
 	}
 	if isSent(sentFields, "tags") {
-		tags, err := checkTags(body.Tags, "Word Tag")
+		tags, err := checkWordTags(body.Tags)
 		if err != nil {
 			return changes, err
 		}
 		changes.Tags = &tags
+	}
+	if isSent(sentFields, "register") {
+		// null is sent but has no ratings: no Tool makes a Word Unrated again.
+		if body.Register == nil {
+			return changes, errors.New("register needs both medium and formality; a rated Word can't be made Unrated again")
+		}
+		if changes.Register, err = checkRegister(*body.Register); err != nil {
+			return changes, err
+		}
+		if changes.Tags == nil {
+			if kept := withoutRegisterTags(stored.Tags); len(kept) != len(stored.Tags) {
+				changes.Tags = &kept
+			}
+		}
 	}
 	if isSent(sentFields, "sentences") {
 		sentences, err := checkSentences(body.Sentences)

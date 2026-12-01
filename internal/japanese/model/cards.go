@@ -129,6 +129,10 @@ type CardSideJSON struct {
 	// Level is the Word's JLPT level, "N3", "N2" or "N1", on the backs
 	// only: null on the fronts.
 	Level *string `json:"level"`
+	// Register is the Word's, on both backs and the Production front: null
+	// on the Recognition front, which is the Word alone, and while the Word
+	// is Unrated.
+	Register *RegisterJSON `json:"register"`
 }
 
 // WordCardJSON is one of a Word's Cards as the Word page and
