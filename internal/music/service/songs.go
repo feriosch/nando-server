@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"regexp"
 	"slices"
@@ -25,14 +26,16 @@ import (
 // SongsService handles the Songs. Every change to a Song goes through it.
 type SongsService struct {
 	songs model.SongsRepository
+	// hunts are the Song Hunts a Song suggested in one joins.
+	hunts *HuntsService
 	core  coremodel.CoreService
 	// spotify is told of every Song change, to keep the playlists matching.
 	spotify *SpotifyService
 }
 
 // NewSongs returns the SongsService.
-func NewSongs(songs model.SongsRepository, core coremodel.CoreService, spotify *SpotifyService) *SongsService {
-	return &SongsService{songs: songs, core: core, spotify: spotify}
+func NewSongs(songs model.SongsRepository, hunts *HuntsService, core coremodel.CoreService, spotify *SpotifyService) *SongsService {
+	return &SongsService{songs: songs, hunts: hunts, core: core, spotify: spotify}
 }
 
 // Tools are what the SongsService offers Connectors: adding, reading,
@@ -44,9 +47,11 @@ func (s *SongsService) Tools() []coremodel.Tool {
 		Description: "Adds a Song, with your Song Notes about it: never its lyrics. progress is suggested (the default), " +
 			"for a Song you suggest, or learning, for one the Owner asked for themselves. A Suggested Song in en or ja " +
 			"must be on DAM or JOYSOUND. A Song Nando has already, matched by title and artist whatever their case, width " +
-			"or punctuation, is refused with its id and Progress. Answers the Song.",
+			"or punctuation, is refused with its id and Progress. huntId, the Song Hunt you suggest it in, from " +
+			"music_start_hunt: the Song joins that Hunt. Answers the Song.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{` + songFieldsSchema + `,` +
-			`"progress":{"type":"string","enum":["suggested","learning"]}},` +
+			`"progress":{"type":"string","enum":["suggested","learning"]},` +
+			`"huntId":{"type":"string","description":"The unfinished Song Hunt that suggests the Song; only with progress suggested."}},` +
 			`"required":["title","artist","language","kind","crowd","notes"]}`),
 		Handle: s.addSongTool,
 	}, {
@@ -261,8 +266,29 @@ func (s *SongsService) addSongTool(ctx context.Context, arguments json.RawMessag
 	}
 	song.Title, song.Artist = strings.TrimSpace(song.Title), strings.TrimSpace(song.Artist)
 	song.TitleReading = strings.TrimSpace(song.TitleReading)
+	if args.HuntID != nil {
+		if song.Progress != model.Suggested {
+			return nil, utils.Refusal{Message: "huntId is only for a Song suggested in a Song Hunt, whose progress is suggested"}
+		}
+		if _, err := s.hunts.openHunt(ctx, *args.HuntID); err != nil {
+			return nil, err
+		}
+		song.HuntID = args.HuntID
+	}
 	song, err := s.add(ctx, song)
-	return toSongJSON(song, true), err
+	if err != nil {
+		return nil, err
+	}
+	if song.HuntID != nil {
+		// A Hunt finished in the moment since openHunt keeps its Songs as
+		// they were: the Song still names it. The Song is saved already, so
+		// failing to list it in the Hunt is only logged: an error would have
+		// the run add it again, and be refused as a duplicate.
+		if err := s.hunts.hunts.AddSong(ctx, *song.HuntID, song.ID); err != nil && !errors.Is(err, coreutils.ErrNotFound) {
+			log.Printf("music: list Song %s in Song Hunt %s: %v", song.ID, *song.HuntID, err)
+		}
+	}
+	return toSongJSON(song, true), nil
 }
 
 // add adds song, Suggested from a Song Hunt or Learning from the Owner, and

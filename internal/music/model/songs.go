@@ -90,7 +90,8 @@ type Song struct {
 	// Skip is why the Owner skipped the Song, only while it is Skipped.
 	Skip   *Skip  `bson:"skip"`
 	Source Source `bson:"source"`
-	// HuntID is the Song Hunt that suggested the Song, or nil.
+	// HuntID is the Song Hunt that suggested the Song, or nil for one the
+	// Owner added, or suggested before Song Hunts came.
 	HuntID  *string   `bson:"huntId"`
 	AddedAt time.Time `bson:"addedAt"`
 	// ProgressAt is when the Progress last changed.
@@ -191,6 +192,9 @@ type SongsRepository interface {
 	// CountByProgress returns how many Songs are at each Progress, leaving
 	// out a Progress no Song is at.
 	CountByProgress(ctx context.Context) (map[Progress]int, error)
+	// MarkAsked sets skip.askedAt to at on each Skipped Song of ids not asked
+	// about yet, leaving the rest of the Song as it is saved.
+	MarkAsked(ctx context.Context, ids []string, at time.Time) error
 	// Delete removes the Song with id, or returns Core's utils.ErrNotFound.
 	Delete(ctx context.Context, id string) error
 }
@@ -261,8 +265,9 @@ type HomeCardJSON struct {
 	Learning  int `json:"learning"`
 	// Karaoke counts the Chorus and Full Songs.
 	Karaoke int `json:"karaoke"`
-	// NextHunt is null until Song Hunts come.
-	NextHunt any `json:"nextHunt"`
+	// NextHunt is when Nando next asks for a Song Hunt, or nil while Song
+	// Hunts are off or held back.
+	NextHunt *time.Time `json:"nextHunt"`
 }
 
 // SkipJSON is why the Owner skipped a Song.
@@ -284,6 +289,8 @@ type AddSongJSON struct {
 	Links        *LinksJSON `json:"links"`
 	Notes        *NotesJSON `json:"notes"`
 	Progress     *Progress  `json:"progress"`
+	// HuntID is the open Song Hunt that suggests the Song, or nil.
+	HuntID *string `json:"huntId"`
 }
 
 // UpdateSongJSON is what music_update_song is sent: the id of the Song, and

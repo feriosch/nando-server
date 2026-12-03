@@ -25,6 +25,7 @@ type Module struct {
 	settings *service.SettingsService
 	songs    *service.SongsService
 	spotify  *service.SpotifyService
+	hunts    *service.HuntsService
 }
 
 // Config is what the Module needs besides its database and Core.
@@ -50,6 +51,10 @@ func NewMusicModule(ctx context.Context, db *mongo.Database, core coremodel.Core
 	if err != nil {
 		return nil, err
 	}
+	hunts, err := repository.NewHunts(ctx, db)
+	if err != nil {
+		return nil, err
+	}
 	states, err := repository.NewSpotifyStates(ctx, db)
 	if err != nil {
 		return nil, err
@@ -66,10 +71,13 @@ func NewMusicModule(ctx context.Context, db *mongo.Database, core coremodel.Core
 		AccountsURL: cfg.SpotifyAccountsURL, APIURL: cfg.SpotifyAPIURL,
 		RedirectURL: cfg.RedirectURL, WebURL: cfg.WebURL,
 	})
+	settings := service.NewSettings(repository.NewSettings(db), spotifyRepo, core)
+	huntsService := service.NewHunts(hunts, settings, songs, core)
 	return &Module{
-		settings: service.NewSettings(repository.NewSettings(db), spotifyRepo, core),
-		songs:    service.NewSongs(songs, core, spotify),
+		settings: settings,
+		songs:    service.NewSongs(songs, huntsService, core, spotify),
 		spotify:  spotify,
+		hunts:    huntsService,
 	}, nil
 }
 
@@ -96,6 +104,12 @@ func (m *Module) TickJob() coremodel.TickJob {
 	return m.spotify
 }
 
+// NotificationProvider is what the Module tells Core to send: the asks for
+// Song Hunts, in the Music chat, for Core.AddNotificationProvider.
+func (m *Module) NotificationProvider() coremodel.NotificationProvider {
+	return m.hunts
+}
+
 // Assistant is the Module's Assistant, for Core to receive the Owner's
 // messages to it in the Messenger (ADR 0008, ADR 0022).
 func (m *Module) Assistant() coremodel.Assistant {
@@ -114,9 +128,9 @@ type toolProvider struct{ m *Module }
 // ToolsDescription says what the Module's Tools let a Connector do, for the
 // consent page.
 func (p toolProvider) ToolsDescription() string {
-	return "read and change your Music settings, add, change and delete your Songs, and sync your Spotify playlists"
+	return "read and change your Music settings, add, change and delete your Songs, run Song Hunts, and sync your Spotify playlists"
 }
 
 func (p toolProvider) Tools() []coremodel.Tool {
-	return slices.Concat(p.m.settings.Tools(), p.m.songs.Tools(), p.m.spotify.Tools())
+	return slices.Concat(p.m.settings.Tools(), p.m.songs.Tools(), p.m.spotify.Tools(), p.m.hunts.Tools())
 }

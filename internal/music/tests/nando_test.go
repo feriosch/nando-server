@@ -20,6 +20,7 @@ import (
 	"github.com/feriosch/nando-server/internal/testmongo"
 	"github.com/feriosch/nando-server/internal/testpasskey"
 	"github.com/feriosch/nando-server/internal/testtelegram"
+	"github.com/feriosch/nando-server/internal/testtrigger"
 )
 
 const (
@@ -52,6 +53,9 @@ type nando struct {
 	core     *core.Core
 	handler  http.Handler
 	telegram *testtelegram.Telegram
+	// trigger is the fake API trigger of the Assistants' scheduled task,
+	// which a Notification that asks for work fires to wake a run.
+	trigger *testtrigger.Trigger
 }
 
 func newNando(t *testing.T) *nando {
@@ -84,6 +88,7 @@ func newNandoOn(t *testing.T, mongoURI string, cfg music.Config) *nando {
 	}
 	t.Cleanup(func() { _ = client.Disconnect(context.Background()) })
 	telegram := testtelegram.New(t)
+	trigger := testtrigger.New(t)
 	// Real time to start with: go-webauthn checks its ceremony timeouts against it.
 	clk := &clock{now: time.Now()}
 	c, err := core.New(context.Background(), client.Database("core"), core.Config{
@@ -93,7 +98,9 @@ func newNandoOn(t *testing.T, mongoURI string, cfg music.Config) *nando {
 		VerifySchedulerToken: func(context.Context, string) error { return nil },
 		Messenger: core.MessengerConfig{
 			TelegramURL: telegram.URL, OwnerID: ownerTelegramID, WebhookSecret: webhookSecret,
-			BotTokens: map[string]string{"core": "111:core-bot", "music": musicBotToken},
+			BotTokens:    map[string]string{"core": "111:core-bot", "music": musicBotToken},
+			TriggerURL:   trigger.URL,
+			TriggerToken: testtrigger.Token,
 		},
 	})
 	if err != nil {
@@ -109,6 +116,7 @@ func newNandoOn(t *testing.T, mongoURI string, cfg music.Config) *nando {
 	c.AddAssistant(m.Assistant())
 	c.AddToolProvider(m.ToolProvider())
 	c.AddTickJob(m.TickJob())
+	c.AddNotificationProvider(m.NotificationProvider())
 	return &nando{
 		t:        t,
 		mongoURI: mongoURI,
@@ -122,6 +130,7 @@ func newNandoOn(t *testing.T, mongoURI string, cfg music.Config) *nando {
 			Modules:        []server.Module{m},
 		}),
 		telegram: telegram,
+		trigger:  trigger,
 	}
 }
 

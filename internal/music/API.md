@@ -19,6 +19,7 @@ One document:
     "text": "Likes big choruses; skips slow ballads.",
     "updatedAt": "2026-12-03T12:00:00Z"
   },
+  "songHunt": {"enabled": false, "cadence": "weekly", "weekday": "thursday", "time": "20:00"},
   "spotify": {
     "connected": true,
     "connectedAt": "2026-12-03T12:00:00Z",
@@ -32,6 +33,11 @@ One document:
   - `languages`: a whole percentage for English (`en`), Japanese (`ja`) and Spanish (`es`), each 0 to 100, adding up to 100: 40, 40 and 20 until changed. A save that sends them replaces all three, and a language left out is 0.
   - `classicShare`: the Classic percentage, 0 to 100, Trending being the rest: 70 until changed.
 - `tasteProfile`: the Music Assistant's summary of what the Owner likes and doesn't in music, read by every Song Hunt. `text` is at most 4,000 characters, empty until written. `updatedAt` is when the text last changed, `null` until it first does: Nando sets it, and a save that sends the same text leaves it.
+- `songHunt`: whether, and when, Nando asks the Music Assistant for a [Song Hunt](#song-hunts). Off until the Owner has the Assistant turn it on.
+  - `enabled`: `false` until changed.
+  - `cadence`: `weekly` (the default) or `fortnightly`, which skips the week after a finished Song Hunt.
+  - `weekday`: a weekday's lowercase name, `thursday` until changed. `time`: `HH:MM` on the hour or half hour in the Owner Time Zone, `20:00` until changed.
+  - A save that sends `songHunt` changes only the fields it gives, and must give at least one.
 - `spotify`: how Nando stands with the Owner's Spotify (see [Spotify](#spotify)), which only connecting and disconnecting change: a save never takes it. It never carries a token.
   - `connected`: whether Nando holds the Owner's Spotify tokens. `connectedAt`: when the Owner last connected, `null` while not connected.
   - `lastSync`: how the last [Playlist Sync](#the-playlist-sync) went, `null` before the first: when it ran (`at`), whether it went well (`ok`), and why not (`error`, `""` when it did).
@@ -86,7 +92,7 @@ A Song is a song the Owner may learn to sing at karaoke. Its Song Notes are the 
   - `skip`, only while Skipped, else `null`: `reason`, the Skip Reason (`not_my_vibe`, `too_hard`, `nobody_sings` or `other`), or `null` when the Owner skipped without one; `note`, what the Owner said about an *other* Skip, `""` for none; and `askedAt`, when the Music Assistant asked about it, `null` until it does.
   - The Music Assistant moves a Song to `skipped` only with a Skip Reason; the Owner's Skip tap may leave it out. Leaving `skipped` clears `skip`.
   - A change to a Song is saved only while its Progress is still the one it was read at, so a Tool and a tap at the same moment never undo each other: the later one is refused, and changes nothing. A tap saves only the Progress and what moves with it, so a Tool's change to the Song's other fields meanwhile is kept.
-- `source`: `hunt` for a Song the Music Assistant suggested, or `owner` for one the Owner asked for. `huntId` is the Song Hunt that suggested it, `null` until Song Hunts come.
+- `source`: `hunt` for a Song the Music Assistant suggested, or `owner` for one the Owner asked for. `huntId` is the [Song Hunt](#song-hunts) that suggested it, `null` for one the Owner asked for, or one suggested outside a Song Hunt.
 - `addedAt`; `progressAt`, when the Progress last changed; and `decidedAt`, when the Song first left Suggested, `null` until it does: set once, however the Progress moves after.
 - **No duplicates**: two Songs never share a title and artist, compared in NFKC, in lower case, and without punctuation, symbols (such as `~` and `♪`) or spaces. Adding or changing a Song to one Nando has already is refused with that Song's `id` and Progress.
 
@@ -103,10 +109,10 @@ Nando never holds a Song's lyrics.
 `200`: the Music Home Card.
 
 ```json
-{"suggested": 4, "learning": 2, "karaoke": 18, "nextHunt": null}
+{"suggested": 4, "learning": 2, "karaoke": 18, "nextHunt": "2026-12-10T11:00:00Z"}
 ```
 
-How many Songs are `suggested` (in the Inbox) and `learning`, and how many are in the Karaoke List (`chorus` and `full`). `nextHunt` is `null` until Song Hunts come.
+How many Songs are `suggested` (in the Inbox) and `learning`, and how many are in the Karaoke List (`chorus` and `full`). `nextHunt` is when Nando next asks for a [Song Hunt](#the-ask), an RFC 3339 time in UTC, by the ask's rules as things stand now: `null` while Song Hunts are off, or while Learning holds them back.
 
 ### A Song's summary
 
@@ -214,6 +220,51 @@ Forgets the tokens: no sync runs until the Owner connects again. The playlists s
   - a `429` is tried once more after its `Retry-After`, if that is at most 30 seconds; else the sync gives up until the next one;
   - any other answer names its status and request. No error carries a token.
 
+## Song Hunts
+
+A Song Hunt is one pass in which the Music Assistant finds new Songs and adds them as Suggested, with their Song Notes. The first is the Starter Hunt, about 20 essential Classics; after it, 3 to 5 Songs a Hunt.
+
+### The ask
+
+Nando asks for a Song Hunt with a Notification that asks for work in the Music chat ([ADR 0009](../../docs/adr/0009-gmail-for-the-core-assistant.md)), as Travel asks for its Weekly Fare Check: titled "🎤 Song Hunt", at `songHunt`'s `weekday` and `time` in the Owner Time Zone, at most once a week, waiting in the Music Talk and waking a run of the Assistants' scheduled task. It isn't asked:
+
+- while `songHunt.enabled` is `false`;
+- when the `cadence` is `fortnightly` and a Song Hunt finished, not as failed, in the 13 days before;
+- when the Songs at `learning` number at least 1.5 times the `learningLimit`, rounded up: the Owner has more than enough to learn.
+
+The Owner may also ask for a Song Hunt in the chat, at any time.
+
+### The record
+
+Each Song Hunt leaves a record in `song_hunts`, so the next reads from the last:
+
+```json
+{
+  "id": "6650c0ffee0000000000beef",
+  "kind": "scheduled",
+  "starter": false,
+  "startedAt": "2026-12-03T11:00:00Z",
+  "finishedAt": "2026-12-03T11:20:00Z",
+  "failed": false,
+  "plan": {"min": 3, "max": 5, "onlyBothClassics": false},
+  "songIds": ["6650c0ffee0000000000abcd"],
+  "summary": "Three made-up Classics, one for both Crowds.",
+  "errors": [],
+  "askedOther": []
+}
+```
+
+- `kind`: `scheduled`, for Nando's ask, or `asked`, for one the Owner asked for in the chat.
+- `starter`: whether it is the Starter Hunt: no Song Hunt had finished with at least one Song when it started.
+- `plan`, how many Songs Nando told it to bring, `min` to `max`:
+  - 18 to 22 for the Starter Hunt;
+  - else 3 to 5;
+  - else, when the Songs at `learning` have reached the `learningLimit`, 1 to 2 with `onlyBothClassics`: Classics for the `both` Crowd only.
+- `songIds`: the Songs it added, in order, with `music_add_song`'s `huntId`.
+- `finishedAt`, `null` until it finishes. `summary`, `errors` and `askedOther` (the Songs Skipped as *other* the run asked the Owner about) are what `music_finish_hunt` sent.
+- `failed`: a Song Hunt never finished, closed when another started 2 hours or more after it, with `finishedAt` set then and why among its `errors`. A failed Hunt never counts as finished.
+- At most one Song Hunt is unfinished at a time. A start within 2 hours of an unfinished one is refused.
+
 ## Tools
 
 Each Tool answers JSON. A Tool refuses what it can't do with a message saying why, and changes nothing.
@@ -225,15 +276,45 @@ Each Tool answers JSON. A Tool refuses what it can't do with a message saying wh
 | `music_get_settings` | none | Answers the settings |
 | `music_get_song` | `id` | Answers the [Song](#songs), with its Song Notes |
 | `music_list_songs` | `progress` (a list), `language`, `crowd`, `kind`, `query`, `limit` | Answers `{songs: [...]}`: summaries of the Songs without their `notes`, newest Progress first. Each filter given narrows the list: `progress` to any of its values, and `query` to the Songs with it in the title, its reading or the artist, whatever its case. At most `limit`, 1 to 200, 50 by default |
+| `music_list_hunts` | `limit` | Answers `{hunts: [...]}`: the latest [Song Hunts](#the-record)' records, newest first, so the Music Assistant reads what it did. At most `limit`, 1 to 50, 10 by default |
 
 ### Write
 
 | Tool | Arguments | What it does |
 | --- | --- | --- |
-| `music_save_settings` | `learningLimit`; `mixTargets` `{languages, classicShare}`; `tasteProfile` `{text}` | Changes the settings. Only the fields sent change, within `mixTargets` too, and at least one must come. Refuses the whole save if any field is wrong or not a setting. Answers the settings |
-| `music_add_song` | the [Song](#songs)'s `title`, `titleReading`, `artist`, `language`, `kind`, `crowd`, `karaoke`, `links` and `notes`; `progress` | Adds a Song. `progress` is `suggested` (the default), with `source: hunt`, or `learning`, with `source: owner`, decided now. Refuses a duplicate with the Song kept's `id` and Progress, and anything that breaks a rule of Songs. Answers the Song |
+| `music_save_settings` | `learningLimit`; `mixTargets` `{languages, classicShare}`; `tasteProfile` `{text}`; `songHunt` `{enabled, cadence, weekday, time}` | Changes the settings. Only the fields sent change, within `mixTargets` too, and at least one must come. Refuses the whole save if any field is wrong or not a setting. Answers the settings |
+| `music_add_song` | the [Song](#songs)'s `title`, `titleReading`, `artist`, `language`, `kind`, `crowd`, `karaoke`, `links` and `notes`; `progress`; `huntId` | Adds a Song. `progress` is `suggested` (the default), with `source: hunt`, or `learning`, with `source: owner`, decided now. With `huntId`, only `suggested`: the Song's `huntId` is that Song Hunt, and it joins the Hunt's `songIds`; a finished or unknown Hunt is refused. Refuses a duplicate with the Song kept's `id` and Progress, and anything that breaks a rule of Songs. Answers the Song |
 | `music_update_song` | `id`; the fields that change; `progress`; `skip` `{reason, note}` | Changes the Song. Within `karaoke` and `links` only the fields sent change, a link sent as `""` taken out; `notes` are replaced whole. Moving to `skipped` takes `skip.reason`, and moving away clears `skip`; `skip` is refused for a Song not Skipped. Refuses the whole change if any field is wrong, or if the Song's Progress changed since it was read, by a tap in the web app. Answers the Song |
+| `music_start_hunt` | `kind` (`scheduled` or `asked`) | Starts a [Song Hunt](#song-hunts), first closing as failed an unfinished one 2 hours old or more; refuses while a younger one is unfinished. Answers what the run reads: see [below](#music_start_hunt) |
+| `music_finish_hunt` | `id`, `summary`, `errors`, `askedOther` | Finishes the unfinished Song Hunt `id`. `askedOther` are the ids of the Songs Skipped as *other* the run asked the Owner about, each one of the start's `otherSkips`: their `skip.askedAt` is set to now, so they are never asked about again; an answer is kept through `music_update_song`'s `skip.note`. Refuses a finished or unknown Hunt, and an `askedOther` id that isn't a Song Skipped as *other* never asked about. Answers the Hunt |
 | `music_sync_playlists` | none | Runs a [Playlist Sync](#the-playlist-sync) now, and answers `lastSync` `{at, ok, error}`. Refuses while Nando has no Spotify app, or isn't connected |
+
+#### `music_start_hunt`
+
+```json
+{
+  "id": "6650c0ffee0000000000beef",
+  "starter": false,
+  "lastFinished": {"id": "6650c0ffee0000000000feed", "kind": "scheduled", "...": "..."},
+  "plan": {"min": 3, "max": 5, "onlyBothClassics": false},
+  "learning": 3,
+  "learningLimit": 15,
+  "mix": {
+    "targets": {"languages": {"en": 40, "ja": 40, "es": 20}, "classicShare": 70},
+    "kept": {"en": 10, "ja": 6, "es": 2, "classic": 14, "trending": 4}
+  },
+  "tasteProfile": "Likes big choruses; skips slow ballads.",
+  "otherSkips": [{"id": "6650c0ffee0000000000abcd", "title": "夜明けの作り話", "artist": "架空バンド"}]
+}
+```
+
+- `id`: the new Song Hunt's, for `music_add_song`'s `huntId` and `music_finish_hunt`.
+- `starter` and `plan`: as the [record](#the-record) keeps them.
+- `lastFinished`: the [record](#the-record) of the Song Hunt that finished last, not as failed, or `null`.
+- `learning`: how many Songs are at `learning`; `learningLimit`, the setting.
+- `mix`: the Mix Targets, and `kept`, how many Songs at `learning`, `chorus` or `full` there are in each language and of each kind, `0` for none.
+- `tasteProfile`: the Taste Profile's text.
+- `otherSkips`: the Songs Skipped as *other* never asked about (`skip.askedAt` `null`), the longest Skipped first, for the run to ask the Owner what put them off.
 
 ### Destructive (`destructiveHint`)
 
@@ -243,4 +324,4 @@ Each Tool answers JSON. A Tool refuses what it can't do with a message saying wh
 
 ## Database
 
-The `music` database holds `settings`, one document, which also holds the Spotify tokens and the playlists' IDs under `spotify`; `songs`, with a unique index on each Song's normalized title and artist (`key`) and one on `progressAt`; and `spotify_states`, the hash of each connect's `state`, which MongoDB deletes once it expires.
+The `music` database holds `settings`, one document, which also holds the Spotify tokens and the playlists' IDs under `spotify`; `songs`, with a unique index on each Song's normalized title and artist (`key`) and one on `progressAt`; `song_hunts`, the [Song Hunts](#the-record), with a unique index that keeps at most one unfinished (`open`); and `spotify_states`, the hash of each connect's `state`, which MongoDB deletes once it expires.

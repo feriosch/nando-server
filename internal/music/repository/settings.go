@@ -24,8 +24,10 @@ type settings struct {
 	collection *mongo.Collection
 }
 
+// Find starts from the defaults, so a setting added after the document was
+// saved, such as songHunt, reads as its default.
 func (r settings) Find(ctx context.Context) (model.Settings, error) {
-	var s model.Settings
+	s := model.DefaultSettings()
 	err := r.collection.FindOne(ctx, bson.D{{Key: "_id", Value: settingsID}}).Decode(&s)
 	return s, utils.NotFound(err)
 }
@@ -44,5 +46,6 @@ func settingsFields(s model.Settings) bson.D {
 		{Key: "learningLimit", Value: s.LearningLimit},
 		{Key: "mixTargets", Value: s.MixTargets},
 		{Key: "tasteProfile", Value: s.TasteProfile},
+		{Key: "songHunt", Value: s.SongHunt},
 	}
 }
