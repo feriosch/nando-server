@@ -23,6 +23,7 @@ import (
 // and Core's service.
 type Module struct {
 	settings *service.SettingsService
+	songs    *service.SongsService
 }
 
 // Config is what the Module needs besides its database and Core.
@@ -31,7 +32,14 @@ type Config struct{}
 // NewMusicModule returns the Music Module reading and writing its own data
 // through db and asking Core for Core's data through core.
 func NewMusicModule(ctx context.Context, db *mongo.Database, core coremodel.CoreService, cfg Config) (*Module, error) {
-	return &Module{settings: service.NewSettings(repository.NewSettings(db), core)}, nil
+	songs, err := repository.NewSongs(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	return &Module{
+		settings: service.NewSettings(repository.NewSettings(db), core),
+		songs:    service.NewSongs(songs, core),
+	}, nil
 }
 
 // Routes adds the Module's routes to mux, all under /api/music/: the web
@@ -58,9 +66,9 @@ type toolProvider struct{ m *Module }
 // ToolsDescription says what the Module's Tools let a Connector do, for the
 // consent page.
 func (p toolProvider) ToolsDescription() string {
-	return "read and change your Music settings"
+	return "read and change your Music settings, and add, change and delete your Songs"
 }
 
 func (p toolProvider) Tools() []coremodel.Tool {
-	return slices.Concat(p.m.settings.Tools())
+	return slices.Concat(p.m.settings.Tools(), p.m.songs.Tools())
 }
