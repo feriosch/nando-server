@@ -27,7 +27,8 @@ import (
 // are.
 type SpotifyConfig struct {
 	// ClientID and ClientSecret are the Spotify app's: without either,
-	// connecting is refused and no Playlist Sync runs.
+	// connecting sends the Owner back to ?spotify=failed and no Playlist Sync
+	// runs.
 	ClientID, ClientSecret string
 	// AccountsURL is Spotify's accounts service and APIURL its Web API.
 	AccountsURL, APIURL string
@@ -124,7 +125,13 @@ func (s *SpotifyService) connect(w http.ResponseWriter, r *http.Request) {
 // connect when the server has no Spotify app yet. Both routes are page
 // navigations, so an error page would strand them outside Nando.
 func (s *SpotifyService) notSetUp(w http.ResponseWriter, r *http.Request) {
-	log.Printf("connect Spotify: the server has no Spotify app (SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET)")
+	s.connectFailed(w, r, "the server has no Spotify app (SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET)")
+}
+
+// connectFailed logs why connecting Spotify failed and sends the Owner back
+// to Music's Settings Section as a failed connect.
+func (s *SpotifyService) connectFailed(w http.ResponseWriter, r *http.Request, why string) {
+	log.Printf("connect Spotify: %s", why)
 	http.Redirect(w, r, s.cfg.WebURL+"/settings?spotify=failed", http.StatusFound)
 }
 
@@ -138,10 +145,7 @@ func (s *SpotifyService) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, query := r.Context(), r.URL.Query()
-	failed := func(why string) {
-		log.Printf("connect Spotify: %s", why)
-		http.Redirect(w, r, s.cfg.WebURL+"/settings?spotify=failed", http.StatusFound)
-	}
+	failed := func(why string) { s.connectFailed(w, r, why) }
 	// Taken whatever else the query says, so it is never used twice.
 	kept, err := s.states.Take(ctx, hashOf(query.Get("state")), s.core.Now())
 	switch {
