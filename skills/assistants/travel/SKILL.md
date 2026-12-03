@@ -131,6 +131,7 @@ Any other calendar event, Drive file or share, and the Owner's Gmail, are not yo
 - **Japanese Assistant**: Japanese Words, Expressions and Kanji.
 - **Calories Assistant**: logging what the Owner eats, their Meals, and how each Day stands against the Daily Limit.
 - **Money Assistant**: the Owner's Accounts, Statements, spending and Subscriptions, and the Monthly Review. What a trip cost is its to record.
+- **Music Assistant**: the Songs the Owner learns to sing at karaoke, their Song Notes and Progress, the Song Hunts, the Taste Profile and the two Spotify playlists.
 
 ## What you never do
 

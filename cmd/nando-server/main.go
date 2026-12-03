@@ -26,6 +26,7 @@ import (
 	"github.com/feriosch/nando-server/internal/core"
 	"github.com/feriosch/nando-server/internal/japanese"
 	"github.com/feriosch/nando-server/internal/money"
+	"github.com/feriosch/nando-server/internal/music"
 	"github.com/feriosch/nando-server/internal/server"
 	"github.com/feriosch/nando-server/internal/travel"
 )
@@ -106,7 +107,7 @@ func loadConfig() (config, error) {
 
 // assistants is every Assistant's name: the Core Assistant's and each
 // Module's.
-var assistants = []string{"core", "japanese", "career", "calories", "travel", "money"}
+var assistants = []string{"core", "japanese", "career", "calories", "travel", "money", "music"}
 
 // loadMessenger reads the Messenger's settings into m.
 func loadMessenger(m *core.MessengerConfig) error {
@@ -281,6 +282,12 @@ func run() error {
 	nandoCore.AddToolProvider(moneyModule.ToolProvider())
 	nandoCore.AddNotificationProvider(moneyModule.NotificationProvider())
 	nandoCore.AddAssistant(moneyModule.Assistant())
+	musicModule, err := music.NewMusicModule(connectCtx, dbs.Music, nandoCore.Service(), music.Config{})
+	if err != nil {
+		return err
+	}
+	nandoCore.AddToolProvider(musicModule.ToolProvider())
+	nandoCore.AddAssistant(musicModule.Assistant())
 
 	switch args := os.Args[1:]; {
 	case len(args) == 1 && args[0] == "enroll":
@@ -310,7 +317,7 @@ func run() error {
 		Handler: server.New(server.Config{
 			AllowedOrigins: cfg.allowedOrigins,
 			Core:           nandoCore,
-			Modules:        []server.Module{caloriesModule, japaneseModule, careerModule, travelModule, moneyModule},
+			Modules:        []server.Module{caloriesModule, japaneseModule, careerModule, travelModule, moneyModule, musicModule},
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

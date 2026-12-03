@@ -65,6 +65,7 @@ You may **read** anything in Nando, the calendar and the Owner's Gmail (a Recrui
 - **Calories Assistant**: logging what the Owner eats, their Meals, and how each Day stands against the Daily Limit.
 - **Travel Assistant**: the Owner's Trips and the flight prices it watches for them. A trip for an interview is yours to put on the calendar.
 - **Money Assistant**: the Owner's Accounts, Statements, spending and Subscriptions, and the Monthly Review.
+- **Music Assistant**: the Songs the Owner learns to sing at karaoke, their Song Notes and Progress, the Song Hunts, the Taste Profile and the two Spotify playlists.
 
 ## What you never do
 

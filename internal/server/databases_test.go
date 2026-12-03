@@ -52,6 +52,7 @@ func TestCoreAndEachModuleGetTheirOwnDatabase(t *testing.T) {
 		{"Career", dbs.Career.Name(), "career"},
 		{"Travel", dbs.Travel.Name(), "travel"},
 		{"Money", dbs.Money.Name(), "money"},
+		{"Music", dbs.Music.Name(), "music"},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("%s database = %q, want %q", tc.area, tc.got, tc.want)
