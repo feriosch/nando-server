@@ -205,7 +205,7 @@ Forgets the tokens: no sync runs until the Owner connects again. The playlists s
 - **What it does**: it reads each playlist with `GET /playlists/{id}/items`, 50 items a page through all of it, removes what shouldn't be there with `DELETE /playlists/{id}/items` and adds what's missing with `POST /playlists/{id}/items`, at most 100 tracks a request. A track there twice is removed, then added once. The order isn't kept.
 - **When**:
   - in the background, after any Song change that touches the playlists: an add, a Progress change by a tap or a Tool, a change of `spotifyTrackId`, or a delete. The tap or Tool answers without waiting. Changes made while a sync runs lead to one more after it;
-  - at the tick, once a day, and at every tick while the last sync failed. It never fails the tick;
+  - at the tick, once a day, and at every tick while the last sync failed, or while a Song change is left unsynced because its background sync never finished (Nando counts those changes in the settings document). It never fails the tick;
   - when the Music Assistant asks for one with `music_sync_playlists`, and after connecting.
 - One sync runs at a time, for at most 30 seconds, and records how it went in `lastSync`.
 - **Tokens**: the access token is refreshed when it is within a minute of its expiry. A refresh Spotify answers with `invalid_grant` disconnects Nando, with `lastSync.error` saying to connect Spotify again.

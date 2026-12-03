@@ -53,6 +53,8 @@ type fakeSpotify struct {
 	// until it is closed, telling arrived of each.
 	held    chan struct{}
 	arrived chan struct{}
+	// holdOne holds only the next such request.
+	holdOne bool
 }
 
 // fakePlaylist is a playlist in the Owner's Spotify.
@@ -112,6 +114,12 @@ func (f *fakeSpotify) serve(w http.ResponseWriter, r *http.Request) {
 	held, arrived := f.held, f.arrived
 	f.mu.Unlock()
 	if isItems && held != nil {
+		f.mu.Lock()
+		if f.holdOne {
+			// Only this request waits.
+			f.held, f.holdOne = nil, false
+		}
+		f.mu.Unlock()
 		select {
 		case arrived <- struct{}{}:
 		default:
@@ -389,6 +397,15 @@ func (f *fakeSpotify) hold() (arrived <-chan struct{}, release func()) {
 		f.mu.Unlock()
 		close(held)
 	}
+}
+
+// holdNext is hold for the next playlist items request only.
+func (f *fakeSpotify) holdNext() (arrived <-chan struct{}, release func()) {
+	arrived, release = f.hold()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.holdOne = true
+	return arrived, release
 }
 
 // eventually fails the test unless check holds within 10 seconds, checking

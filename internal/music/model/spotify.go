@@ -21,6 +21,12 @@ type Spotify struct {
 	KaraokePlaylistID string `bson:"karaokePlaylistId"`
 	// LastSync is how the last Playlist Sync went, nil until the first.
 	LastSync *SyncRecord `bson:"lastSync"`
+	// Changes counts the Song changes that touched the playlists, and
+	// Synced is how many of them the last good sync covered: a sync started
+	// for a change may never finish, so the tick makes up for it while
+	// Synced is behind.
+	Changes int64 `bson:"changes"`
+	Synced  int64 `bson:"synced"`
 }
 
 // SpotifyTokens are Nando's OAuth tokens for the Owner's Spotify.
@@ -54,8 +60,11 @@ type SpotifyRepository interface {
 	Disconnect(ctx context.Context, refresh string) error
 	// SavePlaylists keeps the playlists' IDs.
 	SavePlaylists(ctx context.Context, inbox, karaoke string) error
-	// SaveSync keeps how the last Playlist Sync went.
-	SaveSync(ctx context.Context, record SyncRecord) error
+	// SaveSync keeps how the last Playlist Sync went, and, for one that went
+	// well, that it covered the first synced Song changes.
+	SaveSync(ctx context.Context, record SyncRecord, synced int64) error
+	// CountChange counts a Song change that touches the playlists.
+	CountChange(ctx context.Context) error
 }
 
 // SpotifyStatesRepository keeps the state of each connect until its

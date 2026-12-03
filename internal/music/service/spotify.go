@@ -49,12 +49,12 @@ type SpotifyService struct {
 
 	// syncing serializes the Playlist Syncs.
 	syncing sync.Mutex
-	// background counts the Playlist Syncs running in the background.
-	background sync.WaitGroup
-	// pending guards running, whether a sync runs in the background, and
-	// again, whether a Song changed since it started.
+	// pending guards running, whether a sync runs in the background, done,
+	// closed once it stops, and again, whether a Song changed since it
+	// started.
 	pending        sync.Mutex
 	running, again bool
+	done           chan struct{}
 }
 
 // NewSpotify returns the SpotifyService.
@@ -181,9 +181,22 @@ func hashOf(state string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// WaitForSyncs waits for the Playlist Syncs running in the background.
-func (s *SpotifyService) WaitForSyncs() {
-	s.background.Wait()
+// WaitForSyncs waits for the Playlist Syncs running in the background, the
+// one running now and any it runs after it, until ctx is done.
+func (s *SpotifyService) WaitForSyncs(ctx context.Context) {
+	for {
+		s.pending.Lock()
+		running, done := s.running, s.done
+		s.pending.Unlock()
+		if !running {
+			return
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 // requestTokens asks Spotify's accounts service for tokens with form, as the
@@ -216,9 +229,14 @@ func (s *SpotifyService) requestTokens(ctx context.Context, form url.Values, ref
 	if answer.AccessToken == "" {
 		return model.SpotifyTokens{}, errors.New("Spotify's token answer has no access token")
 	}
+	lifetime := time.Duration(answer.ExpiresIn) * time.Second
+	if lifetime <= 0 {
+		// Spotify's access tokens last an hour.
+		lifetime = time.Hour
+	}
 	tokens := model.SpotifyTokens{
 		Refresh: cmp.Or(answer.RefreshToken, refresh), Access: answer.AccessToken,
-		ExpiresAt: s.now().Add(time.Duration(answer.ExpiresIn) * time.Second),
+		ExpiresAt: s.now().Add(lifetime),
 	}
 	if tokens.Refresh == "" {
 		return model.SpotifyTokens{}, errors.New("Spotify's token answer has no refresh token")

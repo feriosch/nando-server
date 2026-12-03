@@ -76,8 +76,21 @@ func (r spotify) SavePlaylists(ctx context.Context, inbox, karaoke string) error
 	return err
 }
 
-func (r spotify) SaveSync(ctx context.Context, record model.SyncRecord) error {
-	_, err := r.set(ctx, nil, bson.D{{Key: "spotify.lastSync", Value: record}})
+func (r spotify) SaveSync(ctx context.Context, record model.SyncRecord, synced int64) error {
+	if _, err := r.set(ctx, nil, bson.D{{Key: "spotify.lastSync", Value: record}}); err != nil || record.Error != "" {
+		return err
+	}
+	// $max, so a sync that started earlier never undoes a later one's count.
+	_, err := r.collection.UpdateOne(ctx, bson.D{{Key: "_id", Value: settingsID}},
+		bson.D{{Key: "$max", Value: bson.D{{Key: "spotify.synced", Value: synced}}}})
+	return err
+}
+
+func (r spotify) CountChange(ctx context.Context) error {
+	_, err := r.collection.UpdateOne(ctx, bson.D{{Key: "_id", Value: settingsID}}, bson.D{
+		{Key: "$inc", Value: bson.D{{Key: "spotify.changes", Value: 1}}},
+		{Key: "$setOnInsert", Value: settingsFields(model.DefaultSettings())},
+	}, options.UpdateOne().SetUpsert(true))
 	return err
 }
 

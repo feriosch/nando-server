@@ -141,14 +141,19 @@ func TestTheCallbackRefusesABadStateAndSendsTheOwnerToFailed(t *testing.T) {
 	phone.callback(url.Values{"code": {"some-other-code"}, "state": {used}})
 	denied := phone.startConnecting().Query().Get("state")
 
-	for why, query := range map[string]url.Values{
-		"no state":                  {"code": {spotifyCode}},
-		"a state never given":       {"code": {spotifyCode}, "state": {"MADEUPSTATEMADEUPSTATEMADE"}},
-		"an expired state":          {"code": {spotifyCode}, "state": {expired}},
-		"a used state":              {"code": {spotifyCode}, "state": {used}},
-		"a denied consent":          {"error": {"access_denied"}, "state": {denied}},
-		"a denied state used again": {"code": {spotifyCode}, "state": {denied}},
+	// In order: the denied state is used again after its denial.
+	for _, c := range []struct {
+		why   string
+		query url.Values
+	}{
+		{"no state", url.Values{"code": {spotifyCode}}},
+		{"a state never given", url.Values{"code": {spotifyCode}, "state": {"MADEUPSTATEMADEUPSTATEMADE"}}},
+		{"an expired state", url.Values{"code": {spotifyCode}, "state": {expired}}},
+		{"a used state", url.Values{"code": {spotifyCode}, "state": {used}}},
+		{"a denied consent", url.Values{"error": {"access_denied"}, "state": {denied}}},
+		{"a denied state used again", url.Values{"code": {spotifyCode}, "state": {denied}}},
 	} {
+		why, query := c.why, c.query
 		if to := phone.callback(query); to != failed {
 			t.Errorf("the callback with %s sent the browser to %s; want %s", why, to, failed)
 		}
@@ -608,5 +613,48 @@ func TestTheSettingsAndTheSpotifyConnectionChangeApart(t *testing.T) {
 	}
 	if msg := toolError(t, session, "music_save_settings", map[string]any{"spotify": map[string]any{"connected": false}}); !strings.Contains(msg, "isn't a setting") {
 		t.Errorf("music_save_settings with spotify = %q; want a refusal", msg)
+	}
+}
+
+func TestASongChangeWhoseSyncNeverFinishedIsSyncedAtTheNextTick(t *testing.T) {
+	n, phone, spotify := spotifyNando(t)
+	song := n.songWithTrack(phone.tools(), "Suggested Song", 1, "suggested")
+	phone.connectSpotify()
+	arrived, release := spotify.holdNext()
+	defer release()
+	phone.must(http.MethodPost, "/api/music/songs/"+song.ID+"/decision", map[string]any{"decision": "keep"}, http.StatusOK)
+	select {
+	case <-arrived:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no Playlist Sync started after the tap")
+	}
+	// The instance's background sync stalls, as Cloud Run may stop it once
+	// the tap is answered; the last recorded sync is less than a day old.
+	other := n.anotherInstance()
+	other.clock.Set(today.Add(30 * time.Minute))
+
+	other.tick()
+
+	if got := spotify.uris("Nando Karaoke"); !slices.Equal(got, []string{trackURI(1)}) {
+		t.Errorf("after the next tick, the Karaoke Playlist holds %q; want the kept Song", got)
+	}
+	before := spotify.syncsSoFar()
+	other.clock.Set(today.Add(time.Hour))
+	other.tick()
+	if got := spotify.syncsSoFar() - before; got != 0 {
+		t.Errorf("%d Playlist Syncs ran at the tick after; want none, the change being synced", got)
+	}
+}
+
+func TestATokenWithoutALifetimeLastsAnHour(t *testing.T) {
+	n, phone, spotify := spotifyNando(t)
+	spotify.expiresIn = 0
+	phone.connectSpotify()
+	n.clock.Set(today.Add(30 * time.Minute))
+
+	callTool[syncRecord](t, phone.tools(), "music_sync_playlists", nil)
+
+	if got := spotify.tokenGrants(); !slices.Equal(got, []string{"authorization_code"}) {
+		t.Errorf("token requests = %q; want no refresh within the hour", got)
 	}
 }

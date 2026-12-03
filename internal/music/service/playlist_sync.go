@@ -27,8 +27,9 @@ const syncTimeout = 30 * time.Second
 // the Songs, creating either one Nando has no ID for, or whose ID Spotify no
 // longer knows. It returns the record, or nil if Nando isn't connected to
 // Spotify, when nothing runs. It runs on a context detached from ctx, as a
-// sync half done is worth finishing. Only an error of Nando's own, such as
-// its database's, is returned: Spotify's is recorded.
+// sync half done is worth finishing. Only an error reading the connection or
+// saving the record is returned: any other, Spotify's or Nando's own during
+// the sync, such as reading the Songs, is recorded, Nando's also logged.
 func (s *SpotifyService) Sync(ctx context.Context) (*model.SyncRecord, error) {
 	if !s.configured() {
 		return nil, nil
@@ -60,7 +61,7 @@ func (s *SpotifyService) Sync(ctx context.Context) (*model.SyncRecord, error) {
 	// Recorded even when the sync ran out of time.
 	saveCtx, cancelSave := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancelSave()
-	if err := s.spotify.SaveSync(saveCtx, record); err != nil {
+	if err := s.spotify.SaveSync(saveCtx, record, spotify.Changes); err != nil {
 		return nil, err
 	}
 	return &record, nil
@@ -71,8 +72,9 @@ func (s *SpotifyService) Sync(ctx context.Context) (*model.SyncRecord, error) {
 const syncInterval = 24 * time.Hour
 
 // RunAtTick runs a Playlist Sync once a day, and at every tick while the
-// last one failed. It never fails the tick: a sync's error is in lastSync,
-// and any other is logged.
+// last one failed or a Song change is left unsynced, its background sync
+// stopped short. It never fails the tick: a sync's error is in lastSync, and
+// any other is logged.
 func (s *SpotifyService) RunAtTick(ctx context.Context) error {
 	if !s.configured() {
 		return nil
@@ -83,7 +85,8 @@ func (s *SpotifyService) RunAtTick(ctx context.Context) error {
 		return nil
 	}
 	last := spotify.LastSync
-	if spotify.Tokens == nil || last != nil && last.Error == "" && s.core.Now().Sub(last.At) < syncInterval {
+	if spotify.Tokens == nil || last != nil && last.Error == "" && s.core.Now().Sub(last.At) < syncInterval &&
+		spotify.Synced >= spotify.Changes {
 		return nil
 	}
 	if _, err := s.Sync(ctx); err != nil {
@@ -95,11 +98,16 @@ func (s *SpotifyService) RunAtTick(ctx context.Context) error {
 // SongChanged starts a Playlist Sync in the background if the change from
 // before to after, either nil for a Song added or deleted, touches the
 // playlists: one Song leaving, joining or moving between them, or changing
-// its track in one. It never waits for the sync.
-func (s *SpotifyService) SongChanged(before, after *model.Song) {
-	if s.configured() && placeOf(before) != placeOf(after) {
-		s.syncInBackground()
+// its track in one. It counts the change first, for the tick to make up for
+// a sync that never finishes, but never waits for the sync.
+func (s *SpotifyService) SongChanged(ctx context.Context, before, after *model.Song) {
+	if !s.configured() || placeOf(before) == placeOf(after) {
+		return
 	}
+	if err := s.spotify.CountChange(ctx); err != nil {
+		log.Printf("count a Song change for the Playlist Sync: %v", err)
+	}
+	s.syncInBackground()
 }
 
 // place is where a Song stands in the playlists: the playlist it is in, by
@@ -129,9 +137,10 @@ func (s *SpotifyService) syncInBackground() {
 		return
 	}
 	s.running = true
-	s.background.Add(1)
+	done := make(chan struct{})
+	s.done = done
 	go func() {
-		defer s.background.Done()
+		defer close(done)
 		for {
 			if _, err := s.Sync(context.Background()); err != nil {
 				log.Printf("Playlist Sync: %v", err)

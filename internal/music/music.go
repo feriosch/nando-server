@@ -74,9 +74,10 @@ func NewMusicModule(ctx context.Context, db *mongo.Database, core coremodel.Core
 }
 
 // WaitForSyncs waits for the Playlist Syncs running in the background, which
-// Song changes start without waiting for them.
-func (m *Module) WaitForSyncs() {
-	m.spotify.WaitForSyncs()
+// Song changes start without waiting for them, until ctx is done. A sync
+// cut short is made up at a later tick.
+func (m *Module) WaitForSyncs(ctx context.Context) {
+	m.spotify.WaitForSyncs(ctx)
 }
 
 // Routes adds the Module's routes to mux, all under /api/music/: the web

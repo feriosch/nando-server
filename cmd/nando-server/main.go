@@ -294,9 +294,14 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	// Playlist Syncs started by Song changes finish before MongoDB is
-	// disconnected.
-	defer musicModule.WaitForSyncs()
+	defer func() {
+		// Playlist Syncs started by Song changes may finish before MongoDB is
+		// disconnected, within Cloud Run's grace period: one cut short is made
+		// up at a later tick.
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		musicModule.WaitForSyncs(ctx)
+	}()
 	nandoCore.AddToolProvider(musicModule.ToolProvider())
 	nandoCore.AddAssistant(musicModule.Assistant())
 	nandoCore.AddTickJob(musicModule.TickJob())

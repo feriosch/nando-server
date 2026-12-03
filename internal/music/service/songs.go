@@ -285,7 +285,7 @@ func (s *SongsService) add(ctx context.Context, song model.Song) (model.Song, er
 		return song, err
 	}
 	song.ID = id
-	s.spotify.SongChanged(nil, &song)
+	s.spotify.SongChanged(ctx, nil, &song)
 	return song, nil
 }
 
@@ -412,7 +412,7 @@ func (s *SongsService) save(ctx context.Context, before, song model.Song) (model
 	song.Key = songKey(song.Title, song.Artist)
 	err := s.songs.Replace(ctx, song, before.Progress)
 	if err == nil {
-		s.spotify.SongChanged(&before, &song)
+		s.spotify.SongChanged(ctx, &before, &song)
 	}
 	switch {
 	case errors.Is(err, model.ErrSongExists):
@@ -446,7 +446,7 @@ func (s *SongsService) tap(ctx context.Context, song model.Song, from []model.Pr
 	if err != nil {
 		return saved, err
 	}
-	s.spotify.SongChanged(&before, &saved)
+	s.spotify.SongChanged(ctx, &before, &saved)
 	return saved, nil
 }
 
@@ -455,7 +455,7 @@ func (s *SongsService) delete(ctx context.Context, song model.Song) error {
 	if err := s.songs.Delete(ctx, song.ID); err != nil {
 		return err
 	}
-	s.spotify.SongChanged(&song, nil)
+	s.spotify.SongChanged(ctx, &song, nil)
 	return nil
 }
 
