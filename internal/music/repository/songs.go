@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"regexp"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -73,10 +74,14 @@ func (r songs) List(ctx context.Context, f model.SongFilter) ([]model.Song, erro
 			bson.D{{Key: "artist", Value: text}},
 		}})
 	}
-	newest := options.Find().
-		SetSort(bson.D{{Key: "progressAt", Value: -1}, {Key: "_id", Value: -1}}).
+	order := -1
+	if f.OldestFirst {
+		order = 1
+	}
+	sorted := options.Find().
+		SetSort(bson.D{{Key: "progressAt", Value: order}, {Key: "_id", Value: order}}).
 		SetLimit(int64(f.Limit))
-	cursor, err := r.collection.Find(ctx, filter, newest)
+	cursor, err := r.collection.Find(ctx, filter, sorted)
 	if err != nil {
 		return nil, err
 	}
@@ -84,12 +89,62 @@ func (r songs) List(ctx context.Context, f model.SongFilter) ([]model.Song, erro
 	return list, cursor.All(ctx, &list)
 }
 
-func (r songs) Replace(ctx context.Context, song model.Song) error {
-	result, err := r.collection.ReplaceOne(ctx, bson.D{{Key: "_id", Value: song.ID}}, song)
+func (r songs) Replace(ctx context.Context, song model.Song, was model.Progress) error {
+	result, err := r.collection.ReplaceOne(ctx, bson.D{{Key: "_id", Value: song.ID}, {Key: "progress", Value: was}}, song)
 	if mongo.IsDuplicateKeyError(err) {
 		return model.ErrSongExists
 	}
-	return utils.Matched(result, err)
+	if err != nil || result.MatchedCount > 0 {
+		return err
+	}
+	// Either the Song is gone, or it moved from was.
+	if _, err := r.Find(ctx, song.ID); err != nil {
+		return err
+	}
+	return model.ErrSongChanged
+}
+
+func (r songs) MoveProgress(ctx context.Context, song model.Song, was model.Progress) (model.Song, error) {
+	var saved model.Song
+	err := r.collection.FindOneAndUpdate(ctx,
+		bson.D{{Key: "_id", Value: song.ID}, {Key: "progress", Value: was}},
+		bson.D{{Key: "$set", Value: bson.D{
+			{Key: "progress", Value: song.Progress},
+			{Key: "progressAt", Value: song.ProgressAt},
+			{Key: "decidedAt", Value: song.DecidedAt},
+			{Key: "skip", Value: song.Skip},
+		}}},
+		options.FindOneAndUpdate().SetReturnDocument(options.After),
+	).Decode(&saved)
+	if !errors.Is(err, mongo.ErrNoDocuments) {
+		return saved, err
+	}
+	// Either the Song is gone, or it moved from was.
+	if _, err := r.Find(ctx, song.ID); err != nil {
+		return saved, err
+	}
+	return saved, model.ErrSongChanged
+}
+
+func (r songs) CountByProgress(ctx context.Context) (map[model.Progress]int, error) {
+	cursor, err := r.collection.Aggregate(ctx, mongo.Pipeline{
+		{{Key: "$group", Value: bson.D{{Key: "_id", Value: "$progress"}, {Key: "count", Value: bson.D{{Key: "$sum", Value: 1}}}}}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	var groups []struct {
+		Progress model.Progress `bson:"_id"`
+		Count    int            `bson:"count"`
+	}
+	if err := cursor.All(ctx, &groups); err != nil {
+		return nil, err
+	}
+	counts := map[model.Progress]int{}
+	for _, g := range groups {
+		counts[g.Progress] = g.Count
+	}
+	return counts, nil
 }
 
 func (r songs) Delete(ctx context.Context, id string) error {
