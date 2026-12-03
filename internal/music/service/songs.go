@@ -345,9 +345,12 @@ func (s *SongsService) updateSongTool(ctx context.Context, arguments json.RawMes
 		if song.Progress != model.Skipped {
 			return nil, utils.Refusal{Message: "skip is only for a Song that is skipped, or moving to skipped"}
 		}
+		if song.Skip == nil {
+			song.Skip = &model.Skip{}
+		}
 		if j.Reason != nil {
 			if !slices.Contains(skipReasons, *j.Reason) {
-				return nil, skipReasonRefusal
+				return nil, utils.Refusal{Message: fmt.Sprintf("skip.reason must be not_my_vibe, too_hard, nobody_sings or other, not %q", *j.Reason)}
 			}
 			song.Skip.Reason = j.Reason
 		}
@@ -394,8 +397,11 @@ func (s *SongsService) save(ctx context.Context, song model.Song) (model.Song, e
 	}
 	song.Key = songKey(song.Title, song.Artist)
 	err := s.songs.Replace(ctx, song)
-	if errors.Is(err, model.ErrSongExists) {
+	switch {
+	case errors.Is(err, model.ErrSongExists):
 		return song, s.exists(ctx, song.Key)
+	case errors.Is(err, coreutils.ErrNotFound):
+		return song, utils.Refusal{Message: "there is no Song " + song.ID}
 	}
 	return song, err
 }
@@ -408,6 +414,10 @@ func (s *SongsService) delete(ctx context.Context, id string) error {
 // exists is the Refusal of a Song with key, which another Song has.
 func (s *SongsService) exists(ctx context.Context, key string) error {
 	other, err := s.songs.FindKey(ctx, key)
+	if errors.Is(err, coreutils.ErrNotFound) {
+		// The other Song changed or went between the write and this read.
+		return utils.Refusal{Message: "Nando has a Song with this title and artist already: list the Songs to find it"}
+	}
 	if err != nil {
 		return err
 	}
@@ -416,14 +426,14 @@ func (s *SongsService) exists(ctx context.Context, key string) error {
 }
 
 // songKey is a Song's title and artist as Nando tells Songs apart: NFKC, in
-// lower case, without punctuation or spaces.
+// lower case, without punctuation, symbols (such as ~ and ♪) or spaces.
 func songKey(title, artist string) string {
 	return keyPart(title) + "/" + keyPart(artist)
 }
 
 func keyPart(s string) string {
 	return strings.Map(func(r rune) rune {
-		if unicode.IsPunct(r) || unicode.IsSpace(r) {
+		if unicode.IsPunct(r) || unicode.IsSymbol(r) || unicode.IsSpace(r) {
 			return -1
 		}
 		return r
@@ -625,8 +635,12 @@ func spotifyTrackID(s string) (string, bool) {
 	if id, ok := strings.CutPrefix(s, "spotify:track:"); ok {
 		s = id
 	} else if strings.Contains(s, "/") {
+		if !strings.Contains(s, "://") {
+			// A link copied without its scheme: open.spotify.com/track/ID.
+			s = "https://" + s
+		}
 		u, err := url.Parse(s)
-		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host != "open.spotify.com" {
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || !strings.EqualFold(u.Hostname(), "open.spotify.com") {
 			return "", false
 		}
 		// A shared link may name its locale first: /intl-ja/track/ID.

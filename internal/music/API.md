@@ -79,7 +79,7 @@ A Song is a song the Owner may learn to sing at karaoke. Its Song Notes are the 
   - Moving to `skipped` takes a Skip Reason, and leaving it clears `skip`.
 - `source`: `hunt` for a Song the Music Assistant suggested, or `owner` for one the Owner asked for. `huntId` is the Song Hunt that suggested it, `null` until Song Hunts come.
 - `addedAt`; `progressAt`, when the Progress last changed; and `decidedAt`, when the Song first left Suggested, `null` until it does: set once, however the Progress moves after.
-- **No duplicates**: two Songs never share a title and artist, compared in NFKC, in lower case, and without punctuation or spaces. Adding or changing a Song to one Nando has already is refused with that Song's `id` and Progress.
+- **No duplicates**: two Songs never share a title and artist, compared in NFKC, in lower case, and without punctuation, symbols (such as `~` and `♪`) or spaces. Adding or changing a Song to one Nando has already is refused with that Song's `id` and Progress.
 
 Nando never holds a Song's lyrics.
 

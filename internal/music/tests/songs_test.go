@@ -146,6 +146,13 @@ func TestASongAddedAgainIsRefusedWithTheOneKept(t *testing.T) {
 		t.Errorf("adding the Song again was refused with %q; want it to give the one kept, %s, and its Progress, suggested", why, kept.ID)
 	}
 
+	// And despite a symbol, such as the tilde a wave dash becomes.
+	tilde := callTool[songJSON](t, session, "music_add_song", with("title", "作り話の歌〜"))
+	why = toolError(t, session, "music_add_song", with("title", "作り話の歌～"))
+	if !strings.Contains(why, tilde.ID) {
+		t.Errorf("adding the Song again with a fullwidth tilde was refused with %q; want it to give the one kept, %s", why, tilde.ID)
+	}
+
 	// Another artist's song of the same title is another Song.
 	cover := madeUpSong()
 	cover["artist"] = "The Imaginary Tides Tribute Band"
@@ -161,6 +168,7 @@ func TestTheSpotifyTrackIDIsKeptBareFromEachForm(t *testing.T) {
 		id,
 		"spotify:track:" + id,
 		"https://open.spotify.com/track/" + id + "?si=0123456789abcdef",
+		"open.spotify.com/intl-ja/track/" + id,
 	} {
 		args := madeUpSong()
 		args["title"] = fmt.Sprintf("Made-Up Song Number %d", i)
