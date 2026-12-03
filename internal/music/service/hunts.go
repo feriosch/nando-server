@@ -112,8 +112,10 @@ func (s *HuntsService) nextAsk(ctx context.Context) (*time.Time, error) {
 	for slot.Weekday() != h.Weekday || !slot.After(now) {
 		slot = slot.AddDate(0, 0, 1)
 	}
-	// A fortnightly ask is held back at most one week by a finished Hunt.
-	for range 2 {
+	// A fortnightly ask is held back by a Hunt finished in the 13 days
+	// before it: as the Hunt finished before now, at most the next two
+	// slots are, so the third is asked for unless Learning holds it back.
+	for range 3 {
 		asks, err := s.asksAt(ctx, settings, slot)
 		if err != nil {
 			return nil, err
@@ -335,14 +337,17 @@ func (s *HuntsService) finishHuntTool(ctx context.Context, arguments json.RawMes
 		asked = append(asked, id)
 	}
 	now := s.now()
+	// Marked before the Hunt finishes: the run asked about them either way,
+	// and a Hunt finishes once, so a failure after finishing could never be
+	// retried and they would be asked about again.
+	if err := s.songs.MarkAsked(ctx, asked, now); err != nil {
+		return nil, err
+	}
 	err := s.hunts.Finish(ctx, args.ID, now, strings.TrimSpace(args.Summary), args.Errors, asked)
 	if errors.Is(err, coreutils.ErrNotFound) {
 		return nil, finishedRefusal(args.ID)
 	}
 	if err != nil {
-		return nil, err
-	}
-	if err := s.songs.MarkAsked(ctx, asked, now); err != nil {
 		return nil, err
 	}
 	hunt, err := s.hunts.Find(ctx, args.ID)

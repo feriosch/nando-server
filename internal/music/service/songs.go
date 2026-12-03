@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"regexp"
 	"slices"
@@ -280,9 +281,11 @@ func (s *SongsService) addSongTool(ctx context.Context, arguments json.RawMessag
 	}
 	if song.HuntID != nil {
 		// A Hunt finished in the moment since openHunt keeps its Songs as
-		// they were: the Song still names it.
+		// they were: the Song still names it. The Song is saved already, so
+		// failing to list it in the Hunt is only logged: an error would have
+		// the run add it again, and be refused as a duplicate.
 		if err := s.hunts.hunts.AddSong(ctx, *song.HuntID, song.ID); err != nil && !errors.Is(err, coreutils.ErrNotFound) {
-			return nil, err
+			log.Printf("music: list Song %s in Song Hunt %s: %v", song.ID, *song.HuntID, err)
 		}
 	}
 	return toSongJSON(song, true), nil

@@ -240,6 +240,17 @@ func TestAFortnightlySongHuntSkipsTheWeekAfterAFinishedHunt(t *testing.T) {
 	}
 }
 
+func TestAFortnightlyHuntFinishedMidweekHoldsBackTwoAsks(t *testing.T) {
+	_, phone := signedInBrowser(t)
+	turnOnSongHunts(t, phone, map[string]any{"cadence": "fortnightly"})
+	// Monday: 3 and 10 days before the next two Thursdays, both held back.
+	hunt := phone.startHunt("asked", at(4, 10, 0))
+	phone.finishHunt(hunt.ID, at(4, 10, 30))
+
+	inThreeWeeks := at(21, 20, 0)
+	phone.wantNextHunt(at(5, 12, 0), &inThreeWeeks, "the next two Thursdays are within 13 days of the Hunt")
+}
+
 func TestAWeeklySongHuntIsAskedForTheWeekAfterAFinishedHunt(t *testing.T) {
 	n, phone := signedInBrowser(t)
 	turnOnSongHunts(t, phone, map[string]any{})
