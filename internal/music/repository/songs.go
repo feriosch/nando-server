@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -145,6 +146,17 @@ func (r songs) CountByProgress(ctx context.Context) (map[model.Progress]int, err
 		counts[g.Progress] = g.Count
 	}
 	return counts, nil
+}
+
+func (r songs) MarkAsked(ctx context.Context, ids []string, at time.Time) error {
+	_, err := r.collection.UpdateMany(ctx,
+		bson.D{
+			{Key: "_id", Value: bson.D{{Key: "$in", Value: ids}}},
+			{Key: "progress", Value: model.Skipped},
+			{Key: "skip.askedAt", Value: nil},
+		},
+		bson.D{{Key: "$set", Value: bson.D{{Key: "skip.askedAt", Value: at}}}})
+	return err
 }
 
 func (r songs) Delete(ctx context.Context, id string) error {

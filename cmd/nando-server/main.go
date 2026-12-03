@@ -303,6 +303,7 @@ func run() error {
 		musicModule.WaitForSyncs(ctx)
 	}()
 	nandoCore.AddToolProvider(musicModule.ToolProvider())
+	nandoCore.AddNotificationProvider(musicModule.NotificationProvider())
 	nandoCore.AddAssistant(musicModule.Assistant())
 	nandoCore.AddTickJob(musicModule.TickJob())
 

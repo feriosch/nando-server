@@ -33,10 +33,16 @@ func (s *SongsService) homeCard(w http.ResponseWriter, r *http.Request) {
 		coreutils.ServerError(w, err)
 		return
 	}
+	next, err := s.hunts.nextAsk(r.Context())
+	if err != nil {
+		coreutils.ServerError(w, err)
+		return
+	}
 	coreutils.WriteJSON(w, http.StatusOK, model.HomeCardJSON{
 		Suggested: counts[model.Suggested],
 		Learning:  counts[model.Learning],
 		Karaoke:   counts[model.Chorus] + counts[model.Full],
+		NextHunt:  next,
 	})
 }
 
