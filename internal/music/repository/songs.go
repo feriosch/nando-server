@@ -1,0 +1,97 @@
+package repository
+
+import (
+	"context"
+	"regexp"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+
+	"github.com/feriosch/nando-server/internal/core/utils"
+	"github.com/feriosch/nando-server/internal/music/model"
+)
+
+// NewSongs returns the SongsRepository over the songs collection in db, whose
+// normalized title and artist key is unique.
+func NewSongs(ctx context.Context, db *mongo.Database) (model.SongsRepository, error) {
+	collection := db.Collection("songs")
+	_, err := collection.Indexes().CreateMany(ctx, []mongo.IndexModel{
+		{Keys: bson.D{{Key: "key", Value: 1}}, Options: options.Index().SetUnique(true)},
+		{Keys: bson.D{{Key: "progressAt", Value: -1}}},
+	})
+	return songs{collection: collection}, err
+}
+
+// songs is the songs collection.
+type songs struct {
+	collection *mongo.Collection
+}
+
+func (r songs) Insert(ctx context.Context, song model.Song) (string, error) {
+	song.ID = bson.NewObjectID().Hex()
+	_, err := r.collection.InsertOne(ctx, song)
+	if mongo.IsDuplicateKeyError(err) {
+		return "", model.ErrSongExists
+	}
+	return song.ID, err
+}
+
+func (r songs) Find(ctx context.Context, id string) (model.Song, error) {
+	return r.findOne(ctx, bson.D{{Key: "_id", Value: id}})
+}
+
+func (r songs) FindKey(ctx context.Context, key string) (model.Song, error) {
+	return r.findOne(ctx, bson.D{{Key: "key", Value: key}})
+}
+
+func (r songs) findOne(ctx context.Context, filter bson.D) (model.Song, error) {
+	var song model.Song
+	err := r.collection.FindOne(ctx, filter).Decode(&song)
+	return song, utils.NotFound(err)
+}
+
+func (r songs) List(ctx context.Context, f model.SongFilter) ([]model.Song, error) {
+	filter := bson.D{}
+	if len(f.Progress) > 0 {
+		filter = append(filter, bson.E{Key: "progress", Value: bson.D{{Key: "$in", Value: f.Progress}}})
+	}
+	if f.Language != "" {
+		filter = append(filter, bson.E{Key: "language", Value: f.Language})
+	}
+	if f.Crowd != "" {
+		filter = append(filter, bson.E{Key: "crowd", Value: f.Crowd})
+	}
+	if f.Kind != "" {
+		filter = append(filter, bson.E{Key: "kind", Value: f.Kind})
+	}
+	if f.Query != "" {
+		text := bson.Regex{Pattern: regexp.QuoteMeta(f.Query), Options: "i"}
+		filter = append(filter, bson.E{Key: "$or", Value: bson.A{
+			bson.D{{Key: "title", Value: text}},
+			bson.D{{Key: "titleReading", Value: text}},
+			bson.D{{Key: "artist", Value: text}},
+		}})
+	}
+	newest := options.Find().
+		SetSort(bson.D{{Key: "progressAt", Value: -1}, {Key: "_id", Value: -1}}).
+		SetLimit(int64(f.Limit))
+	cursor, err := r.collection.Find(ctx, filter, newest)
+	if err != nil {
+		return nil, err
+	}
+	list := []model.Song{}
+	return list, cursor.All(ctx, &list)
+}
+
+func (r songs) Replace(ctx context.Context, song model.Song) error {
+	result, err := r.collection.ReplaceOne(ctx, bson.D{{Key: "_id", Value: song.ID}}, song)
+	if mongo.IsDuplicateKeyError(err) {
+		return model.ErrSongExists
+	}
+	return utils.Matched(result, err)
+}
+
+func (r songs) Delete(ctx context.Context, id string) error {
+	return utils.Deleted(r.collection.DeleteOne(ctx, bson.D{{Key: "_id", Value: id}}))
+}
