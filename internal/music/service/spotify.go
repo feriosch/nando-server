@@ -102,7 +102,7 @@ const scope = "playlist-read-private playlist-modify-private"
 // its callback must bring back within stateLifetime.
 func (s *SpotifyService) connect(w http.ResponseWriter, r *http.Request) {
 	if !s.configured() {
-		http.Error(w, "Spotify isn't set up on the server yet", http.StatusServiceUnavailable)
+		s.notSetUp(w, r)
 		return
 	}
 	state := rand.Text()
@@ -120,13 +120,21 @@ func (s *SpotifyService) connect(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, s.cfg.AccountsURL+"/authorize?"+query.Encode(), http.StatusFound)
 }
 
+// notSetUp sends the Owner back to Music's Settings Section as a failed
+// connect when the server has no Spotify app yet. Both routes are page
+// navigations, so an error page would strand them outside Nando.
+func (s *SpotifyService) notSetUp(w http.ResponseWriter, r *http.Request) {
+	log.Printf("connect Spotify: the server has no Spotify app (SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET)")
+	http.Redirect(w, r, s.cfg.WebURL+"/settings?spotify=failed", http.StatusFound)
+}
+
 // callback is where Spotify sends the Owner back after its consent page:
 // with the state connect gave it, and a code to exchange for tokens. Once
 // connected, it runs a Playlist Sync, which creates the playlists, and sends
 // the Owner back to Music's Settings Section either way.
 func (s *SpotifyService) callback(w http.ResponseWriter, r *http.Request) {
 	if !s.configured() {
-		http.Error(w, "Spotify isn't set up on the server yet", http.StatusServiceUnavailable)
+		s.notSetUp(w, r)
 		return
 	}
 	ctx, query := r.Context(), r.URL.Query()

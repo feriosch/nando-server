@@ -31,8 +31,8 @@ type Module struct {
 // Config is what the Module needs besides its database and Core.
 type Config struct {
 	// SpotifyClientID and SpotifyClientSecret are Nando's Spotify app's.
-	// Without either, connecting Spotify answers 503 and no Playlist Sync
-	// runs.
+	// Without either, connecting Spotify sends the Owner back to
+	// ?spotify=failed and no Playlist Sync runs.
 	SpotifyClientID, SpotifyClientSecret string
 	// SpotifyAccountsURL is Spotify's accounts service and SpotifyAPIURL its
 	// Web API: empty means https://accounts.spotify.com and
