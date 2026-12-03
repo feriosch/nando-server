@@ -416,6 +416,70 @@ _Avoid_: Checklist, to-do, nag
 The Money Assistant's message when a month becomes Complete: spending against last month and the 3-month average, Essential against Optional, the Categories that moved most, Subscriptions, anything worth a look, net worth, Return and the saving rate, and what is still Unconfirmed.
 _Avoid_: Report, digest (that is Gmail's), summary, statement (that is an Account's)
 
+## Music
+
+The Module that helps the Owner learn songs to sing at karaoke in Japan, with Japanese friends or with foreigners: the Music Assistant finds Songs that are famous or trending and explains them, the Owner keeps or skips each one, and Nando keeps them in two Spotify playlists the Owner practises with. Nando never holds lyrics (ADR 0022).
+
+**Song**:
+One song the Owner may learn: its title and artist, its language (English, Japanese or Spanish), whether it is a Classic or Trending, its Crowd, its Karaoke Availability, its Song Notes, its Progress, and its links to Spotify, YouTube and Genius. A Song not on Spotify is still a Song, with no Spotify link. Never its lyrics.
+_Avoid_: Track (that is Spotify's), tune, lyric, entry
+
+**Song Notes**:
+Claude's own explanation of a Song, in English: the gist, the chorus line by line with each line pointed to by a short quote, a verse highlight when one is famous, and for a Japanese Song the readings and grammar of its chorus. Never the lyrics themselves.
+_Avoid_: Annotations, lyrics, description, summary
+
+**Progress**:
+Where a Song stands for the Owner: Suggested (in the Inbox), Learning (kept, in the Karaoke Playlist), Chorus (the Owner can sing the chorus, the goal), Full (the whole song, a bonus), or Skipped. Only the Owner moves it, by tapping in the web app or by telling the Music Assistant.
+_Avoid_: Status, stage (that is Career's), level, mastery
+
+**Inbox**:
+The Suggested Songs waiting for the Owner to Keep (Learning), mark Already know it (Chorus), or Skip.
+_Avoid_: Queue, suggestions list, backlog
+
+**Skip Reason**:
+Why the Owner skipped a Song, in one tap: not my vibe, too hard to sing, nobody sings this, or other. After *other*, the Music Assistant asks once, in the next Song Hunt's message, what put them off, and keeps the answer on the Song.
+_Avoid_: Feedback, rating, dislike
+
+**Crowd**:
+Who will sing along to a Song at karaoke: Japanese (Japanese people know it, most foreigners don't), International (foreigners know it, Japanese people may not), or Both.
+_Avoid_: Audience, market, region
+
+**Classic**, **Trending**:
+A Classic is a song everyone knows and keeps knowing: a karaoke staple, a wedding or party song, one of a decade's biggest hits. A Trending Song is on this month's charts.
+_Avoid_: Canon, evergreen, hit, new release
+
+**Karaoke Availability**:
+Whether a Song is on DAM and on JOYSOUND, Japan's two karaoke systems. An English or Japanese Song is suggested only if it is on one of them.
+_Avoid_: Karaoke catalogue, in stock
+
+**Karaoke List**:
+Every Song at Chorus or Full, grouped by language and filtered by Crowd: what the Owner can sing tonight.
+_Avoid_: Setlist, repertoire, known songs
+
+**Song Hunt**:
+One pass in which the Music Assistant finds new Songs and adds them as Suggested, with their Song Notes. The first is the **Starter Hunt**, about 20 essential Classics. After it, one comes weekly on Thursday evening unless Music's settings say otherwise, with 3 to 5 Songs, fewer at the Learning Limit.
+_Avoid_: Research, sync, scan, batch, digest
+
+**Learning Limit**:
+How many Songs at Learning hold back a Song Hunt: at or over it, a Hunt brings at most 2 Songs, Classics for Both Crowds; at 1.5 times it, no Hunt is asked for. 15 unless Music's settings say otherwise.
+_Avoid_: Cap, quota, backlog limit
+
+**Mix Targets**:
+The shares Song Hunts aim for across the Songs the Owner kept, as running totals rather than per Hunt: by language (40% English, 40% Japanese, 20% Spanish to start) and by Classic to Trending (70% to 30% to start).
+_Avoid_: Quota, ratio, weights
+
+**Taste Profile**:
+Claude's summary of what the Owner likes and doesn't in music, built from their Skips and what they tell the Music Assistant, and read by every Song Hunt. It lives in Music's settings; the Owner changes it by talking to the Assistant.
+_Avoid_: Preferences, taste, profile (alone)
+
+**Inbox Playlist**, **Karaoke Playlist**:
+The two private playlists Nando keeps in the Owner's Spotify: "Nando Inbox", with every Suggested Song, and "Nando Karaoke", with every Song at Learning, Chorus or Full.
+_Avoid_: Spotify list, queue, mix
+
+**Playlist Sync**:
+Nando making the Inbox Playlist and the Karaoke Playlist match the Songs, after any change to a Song's Progress and once a day. It goes one way: a change made in Spotify is undone.
+_Avoid_: Spotify sync (alone), import, export
+
 ## Identity
 
 **Passkey**:
