@@ -21,12 +21,13 @@ import (
 // them, through its Tools; the web app only reads them (ADR 0022).
 type SettingsService struct {
 	settings model.SettingsRepository
+	spotify  model.SpotifyRepository
 	core     coremodel.CoreService
 }
 
 // NewSettings returns the SettingsService.
-func NewSettings(settings model.SettingsRepository, core coremodel.CoreService) *SettingsService {
-	return &SettingsService{settings: settings, core: core}
+func NewSettings(settings model.SettingsRepository, spotify model.SpotifyRepository, core coremodel.CoreService) *SettingsService {
+	return &SettingsService{settings: settings, spotify: spotify, core: core}
 }
 
 // savedOrDefault returns the saved settings, or the defaults if none were saved.
@@ -50,17 +51,45 @@ func (s *SettingsService) getSettings(w http.ResponseWriter, r *http.Request) {
 		coreutils.ServerError(w, err)
 		return
 	}
-	coreutils.WriteJSON(w, http.StatusOK, toSettingsJSON(settings))
+	answer, err := s.answer(r.Context(), settings)
+	if err != nil {
+		coreutils.ServerError(w, err)
+		return
+	}
+	coreutils.WriteJSON(w, http.StatusOK, answer)
 }
 
-func toSettingsJSON(settings model.Settings) model.SettingsJSON {
+// answer is settings as the Tools and the web app answer with them, with
+// how Nando stands with the Owner's Spotify.
+func (s *SettingsService) answer(ctx context.Context, settings model.Settings) (model.SettingsAnswerJSON, error) {
+	spotify, err := s.spotify.Find(ctx)
+	if err != nil {
+		return model.SettingsAnswerJSON{}, err
+	}
 	l := settings.MixTargets.Languages
 	languages := map[string]int{"en": l.English, "ja": l.Japanese, "es": l.Spanish}
-	return model.SettingsJSON{
-		LearningLimit: &settings.LearningLimit,
-		MixTargets:    &model.MixTargetsJSON{Languages: &languages, ClassicShare: &settings.MixTargets.ClassicShare},
-		TasteProfile:  &model.TasteProfileJSON{Text: &settings.TasteProfile.Text, UpdatedAt: settings.TasteProfile.UpdatedAt},
+	return model.SettingsAnswerJSON{
+		SettingsJSON: model.SettingsJSON{
+			LearningLimit: &settings.LearningLimit,
+			MixTargets:    &model.MixTargetsJSON{Languages: &languages, ClassicShare: &settings.MixTargets.ClassicShare},
+			TasteProfile:  &model.TasteProfileJSON{Text: &settings.TasteProfile.Text, UpdatedAt: settings.TasteProfile.UpdatedAt},
+		},
+		Spotify: toSpotifyJSON(spotify),
+	}, nil
+}
+
+// toSpotifyJSON is how Nando stands with the Owner's Spotify, as spotify
+// says: never a token.
+func toSpotifyJSON(spotify model.Spotify) model.SpotifyJSON {
+	j := model.SpotifyJSON{Connected: spotify.Tokens != nil, ConnectedAt: spotify.ConnectedAt}
+	if r := spotify.LastSync; r != nil {
+		j.LastSync = toSyncRecordJSON(*r)
 	}
+	return j
+}
+
+func toSyncRecordJSON(r model.SyncRecord) *model.SyncRecordJSON {
+	return &model.SyncRecordJSON{At: r.At, OK: r.Error == "", Error: r.Error}
 }
 
 // Tools are what the SettingsService offers Connectors: reading and changing
@@ -76,7 +105,10 @@ func (s *SettingsService) Tools() []coremodel.Tool {
 		ReadOnly:    true,
 		Handle: func(ctx context.Context, _ json.RawMessage) (any, error) {
 			settings, err := s.savedOrDefault(ctx)
-			return toSettingsJSON(settings), err
+			if err != nil {
+				return nil, err
+			}
+			return s.answer(ctx, settings)
 		},
 	}, {
 		Name: "music_save_settings",
@@ -152,7 +184,7 @@ func (s *SettingsService) saveSettingsTool(ctx context.Context, arguments json.R
 	if err := s.settings.Save(ctx, settings); err != nil {
 		return nil, err
 	}
-	return toSettingsJSON(settings), nil
+	return s.answer(ctx, settings)
 }
 
 // changedMixTargets is m with the fields j gives, or a Refusal saying what's

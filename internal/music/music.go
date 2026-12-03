@@ -24,10 +24,24 @@ import (
 type Module struct {
 	settings *service.SettingsService
 	songs    *service.SongsService
+	spotify  *service.SpotifyService
 }
 
 // Config is what the Module needs besides its database and Core.
-type Config struct{}
+type Config struct {
+	// SpotifyClientID and SpotifyClientSecret are Nando's Spotify app's.
+	// Without either, connecting Spotify answers 503 and no Playlist Sync
+	// runs.
+	SpotifyClientID, SpotifyClientSecret string
+	// SpotifyAccountsURL is Spotify's accounts service and SpotifyAPIURL its
+	// Web API: empty means https://accounts.spotify.com and
+	// https://api.spotify.com/v1. Tests point them at a fake.
+	SpotifyAccountsURL, SpotifyAPIURL string
+	// RedirectURL is the URL of the route Spotify sends the Owner back to,
+	// https://api.<DOMAIN>/api/music/spotify/callback, and WebURL the web
+	// app's, https://web.<DOMAIN>.
+	RedirectURL, WebURL string
+}
 
 // NewMusicModule returns the Music Module reading and writing its own data
 // through db and asking Core for Core's data through core.
@@ -36,18 +50,49 @@ func NewMusicModule(ctx context.Context, db *mongo.Database, core coremodel.Core
 	if err != nil {
 		return nil, err
 	}
+	states, err := repository.NewSpotifyStates(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.SpotifyAccountsURL == "" {
+		cfg.SpotifyAccountsURL = "https://accounts.spotify.com"
+	}
+	if cfg.SpotifyAPIURL == "" {
+		cfg.SpotifyAPIURL = "https://api.spotify.com/v1"
+	}
+	spotifyRepo := repository.NewSpotify(db)
+	spotify := service.NewSpotify(spotifyRepo, states, songs, core, service.SpotifyConfig{
+		ClientID: cfg.SpotifyClientID, ClientSecret: cfg.SpotifyClientSecret,
+		AccountsURL: cfg.SpotifyAccountsURL, APIURL: cfg.SpotifyAPIURL,
+		RedirectURL: cfg.RedirectURL, WebURL: cfg.WebURL,
+	})
 	return &Module{
-		settings: service.NewSettings(repository.NewSettings(db), core),
-		songs:    service.NewSongs(songs, core),
+		settings: service.NewSettings(repository.NewSettings(db), spotifyRepo, core),
+		songs:    service.NewSongs(songs, core, spotify),
+		spotify:  spotify,
 	}, nil
 }
 
+// WaitForSyncs waits for the Playlist Syncs running in the background, which
+// Song changes start without waiting for them.
+func (m *Module) WaitForSyncs() {
+	m.spotify.WaitForSyncs()
+}
+
 // Routes adds the Module's routes to mux, all under /api/music/: the web
-// app's reads and the Owner's taps on Songs. Everything else the Music
+// app's reads, the Owner's taps on Songs, and connecting Spotify. Everything else the Music
 // Assistant writes, through its Tools.
 func (m *Module) Routes(mux *http.ServeMux) {
 	m.settings.Routes(mux)
 	m.songs.Routes(mux)
+	m.spotify.Routes(mux)
+}
+
+// TickJob is what the Module does at every tick, for Core.AddTickJob: a
+// Playlist Sync once a day, and again at every tick while the last one
+// failed. It never fails the tick.
+func (m *Module) TickJob() coremodel.TickJob {
+	return m.spotify
 }
 
 // Assistant is the Module's Assistant, for Core to receive the Owner's
@@ -68,9 +113,9 @@ type toolProvider struct{ m *Module }
 // ToolsDescription says what the Module's Tools let a Connector do, for the
 // consent page.
 func (p toolProvider) ToolsDescription() string {
-	return "read and change your Music settings, and add, change and delete your Songs"
+	return "read and change your Music settings, add, change and delete your Songs, and sync your Spotify playlists"
 }
 
 func (p toolProvider) Tools() []coremodel.Tool {
-	return slices.Concat(p.m.settings.Tools(), p.m.songs.Tools())
+	return slices.Concat(p.m.settings.Tools(), p.m.songs.Tools(), p.m.spotify.Tools())
 }

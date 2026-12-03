@@ -44,6 +44,7 @@ var today = time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 // wires it.
 type nando struct {
 	t        *testing.T
+	music    *music.Module
 	clock    *clock
 	core     *core.Core
 	handler  http.Handler
@@ -51,6 +52,12 @@ type nando struct {
 }
 
 func newNando(t *testing.T) *nando {
+	t.Helper()
+	return newNandoWith(t, music.Config{})
+}
+
+// newNandoWith is newNando with the Module's cfg, such as a fake Spotify's.
+func newNandoWith(t *testing.T, cfg music.Config) *nando {
 	t.Helper()
 	client, err := mongo.Connect(options.Client().ApplyURI(testmongo.URI(t)))
 	if err != nil {
@@ -73,14 +80,19 @@ func newNando(t *testing.T) *nando {
 	if err != nil {
 		t.Fatalf("core.New: %v", err)
 	}
-	m, err := music.NewMusicModule(context.Background(), client.Database("music"), c.Service(), music.Config{})
+	m, err := music.NewMusicModule(context.Background(), client.Database("music"), c.Service(), cfg)
 	if err != nil {
 		t.Fatalf("NewMusicModule: %v", err)
 	}
+	// Registered after MongoDB's disconnect, so it runs first: no Playlist
+	// Sync outlives the test.
+	t.Cleanup(m.WaitForSyncs)
 	c.AddAssistant(m.Assistant())
 	c.AddToolProvider(m.ToolProvider())
+	c.AddTickJob(m.TickJob())
 	return &nando{
 		t:     t,
+		music: m,
 		clock: clk,
 		core:  c,
 		handler: server.New(server.Config{
@@ -103,7 +115,13 @@ type browser struct {
 // enrolled a Passkey and has a Session, its clock set to today.
 func signedInBrowser(t *testing.T) (*nando, *browser) {
 	t.Helper()
-	n := newNando(t)
+	return signedInBrowserWith(t, music.Config{})
+}
+
+// signedInBrowserWith is signedInBrowser with the Module's cfg.
+func signedInBrowserWith(t *testing.T, cfg music.Config) (*nando, *browser) {
+	t.Helper()
+	n := newNandoWith(t, cfg)
 	phone := &browser{nando: n, passkey: testpasskey.New()}
 	code, err := n.core.IssueEnrollmentCode(context.Background())
 	if err != nil {
@@ -221,4 +239,9 @@ func (n *nando) ownerSays(assistant string, updateID, messageID int64, text stri
 	if rec.Code != http.StatusOK {
 		n.t.Fatalf("POST /messenger/telegram/%s: status = %d, body %q", assistant, rec.Code, rec.Body)
 	}
+}
+
+// WaitForSyncs waits for the Playlist Syncs running in the background.
+func (n *nando) WaitForSyncs() {
+	n.music.WaitForSyncs()
 }

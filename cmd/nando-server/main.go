@@ -282,12 +282,24 @@ func run() error {
 	nandoCore.AddToolProvider(moneyModule.ToolProvider())
 	nandoCore.AddNotificationProvider(moneyModule.NotificationProvider())
 	nandoCore.AddAssistant(moneyModule.Assistant())
-	musicModule, err := music.NewMusicModule(connectCtx, dbs.Music, nandoCore.Service(), music.Config{})
+	musicModule, err := music.NewMusicModule(connectCtx, dbs.Music, nandoCore.Service(), music.Config{
+		// Without them, connecting Spotify answers 503 and no Playlist Sync
+		// runs: set once the Spotify app exists (#309).
+		SpotifyClientID:     strings.TrimSpace(os.Getenv("SPOTIFY_CLIENT_ID")),
+		SpotifyClientSecret: strings.TrimSpace(os.Getenv("SPOTIFY_CLIENT_SECRET")),
+		// As Core builds its own and the web app's URLs from DOMAIN.
+		RedirectURL: "https://api." + cfg.domain + "/api/music/spotify/callback",
+		WebURL:      "https://web." + cfg.domain,
+	})
 	if err != nil {
 		return err
 	}
+	// Playlist Syncs started by Song changes finish before MongoDB is
+	// disconnected.
+	defer musicModule.WaitForSyncs()
 	nandoCore.AddToolProvider(musicModule.ToolProvider())
 	nandoCore.AddAssistant(musicModule.Assistant())
+	nandoCore.AddTickJob(musicModule.TickJob())
 
 	switch args := os.Args[1:]; {
 	case len(args) == 1 && args[0] == "enroll":

@@ -26,11 +26,13 @@ import (
 type SongsService struct {
 	songs model.SongsRepository
 	core  coremodel.CoreService
+	// spotify is told of every Song change, to keep the playlists matching.
+	spotify *SpotifyService
 }
 
 // NewSongs returns the SongsService.
-func NewSongs(songs model.SongsRepository, core coremodel.CoreService) *SongsService {
-	return &SongsService{songs: songs, core: core}
+func NewSongs(songs model.SongsRepository, core coremodel.CoreService, spotify *SpotifyService) *SongsService {
+	return &SongsService{songs: songs, core: core, spotify: spotify}
 }
 
 // Tools are what the SongsService offers Connectors: adding, reading,
@@ -91,7 +93,7 @@ func (s *SongsService) Tools() []coremodel.Tool {
 			if err != nil {
 				return nil, err
 			}
-			if err := s.delete(ctx, song.ID); err != nil {
+			if err := s.delete(ctx, song); err != nil {
 				return nil, err
 			}
 			return map[string]string{"deleted": song.ID}, nil
@@ -279,8 +281,12 @@ func (s *SongsService) add(ctx context.Context, song model.Song) (model.Song, er
 	if errors.Is(err, model.ErrSongExists) {
 		return song, s.exists(ctx, song.Key)
 	}
+	if err != nil {
+		return song, err
+	}
 	song.ID = id
-	return song, err
+	s.spotify.SongChanged(nil, &song)
+	return song, nil
 }
 
 // updateSongTool changes the fields music_update_song is sent of a Song.
@@ -293,6 +299,7 @@ func (s *SongsService) updateSongTool(ctx context.Context, arguments json.RawMes
 	if err != nil {
 		return nil, err
 	}
+	before := song
 	if args.Title != nil {
 		song.Title = strings.TrimSpace(*args.Title)
 	}
@@ -363,7 +370,7 @@ func (s *SongsService) updateSongTool(ctx context.Context, arguments json.RawMes
 			song.Skip.Note = strings.TrimSpace(*j.Note)
 		}
 	}
-	song, err = s.save(ctx, song, was)
+	song, err = s.save(ctx, before, song)
 	return toSongJSON(song, true), err
 }
 
@@ -395,15 +402,18 @@ func moveProgress(song *model.Song, to model.Progress, reason *model.SkipReason,
 	return nil
 }
 
-// save saves the changes to song, an existing Song read at Progress was, and
-// returns it as saved. It saves nothing if the Song moved from was since, so
+// save saves song, the existing Song before with changes, and returns it as
+// saved. It saves nothing if the Song moved from before's Progress since, so
 // a Tool and the Owner's tap at the same moment can't undo each other.
-func (s *SongsService) save(ctx context.Context, song model.Song, was model.Progress) (model.Song, error) {
+func (s *SongsService) save(ctx context.Context, before, song model.Song) (model.Song, error) {
 	if err := validate(song); err != nil {
 		return song, err
 	}
 	song.Key = songKey(song.Title, song.Artist)
-	err := s.songs.Replace(ctx, song, was)
+	err := s.songs.Replace(ctx, song, before.Progress)
+	if err == nil {
+		s.spotify.SongChanged(&before, &song)
+	}
 	switch {
 	case errors.Is(err, model.ErrSongExists):
 		return song, s.exists(ctx, song.Key)
@@ -425,7 +435,7 @@ func (s *SongsService) tap(ctx context.Context, song model.Song, from []model.Pr
 	if !slices.Contains(from, song.Progress) {
 		return song, utils.Refusal{Message: fmt.Sprintf("the Song is %s", song.Progress)}
 	}
-	was := song.Progress
+	before, was := song, song.Progress
 	if err := moveProgress(&song, to, reason, s.now()); err != nil {
 		return song, err
 	}
@@ -433,12 +443,20 @@ func (s *SongsService) tap(ctx context.Context, song model.Song, from []model.Pr
 	if errors.Is(err, model.ErrSongChanged) {
 		return song, utils.Refusal{Message: "the Song's Progress changed meanwhile"}
 	}
-	return saved, err
+	if err != nil {
+		return saved, err
+	}
+	s.spotify.SongChanged(&before, &saved)
+	return saved, nil
 }
 
-// delete deletes the Song with id.
-func (s *SongsService) delete(ctx context.Context, id string) error {
-	return s.songs.Delete(ctx, id)
+// delete deletes song.
+func (s *SongsService) delete(ctx context.Context, song model.Song) error {
+	if err := s.songs.Delete(ctx, song.ID); err != nil {
+		return err
+	}
+	s.spotify.SongChanged(&song, nil)
+	return nil
 }
 
 // exists is the Refusal of a Song with key, which another Song has.
