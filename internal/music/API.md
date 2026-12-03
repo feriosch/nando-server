@@ -1,6 +1,6 @@
 # Music API
 
-The Music Module helps the Owner learn songs to sing at karaoke in Japan, with Japanese friends or with foreigners ([ADR 0022](../../docs/adr/0022-music-suggests-songs-and-keeps-spotify-playlists.md)). The Music Assistant reads and writes everything through the Module's [Tools](#tools), over the Owner's Connector. The web app only reads Music, through the [routes](#routes) under `/api/music/`, which, like all of `/api/`, need a valid Session cookie (see [Core's API](../core/API.md)): the web app is for tapping, and typing goes to the Music Assistant. Errors are a status code with a short plain-text message.
+The Music Module helps the Owner learn songs to sing at karaoke in Japan, with Japanese friends or with foreigners ([ADR 0022](../../docs/adr/0022-music-suggests-songs-and-keeps-spotify-playlists.md)). The Music Assistant reads and writes everything through the Module's [Tools](#tools), over the Owner's Connector. The web app reads Music and makes the Owner's taps on Songs through the [routes](#routes) under `/api/music/`, which, like all of `/api/`, need a valid Session cookie (see [Core's API](../core/API.md)): the web app is for tapping, and typing goes to the Music Assistant. Errors are a status code with a short plain-text message.
 
 Nando never holds a song's lyrics, and nothing here quotes one.
 
@@ -75,8 +75,9 @@ A Song is a song the Owner may learn to sing at karaoke. Its Song Notes are the 
   - `verse`: one `{quote, meaning}` highlight, or `null`.
   - `japanese`: only for a `ja` Song, the chorus's readings and grammar, at most 1,500 characters, or `null`.
 - `progress`: `suggested` (in the Inbox), `learning` (kept), `chorus` (the Owner can sing the chorus), `full` (the whole song) or `skipped`.
-  - `skip`, only while Skipped, else `null`: `reason`, the Skip Reason (`not_my_vibe`, `too_hard`, `nobody_sings` or `other`); `note`, what the Owner said about an *other* Skip, `""` for none; and `askedAt`, when the Music Assistant asked about it, `null` until it does.
-  - Moving to `skipped` takes a Skip Reason, and leaving it clears `skip`.
+  - `skip`, only while Skipped, else `null`: `reason`, the Skip Reason (`not_my_vibe`, `too_hard`, `nobody_sings` or `other`), or `null` when the Owner skipped without one; `note`, what the Owner said about an *other* Skip, `""` for none; and `askedAt`, when the Music Assistant asked about it, `null` until it does.
+  - The Music Assistant moves a Song to `skipped` only with a Skip Reason; the Owner's Skip tap may leave it out. Leaving `skipped` clears `skip`.
+  - A change to a Song is saved only while its Progress is still the one it was read at, so a Tool and a tap at the same moment never undo each other: the later one is refused, and changes nothing.
 - `source`: `hunt` for a Song the Music Assistant suggested, or `owner` for one the Owner asked for. `huntId` is the Song Hunt that suggested it, `null` until Song Hunts come.
 - `addedAt`; `progressAt`, when the Progress last changed; and `decidedAt`, when the Song first left Suggested, `null` until it does: set once, however the Progress moves after.
 - **No duplicates**: two Songs never share a title and artist, compared in NFKC, in lower case, and without punctuation, symbols (such as `~` and `♪`) or spaces. Adding or changing a Song to one Nando has already is refused with that Song's `id` and Progress.
@@ -88,6 +89,84 @@ Nando never holds a Song's lyrics.
 ### `GET /api/music/settings`
 
 `200`: the [settings](#settings), for Music's Settings Section, which only shows them: the Music Assistant changes them.
+
+### `GET /api/music/home-card`
+
+`200`: the Music Home Card.
+
+```json
+{"suggested": 4, "learning": 2, "karaoke": 18, "nextHunt": null}
+```
+
+How many Songs are `suggested` (in the Inbox) and `learning`, and how many are in the Karaoke List (`chorus` and `full`). `nextHunt` is `null` until Song Hunts come.
+
+### A Song's summary
+
+The lists answer each Song as a summary, without its Song Notes:
+
+```json
+{
+  "id": "6650c0ffee0000000000abcd",
+  "title": "夜明けの作り話",
+  "titleReading": "よあけのつくりばなし",
+  "artist": "架空バンド",
+  "language": "ja",
+  "kind": "classic",
+  "crowd": "both",
+  "progress": "chorus",
+  "links": {"spotifyTrackId": "4uLU6hMCjMI75M1A2tKUQC", "youtubeUrl": null, "geniusUrl": null},
+  "karaoke": {"dam": true, "joysound": null}
+}
+```
+
+The fields are the [Song](#songs)'s.
+
+### `GET /api/music/inbox`
+
+`200`: a list of the summaries of the `suggested` Songs, oldest first.
+
+### `GET /api/music/learning`
+
+`200`: a list of the summaries of the `learning` Songs, the longest at Learning first.
+
+### `GET /api/music/karaoke?crowd=`
+
+`200`: the Karaoke List, the summaries of the `chorus` and `full` Songs grouped by language. Each language is there, `[]` when it has none:
+
+```json
+{"en": [], "ja": [{"id": "6650c0ffee0000000000abcd", "title": "夜明けの作り話", "...": "..."}], "es": []}
+```
+
+- `crowd`, optional: `japanese` lists the Songs for the `japanese` and `both` Crowds, and `international` those for `international` and `both`. Without it, every one is listed; any other `crowd` is `400`.
+- Within a language, `full` Songs come before `chorus` ones, each by title.
+
+### `GET /api/music/songs/{id}`
+
+`200`: the whole [Song](#songs), with its Song Notes. `404` if there is no such Song.
+
+### `POST /api/music/songs/{id}/decision`
+
+The Owner decides a Suggested Song.
+
+```json
+{"decision": "skip", "skipReason": "too_hard"}
+```
+
+- `decision`: `keep` moves the Song to `learning`, `known` (Already know it) to `chorus`, and `skip` to `skipped`.
+- `skipReason`, optional and only with `skip`: `not_my_vibe`, `too_hard`, `nobody_sings` or `other`.
+- Sets `progressAt`, and `decidedAt`, to now.
+
+`200`: the Song. `400` for a body that isn't a decision as above, `404` for no such Song, and `409` for a Song that isn't `suggested` (already decided), or moved meanwhile.
+
+### `POST /api/music/songs/{id}/progress`
+
+The Owner moves a Song at Learning, Chorus or Full up a step, or back down to undo a wrong tap.
+
+```json
+{"progress": "chorus"}
+```
+
+`progress` is `learning`, `chorus` or `full`; moving to the Progress the Song has changes nothing. `200`: the Song. `400` for any other `progress`, `404` for no such Song, and `409` for a Song that is `suggested` or `skipped`, or moved meanwhile.
 
 ## Tools
 
@@ -107,7 +186,7 @@ Each Tool answers JSON. A Tool refuses what it can't do with a message saying wh
 | --- | --- | --- |
 | `music_save_settings` | `learningLimit`; `mixTargets` `{languages, classicShare}`; `tasteProfile` `{text}` | Changes the settings. Only the fields sent change, within `mixTargets` too, and at least one must come. Refuses the whole save if any field is wrong or not a setting. Answers the settings |
 | `music_add_song` | the [Song](#songs)'s `title`, `titleReading`, `artist`, `language`, `kind`, `crowd`, `karaoke`, `links` and `notes`; `progress` | Adds a Song. `progress` is `suggested` (the default), with `source: hunt`, or `learning`, with `source: owner`, decided now. Refuses a duplicate with the Song kept's `id` and Progress, and anything that breaks a rule of Songs. Answers the Song |
-| `music_update_song` | `id`; the fields that change; `progress`; `skip` `{reason, note}` | Changes the Song. Within `karaoke` and `links` only the fields sent change, a link sent as `""` taken out; `notes` are replaced whole. Moving to `skipped` takes `skip.reason`, and moving away clears `skip`; `skip` is refused for a Song not Skipped. Refuses the whole change if any field is wrong. Answers the Song |
+| `music_update_song` | `id`; the fields that change; `progress`; `skip` `{reason, note}` | Changes the Song. Within `karaoke` and `links` only the fields sent change, a link sent as `""` taken out; `notes` are replaced whole. Moving to `skipped` takes `skip.reason`, and moving away clears `skip`; `skip` is refused for a Song not Skipped. Refuses the whole change if any field is wrong, or if the Song's Progress changed since it was read, by a tap in the web app. Answers the Song |
 
 ### Destructive (`destructiveHint`)
 

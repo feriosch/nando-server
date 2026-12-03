@@ -43,9 +43,11 @@ func NewMusicModule(ctx context.Context, db *mongo.Database, core coremodel.Core
 }
 
 // Routes adds the Module's routes to mux, all under /api/music/: the web
-// app's reads. The Music Assistant writes, through its Tools.
+// app's reads and the Owner's taps on Songs. Everything else the Music
+// Assistant writes, through its Tools.
 func (m *Module) Routes(mux *http.ServeMux) {
 	m.settings.Routes(mux)
+	m.songs.Routes(mux)
 }
 
 // Assistant is the Module's Assistant, for Core to receive the Owner's

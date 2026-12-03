@@ -150,6 +150,10 @@ type Skip struct {
 // another Song.
 var ErrSongExists = errors.New("a Song with that title and artist exists")
 
+// ErrSongChanged is a Song whose Progress changed between reading it and
+// saving a change to it.
+var ErrSongChanged = errors.New("the Song's Progress changed meanwhile")
+
 // SongFilter is which Songs a list holds: all where a field is empty.
 type SongFilter struct {
 	Progress []Progress
@@ -159,6 +163,8 @@ type SongFilter struct {
 	// Query is text in the title, its reading or the artist.
 	Query string
 	Limit int
+	// OldestFirst lists the oldest Progress first, rather than the newest.
+	OldestFirst bool
 }
 
 // SongsRepository reads and writes the songs collection.
@@ -169,11 +175,16 @@ type SongsRepository interface {
 	Find(ctx context.Context, id string) (Song, error)
 	// FindKey returns the Song with key, or Core's utils.ErrNotFound.
 	FindKey(ctx context.Context, key string) (Song, error)
-	// List returns the Songs filter holds, newest Progress first.
+	// List returns the Songs filter holds, newest Progress first unless
+	// filter.OldestFirst.
 	List(ctx context.Context, filter SongFilter) ([]Song, error)
-	// Replace saves song over the Song with its ID, or returns
-	// ErrSongExists or Core's utils.ErrNotFound.
-	Replace(ctx context.Context, song Song) error
+	// Replace saves song over the Song with its ID while that Song is still
+	// at Progress was, or returns ErrSongChanged if it isn't, ErrSongExists,
+	// or Core's utils.ErrNotFound.
+	Replace(ctx context.Context, song Song, was Progress) error
+	// CountByProgress returns how many Songs are at each Progress, leaving
+	// out a Progress no Song is at.
+	CountByProgress(ctx context.Context) (map[Progress]int, error)
 	// Delete removes the Song with id, or returns Core's utils.ErrNotFound.
 	Delete(ctx context.Context, id string) error
 }
@@ -221,6 +232,31 @@ type NotesJSON struct {
 type QuoteJSON struct {
 	Quote   string `json:"quote"`
 	Meaning string `json:"meaning"`
+}
+
+// SongSummaryJSON is a Song as the web app's lists give it.
+type SongSummaryJSON struct {
+	ID           string    `json:"id"`
+	Title        string    `json:"title"`
+	TitleReading *string   `json:"titleReading"`
+	Artist       string    `json:"artist"`
+	Language     Language  `json:"language"`
+	Kind         Kind      `json:"kind"`
+	Crowd        Crowd     `json:"crowd"`
+	Progress     Progress  `json:"progress"`
+	Links        LinksJSON `json:"links"`
+	Karaoke      Karaoke   `json:"karaoke"`
+}
+
+// HomeCardJSON is the Music Home Card: how many Songs are in the Inbox, at
+// Learning and in the Karaoke List, and the next Song Hunt.
+type HomeCardJSON struct {
+	Suggested int `json:"suggested"`
+	Learning  int `json:"learning"`
+	// Karaoke counts the Chorus and Full Songs.
+	Karaoke int `json:"karaoke"`
+	// NextHunt is null until Song Hunts come.
+	NextHunt any `json:"nextHunt"`
 }
 
 // SkipJSON is why the Owner skipped a Song.

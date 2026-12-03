@@ -329,15 +329,20 @@ func (s *SongsService) updateSongTool(ctx context.Context, arguments json.RawMes
 	if args.Notes != nil {
 		song.Notes = fromNotesJSON(*args.Notes)
 	}
-	if args.Progress != nil {
-		if !slices.Contains(progresses, *args.Progress) {
-			return nil, utils.Refusal{Message: fmt.Sprintf("progress must be suggested, learning, chorus, full or skipped, not %q", *args.Progress)}
+	was := song.Progress
+	if to := args.Progress; to != nil {
+		if !slices.Contains(progresses, *to) {
+			return nil, utils.Refusal{Message: fmt.Sprintf("progress must be suggested, learning, chorus, full or skipped, not %q", *to)}
 		}
 		var reason *model.SkipReason
 		if args.Skip != nil {
 			reason = args.Skip.Reason
 		}
-		if err := moveProgress(&song, *args.Progress, reason, s.now()); err != nil {
+		if *to == model.Skipped && was != model.Skipped && reason == nil {
+			// The Music Assistant skips a Song only for a reason the Owner gave.
+			return nil, skipReasonRefusal
+		}
+		if err := moveProgress(&song, *to, reason, s.now()); err != nil {
 			return nil, err
 		}
 	}
@@ -358,7 +363,7 @@ func (s *SongsService) updateSongTool(ctx context.Context, arguments json.RawMes
 			song.Skip.Note = strings.TrimSpace(*j.Note)
 		}
 	}
-	song, err = s.save(ctx, song)
+	song, err = s.save(ctx, song, was)
 	return toSongJSON(song, true), err
 }
 
@@ -368,17 +373,17 @@ var skipReasons = []model.SkipReason{model.NotMyVibe, model.TooHard, model.Nobod
 var skipReasonRefusal = utils.Refusal{Message: "moving to skipped takes a skip.reason: not_my_vibe, too_hard, nobody_sings or other"}
 
 // moveProgress moves song to the Progress to at now, by the rules the Tools
-// and the Owner's taps in the web app share: a Song moving to Skipped takes a
-// Skip Reason, one leaving it loses its skip, and a Song is decided once,
-// when it first leaves Suggested. Moving to the Progress it has changes
-// nothing.
+// and the Owner's taps in the web app share: a Song moving to Skipped keeps
+// its Skip Reason, which may be nil but not another value, one leaving it
+// loses its skip, and a Song is decided once, when it first leaves
+// Suggested. Moving to the Progress it has changes nothing.
 func moveProgress(song *model.Song, to model.Progress, reason *model.SkipReason, now time.Time) error {
 	if to == song.Progress {
 		return nil
 	}
 	song.Skip = nil
 	if to == model.Skipped {
-		if reason == nil || !slices.Contains(skipReasons, *reason) {
+		if reason != nil && !slices.Contains(skipReasons, *reason) {
 			return skipReasonRefusal
 		}
 		song.Skip = &model.Skip{Reason: reason}
@@ -390,20 +395,38 @@ func moveProgress(song *model.Song, to model.Progress, reason *model.SkipReason,
 	return nil
 }
 
-// save saves the changes to song, an existing Song, and returns it as saved.
-func (s *SongsService) save(ctx context.Context, song model.Song) (model.Song, error) {
+// save saves the changes to song, an existing Song read at Progress was, and
+// returns it as saved. It saves nothing if the Song moved from was since, so
+// a Tool and the Owner's tap at the same moment can't undo each other.
+func (s *SongsService) save(ctx context.Context, song model.Song, was model.Progress) (model.Song, error) {
 	if err := validate(song); err != nil {
 		return song, err
 	}
 	song.Key = songKey(song.Title, song.Artist)
-	err := s.songs.Replace(ctx, song)
+	err := s.songs.Replace(ctx, song, was)
 	switch {
 	case errors.Is(err, model.ErrSongExists):
 		return song, s.exists(ctx, song.Key)
 	case errors.Is(err, coreutils.ErrNotFound):
 		return song, utils.Refusal{Message: "there is no Song " + song.ID}
+	case errors.Is(err, model.ErrSongChanged):
+		return song, utils.Refusal{Message: "the Song's Progress changed meanwhile: get it again, and change it from there"}
 	}
 	return song, err
+}
+
+// tap moves song, read at one of the Progresses from, to the Progress to,
+// with reason for a Skip, as the Owner tapped in the web app. A Song at
+// another Progress, or moved meanwhile, is refused.
+func (s *SongsService) tap(ctx context.Context, song model.Song, from []model.Progress, to model.Progress, reason *model.SkipReason) (model.Song, error) {
+	if !slices.Contains(from, song.Progress) {
+		return song, utils.Refusal{Message: fmt.Sprintf("the Song is %s", song.Progress)}
+	}
+	was := song.Progress
+	if err := moveProgress(&song, to, reason, s.now()); err != nil {
+		return song, err
+	}
+	return s.save(ctx, song, was)
 }
 
 // delete deletes the Song with id.
