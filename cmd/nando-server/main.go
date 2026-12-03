@@ -283,8 +283,9 @@ func run() error {
 	nandoCore.AddNotificationProvider(moneyModule.NotificationProvider())
 	nandoCore.AddAssistant(moneyModule.Assistant())
 	musicModule, err := music.NewMusicModule(connectCtx, dbs.Music, nandoCore.Service(), music.Config{
-		// Without them, connecting Spotify answers 503 and no Playlist Sync
-		// runs: set once the Spotify app exists (#309).
+		// Without them, connecting Spotify sends the Owner back to
+		// ?spotify=failed and no Playlist Sync runs: set once the Spotify app
+		// exists (#309).
 		SpotifyClientID:     strings.TrimSpace(os.Getenv("SPOTIFY_CLIENT_ID")),
 		SpotifyClientSecret: strings.TrimSpace(os.Getenv("SPOTIFY_CLIENT_SECRET")),
 		// As Core builds its own and the web app's URLs from DOMAIN.

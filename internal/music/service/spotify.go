@@ -27,7 +27,8 @@ import (
 // are.
 type SpotifyConfig struct {
 	// ClientID and ClientSecret are the Spotify app's: without either,
-	// connecting is refused and no Playlist Sync runs.
+	// connecting sends the Owner back to ?spotify=failed and no Playlist Sync
+	// runs.
 	ClientID, ClientSecret string
 	// AccountsURL is Spotify's accounts service and APIURL its Web API.
 	AccountsURL, APIURL string
@@ -102,7 +103,7 @@ const scope = "playlist-read-private playlist-modify-private"
 // its callback must bring back within stateLifetime.
 func (s *SpotifyService) connect(w http.ResponseWriter, r *http.Request) {
 	if !s.configured() {
-		http.Error(w, "Spotify isn't set up on the server yet", http.StatusServiceUnavailable)
+		s.notSetUp(w, r)
 		return
 	}
 	state := rand.Text()
@@ -120,20 +121,31 @@ func (s *SpotifyService) connect(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, s.cfg.AccountsURL+"/authorize?"+query.Encode(), http.StatusFound)
 }
 
+// notSetUp sends the Owner back to Music's Settings Section as a failed
+// connect when the server has no Spotify app yet. Both routes are page
+// navigations, so an error page would strand them outside Nando.
+func (s *SpotifyService) notSetUp(w http.ResponseWriter, r *http.Request) {
+	s.connectFailed(w, r, "the server has no Spotify app (SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET)")
+}
+
+// connectFailed logs why connecting Spotify failed and sends the Owner back
+// to Music's Settings Section as a failed connect.
+func (s *SpotifyService) connectFailed(w http.ResponseWriter, r *http.Request, why string) {
+	log.Printf("connect Spotify: %s", why)
+	http.Redirect(w, r, s.cfg.WebURL+"/settings?spotify=failed", http.StatusFound)
+}
+
 // callback is where Spotify sends the Owner back after its consent page:
 // with the state connect gave it, and a code to exchange for tokens. Once
 // connected, it runs a Playlist Sync, which creates the playlists, and sends
 // the Owner back to Music's Settings Section either way.
 func (s *SpotifyService) callback(w http.ResponseWriter, r *http.Request) {
 	if !s.configured() {
-		http.Error(w, "Spotify isn't set up on the server yet", http.StatusServiceUnavailable)
+		s.notSetUp(w, r)
 		return
 	}
 	ctx, query := r.Context(), r.URL.Query()
-	failed := func(why string) {
-		log.Printf("connect Spotify: %s", why)
-		http.Redirect(w, r, s.cfg.WebURL+"/settings?spotify=failed", http.StatusFound)
-	}
+	failed := func(why string) { s.connectFailed(w, r, why) }
 	// Taken whatever else the query says, so it is never used twice.
 	kept, err := s.states.Take(ctx, hashOf(query.Get("state")), s.core.Now())
 	switch {

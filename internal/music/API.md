@@ -186,11 +186,11 @@ The Owner moves a Song at Learning, Chorus or Full up a step, or back down to un
 
 Nando keeps two private playlists in the Owner's Spotify, through the Spotify Web API, and makes them match the Songs: the **Inbox Playlist** ("Nando Inbox"), with every Suggested Song, and the **Karaoke Playlist** ("Nando Karaoke"), with every Learning, Chorus or Full Song. A Song without a `spotifyTrackId`, or Skipped, is in neither. Changes go one way, from Nando to Spotify: a change made in Spotify is undone at the next sync.
 
-Nando's Spotify app is in Development Mode, which works only while its owner has Spotify Premium. Its client ID and secret come from `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`: without either, connecting answers `503`, and no sync runs or calls Spotify.
+Nando's Spotify app is in Development Mode, which works only while its owner has Spotify Premium. Its client ID and secret come from `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`: without either, connecting sends the Owner back to `?spotify=failed`, and no sync runs or calls Spotify.
 
 ### `GET /api/music/spotify/connect`
 
-The web app's Connect button opens it as a page, not a fetch. `302` to Spotify's consent page (`/authorize`) with `response_type=code`, the app's `client_id`, the callback's `redirect_uri` and the scope `playlist-read-private playlist-modify-private`, and a random `state` that Nando keeps, by its hash, for 10 minutes. `503` without the Spotify app.
+The web app's Connect button opens it as a page, not a fetch. `302` to Spotify's consent page (`/authorize`) with `response_type=code`, the app's `client_id`, the callback's `redirect_uri` and the scope `playlist-read-private playlist-modify-private`, and a random `state` that Nando keeps, by its hash, for 10 minutes. `302` to `<web app>/settings?spotify=failed` without the Spotify app.
 
 ### `GET /api/music/spotify/callback?code=&state=`
 
@@ -200,7 +200,7 @@ Where Spotify sends the Owner back. It is a top-level browser redirect, so the S
 - With a good `state` and a `code`, Nando exchanges the code at Spotify's `/api/token`, with the app's credentials in HTTP Basic auth, and keeps the refresh token, the access token and its expiry in the settings document, under `spotify`.
 - Then it runs a Playlist Sync, which creates either playlist Nando holds no ID for, or whose ID Spotify answers `404` for: private, and described as kept by Nando.
 - `302` to `<web app>/settings?spotify=connected`; or, for an unknown, used or expired `state`, a denied consent (`error=access_denied`) or a failed exchange, to `?spotify=failed`. A failed sync still connects: `lastSync` says what went wrong.
-- `503` without the Spotify app.
+- `302` to `?spotify=failed` without the Spotify app.
 
 ### `POST /api/music/spotify/disconnect`
 

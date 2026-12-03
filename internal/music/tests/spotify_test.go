@@ -539,15 +539,21 @@ func TestTheTickSyncsOnceADayAndAgainWhileTheLastSyncFailed(t *testing.T) {
 	syncs(3, "the last sync went well")
 }
 
-func TestWithoutTheSpotifyAppConnectingIsUnavailableAndNothingCallsSpotify(t *testing.T) {
+func TestWithoutTheSpotifyAppConnectingSendsTheOwnerBackAndNothingCallsSpotify(t *testing.T) {
 	spotify := newFakeSpotify(t)
 	cfg := spotify.config()
 	cfg.SpotifyClientID, cfg.SpotifyClientSecret = "", ""
 	n, phone := signedInBrowserWith(t, cfg)
 	session := phone.tools()
 
-	phone.must(http.MethodGet, "/api/music/spotify/connect", nil, http.StatusServiceUnavailable)
-	phone.must(http.MethodGet, "/api/music/spotify/callback?"+url.Values{"code": {spotifyCode}, "state": {"MADEUPSTATEMADEUPSTATEMADE"}}.Encode(), nil, http.StatusServiceUnavailable)
+	// The Owner is sent back to Music's Settings Section, never left on a bare error page outside Nando.
+	failed := webOrigin + "/settings?spotify=failed"
+	if got := phone.startConnecting().String(); got != failed {
+		t.Errorf("connect without the Spotify app sent the browser to %q; want %q", got, failed)
+	}
+	if got := phone.callback(url.Values{"code": {spotifyCode}, "state": {"MADEUPSTATEMADEUPSTATEMADE"}}); got != failed {
+		t.Errorf("the callback without the Spotify app sent the browser to %q; want %q", got, failed)
+	}
 	song := n.songWithTrack(session, "Suggested Song", 1, "suggested")
 	phone.must(http.MethodPost, "/api/music/songs/"+song.ID+"/decision", map[string]any{"decision": "keep"}, http.StatusOK)
 	n.tick()
