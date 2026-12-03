@@ -7,7 +7,7 @@ The Owner sings karaoke in Japan, sometimes with Japanese friends and sometimes 
 - **Nando tracks Songs, never their lyrics.** Lyrics are copyrighted, so neither Nando nor Claude stores or writes them out. The Owner reads them in Spotify's synced lyrics view, or opens a Song's Genius or YouTube link.
 - **A Song's Song Notes are Claude's own words, in English**, like Genius annotations but written fresh:
   - **the gist**: what the song is about, and why everyone knows it (a film, a TikTok trend, the wedding song);
-  - **the chorus**: what each line means, its wordplay, slang and references, each line pointed to by a short quote of a few words, never the whole chorus;
+  - **the chorus**: what each line means, its wordplay, slang and references, each line pointed to by a short quote of a few words, never the whole chorus. Nando refuses a quote longer than 40 characters;
   - **a verse highlight**, only when a verse line is famous or easy to remember;
   - **for a Japanese Song**: the readings of the chorus's harder Kanji and its grammar.
 - **What the Owner learns is the chorus.** A Song's **Progress** is one of:
@@ -63,4 +63,4 @@ The Owner sings karaoke in Japan, sometimes with Japanese friends and sometimes 
 - **Spotify**: one Spotify developer app, in Development Mode, which is enough for one person. Since March 2026, a Development Mode app works only while its owner pays for Spotify Premium, so the Owner's Premium must stay active, or the playlists stop syncing until it is back. The app's client ID and secret come from Secret Manager, and its redirect URI is the server's callback. Development Mode uses `/playlists/{id}/items` to read, add and remove a playlist's tracks, and search returns at most 10 results.
 - The Assistants' scheduled task gains the Spotify connector, which every Assistant then has. Only the Music skill uses it.
 - Each Song Hunt uses some of the Owner's Claude usage. The Starter Hunt is the largest.
-- Song Notes are Claude's words about a song, with only short quotes. The skill holds that rule, since Nando can't check it.
+- Song Notes are Claude's words about a song, with only short quotes. Nando caps each quote's length, but only the skill can keep the explanations from adding up to the lyrics.
