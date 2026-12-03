@@ -68,6 +68,14 @@ type SettingsJSON struct {
 	TasteProfile  *TasteProfileJSON `json:"tasteProfile"`
 }
 
+// SettingsAnswerJSON is the settings as the Tools and the web app answer
+// with them: SettingsJSON, and how Nando stands with the Owner's Spotify,
+// which only connecting and disconnecting change.
+type SettingsAnswerJSON struct {
+	SettingsJSON
+	Spotify SpotifyJSON `json:"spotify"`
+}
+
 // MixTargetsJSON is the Mix Targets. Languages are by their codes, en, ja
 // and es; a save that sends them replaces all three. A field left out of a
 // save is nil, and keeps its saved value.

@@ -18,6 +18,11 @@ One document:
   "tasteProfile": {
     "text": "Likes big choruses; skips slow ballads.",
     "updatedAt": "2026-12-03T12:00:00Z"
+  },
+  "spotify": {
+    "connected": true,
+    "connectedAt": "2026-12-03T12:00:00Z",
+    "lastSync": {"at": "2026-12-03T12:00:05Z", "ok": true, "error": ""}
   }
 }
 ```
@@ -27,6 +32,9 @@ One document:
   - `languages`: a whole percentage for English (`en`), Japanese (`ja`) and Spanish (`es`), each 0 to 100, adding up to 100: 40, 40 and 20 until changed. A save that sends them replaces all three, and a language left out is 0.
   - `classicShare`: the Classic percentage, 0 to 100, Trending being the rest: 70 until changed.
 - `tasteProfile`: the Music Assistant's summary of what the Owner likes and doesn't in music, read by every Song Hunt. `text` is at most 4,000 characters, empty until written. `updatedAt` is when the text last changed, `null` until it first does: Nando sets it, and a save that sends the same text leaves it.
+- `spotify`: how Nando stands with the Owner's Spotify (see [Spotify](#spotify)), which only connecting and disconnecting change: a save never takes it. It never carries a token.
+  - `connected`: whether Nando holds the Owner's Spotify tokens. `connectedAt`: when the Owner last connected, `null` while not connected.
+  - `lastSync`: how the last [Playlist Sync](#the-playlist-sync) went, `null` before the first: when it ran (`at`), whether it went well (`ok`), and why not (`error`, `""` when it did).
 
 ## Songs
 
@@ -168,6 +176,44 @@ The Owner moves a Song at Learning, Chorus or Full up a step, or back down to un
 
 `progress` is `learning`, `chorus` or `full`; moving to the Progress the Song has changes nothing. `200`: the Song. `400` for any other `progress`, `404` for no such Song, and `409` for a Song that is `suggested` or `skipped`, or moved meanwhile.
 
+## Spotify
+
+Nando keeps two private playlists in the Owner's Spotify, through the Spotify Web API, and makes them match the Songs: the **Inbox Playlist** ("Nando Inbox"), with every Suggested Song, and the **Karaoke Playlist** ("Nando Karaoke"), with every Learning, Chorus or Full Song. A Song without a `spotifyTrackId`, or Skipped, is in neither. Changes go one way, from Nando to Spotify: a change made in Spotify is undone at the next sync.
+
+Nando's Spotify app is in Development Mode, which works only while its owner has Spotify Premium. Its client ID and secret come from `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`: without either, connecting answers `503`, and no sync runs or calls Spotify.
+
+### `GET /api/music/spotify/connect`
+
+The web app's Connect button opens it as a page, not a fetch. `302` to Spotify's consent page (`/authorize`) with `response_type=code`, the app's `client_id`, the callback's `redirect_uri` and the scope `playlist-read-private playlist-modify-private`, and a random `state` that Nando keeps, by its hash, for 10 minutes. `503` without the Spotify app.
+
+### `GET /api/music/spotify/callback?code=&state=`
+
+Where Spotify sends the Owner back. It is a top-level browser redirect, so the Session cookie comes along: without a Session, `401`.
+
+- The `state` is used once, whatever the outcome, and only within its 10 minutes.
+- With a good `state` and a `code`, Nando exchanges the code at Spotify's `/api/token`, with the app's credentials in HTTP Basic auth, and keeps the refresh token, the access token and its expiry in the settings document, under `spotify`.
+- Then it runs a Playlist Sync, which creates either playlist Nando holds no ID for, or whose ID Spotify answers `404` for: private, and described as kept by Nando.
+- `302` to `<web app>/settings?spotify=connected`; or, for an unknown, used or expired `state`, a denied consent (`error=access_denied`) or a failed exchange, to `?spotify=failed`. A failed sync still connects: `lastSync` says what went wrong.
+- `503` without the Spotify app.
+
+### `POST /api/music/spotify/disconnect`
+
+Forgets the tokens: no sync runs until the Owner connects again. The playlists stay in Spotify, and Nando keeps their IDs, to use again on the next connect. `204`.
+
+### The Playlist Sync
+
+- **What it does**: it reads each playlist with `GET /playlists/{id}/items`, 50 items a page through all of it, removes what shouldn't be there with `DELETE /playlists/{id}/items` and adds what's missing with `POST /playlists/{id}/items`, at most 100 tracks a request. A track there twice is removed, then added once. The order isn't kept.
+- **When**:
+  - in the background, after any Song change that touches the playlists: an add, a Progress change by a tap or a Tool, a change of `spotifyTrackId`, or a delete. The tap or Tool answers without waiting. Changes made while a sync runs lead to one more after it;
+  - at the tick, once a day, and at every tick while the last sync failed, or while a Song change is left unsynced because its background sync never finished (Nando counts those changes in the settings document). It never fails the tick;
+  - when the Music Assistant asks for one with `music_sync_playlists`, and after connecting.
+- One sync runs at a time, for at most 30 seconds, and records how it went in `lastSync`.
+- **Tokens**: the access token is refreshed when it is within a minute of its expiry. A refresh Spotify answers with `invalid_grant` disconnects Nando, with `lastSync.error` saying to connect Spotify again.
+- **Errors**, in `lastSync.error`:
+  - a `403` is "Spotify refused: is the Owner's Premium active?";
+  - a `429` is tried once more after its `Retry-After`, if that is at most 30 seconds; else the sync gives up until the next one;
+  - any other answer names its status and request. No error carries a token.
+
 ## Tools
 
 Each Tool answers JSON. A Tool refuses what it can't do with a message saying why, and changes nothing.
@@ -187,6 +233,7 @@ Each Tool answers JSON. A Tool refuses what it can't do with a message saying wh
 | `music_save_settings` | `learningLimit`; `mixTargets` `{languages, classicShare}`; `tasteProfile` `{text}` | Changes the settings. Only the fields sent change, within `mixTargets` too, and at least one must come. Refuses the whole save if any field is wrong or not a setting. Answers the settings |
 | `music_add_song` | the [Song](#songs)'s `title`, `titleReading`, `artist`, `language`, `kind`, `crowd`, `karaoke`, `links` and `notes`; `progress` | Adds a Song. `progress` is `suggested` (the default), with `source: hunt`, or `learning`, with `source: owner`, decided now. Refuses a duplicate with the Song kept's `id` and Progress, and anything that breaks a rule of Songs. Answers the Song |
 | `music_update_song` | `id`; the fields that change; `progress`; `skip` `{reason, note}` | Changes the Song. Within `karaoke` and `links` only the fields sent change, a link sent as `""` taken out; `notes` are replaced whole. Moving to `skipped` takes `skip.reason`, and moving away clears `skip`; `skip` is refused for a Song not Skipped. Refuses the whole change if any field is wrong, or if the Song's Progress changed since it was read, by a tap in the web app. Answers the Song |
+| `music_sync_playlists` | none | Runs a [Playlist Sync](#the-playlist-sync) now, and answers `lastSync` `{at, ok, error}`. Refuses while Nando has no Spotify app, or isn't connected |
 
 ### Destructive (`destructiveHint`)
 
@@ -196,4 +243,4 @@ Each Tool answers JSON. A Tool refuses what it can't do with a message saying wh
 
 ## Database
 
-The `music` database holds `settings`, one document, and `songs`, with a unique index on each Song's normalized title and artist (`key`) and one on `progressAt`.
+The `music` database holds `settings`, one document, which also holds the Spotify tokens and the playlists' IDs under `spotify`; `songs`, with a unique index on each Song's normalized title and artist (`key`) and one on `progressAt`; and `spotify_states`, the hash of each connect's `state`, which MongoDB deletes once it expires.

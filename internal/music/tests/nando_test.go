@@ -43,7 +43,11 @@ var today = time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 // nando is the whole HTTP API, Core and Music, over a fresh MongoDB, as main
 // wires it.
 type nando struct {
-	t        *testing.T
+	t *testing.T
+	// mongoURI and cfg are what it runs on, for another instance of it.
+	mongoURI string
+	cfg      music.Config
+	music    *music.Module
 	clock    *clock
 	core     *core.Core
 	handler  http.Handler
@@ -52,7 +56,29 @@ type nando struct {
 
 func newNando(t *testing.T) *nando {
 	t.Helper()
-	client, err := mongo.Connect(options.Client().ApplyURI(testmongo.URI(t)))
+	return newNandoWith(t, music.Config{})
+}
+
+// newNandoWith is newNando with the Module's cfg, such as a fake Spotify's.
+func newNandoWith(t *testing.T, cfg music.Config) *nando {
+	t.Helper()
+	return newNandoOn(t, testmongo.URI(t), cfg)
+}
+
+// anotherInstance is another instance of n's server, over the same
+// database, as when Cloud Run starts a new one: with its own clock, at n's
+// time.
+func (n *nando) anotherInstance() *nando {
+	n.t.Helper()
+	other := newNandoOn(n.t, n.mongoURI, n.cfg)
+	other.clock.Set(n.clock.now)
+	return other
+}
+
+// newNandoOn is newNandoWith over the MongoDB at mongoURI.
+func newNandoOn(t *testing.T, mongoURI string, cfg music.Config) *nando {
+	t.Helper()
+	client, err := mongo.Connect(options.Client().ApplyURI(mongoURI))
 	if err != nil {
 		t.Fatalf("connect MongoDB: %v", err)
 	}
@@ -73,16 +99,23 @@ func newNando(t *testing.T) *nando {
 	if err != nil {
 		t.Fatalf("core.New: %v", err)
 	}
-	m, err := music.NewMusicModule(context.Background(), client.Database("music"), c.Service(), music.Config{})
+	m, err := music.NewMusicModule(context.Background(), client.Database("music"), c.Service(), cfg)
 	if err != nil {
 		t.Fatalf("NewMusicModule: %v", err)
 	}
+	// Registered after MongoDB's disconnect, so it runs first: no Playlist
+	// Sync outlives the test.
+	t.Cleanup(func() { m.WaitForSyncs(context.Background()) })
 	c.AddAssistant(m.Assistant())
 	c.AddToolProvider(m.ToolProvider())
+	c.AddTickJob(m.TickJob())
 	return &nando{
-		t:     t,
-		clock: clk,
-		core:  c,
+		t:        t,
+		mongoURI: mongoURI,
+		cfg:      cfg,
+		music:    m,
+		clock:    clk,
+		core:     c,
 		handler: server.New(server.Config{
 			AllowedOrigins: []string{webOrigin},
 			Core:           c,
@@ -103,7 +136,13 @@ type browser struct {
 // enrolled a Passkey and has a Session, its clock set to today.
 func signedInBrowser(t *testing.T) (*nando, *browser) {
 	t.Helper()
-	n := newNando(t)
+	return signedInBrowserWith(t, music.Config{})
+}
+
+// signedInBrowserWith is signedInBrowser with the Module's cfg.
+func signedInBrowserWith(t *testing.T, cfg music.Config) (*nando, *browser) {
+	t.Helper()
+	n := newNandoWith(t, cfg)
 	phone := &browser{nando: n, passkey: testpasskey.New()}
 	code, err := n.core.IssueEnrollmentCode(context.Background())
 	if err != nil {
@@ -221,4 +260,9 @@ func (n *nando) ownerSays(assistant string, updateID, messageID int64, text stri
 	if rec.Code != http.StatusOK {
 		n.t.Fatalf("POST /messenger/telegram/%s: status = %d, body %q", assistant, rec.Code, rec.Body)
 	}
+}
+
+// WaitForSyncs waits for the Playlist Syncs running in the background.
+func (n *nando) WaitForSyncs() {
+	n.music.WaitForSyncs(context.Background())
 }

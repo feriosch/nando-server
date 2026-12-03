@@ -30,7 +30,19 @@ func (r settings) Find(ctx context.Context) (model.Settings, error) {
 	return s, utils.NotFound(err)
 }
 
+// Save writes only the settings' own fields, so the spotify part of the
+// document (spotify.go) is kept.
 func (r settings) Save(ctx context.Context, s model.Settings) error {
-	_, err := r.collection.ReplaceOne(ctx, bson.D{{Key: "_id", Value: settingsID}}, s, options.Replace().SetUpsert(true))
+	_, err := r.collection.UpdateOne(ctx, bson.D{{Key: "_id", Value: settingsID}},
+		bson.D{{Key: "$set", Value: settingsFields(s)}}, options.UpdateOne().SetUpsert(true))
 	return err
+}
+
+// settingsFields are the settings' own fields in their document.
+func settingsFields(s model.Settings) bson.D {
+	return bson.D{
+		{Key: "learningLimit", Value: s.LearningLimit},
+		{Key: "mixTargets", Value: s.MixTargets},
+		{Key: "tasteProfile", Value: s.TasteProfile},
+	}
 }
