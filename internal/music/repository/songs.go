@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"regexp"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -101,6 +102,28 @@ func (r songs) Replace(ctx context.Context, song model.Song, was model.Progress)
 		return err
 	}
 	return model.ErrSongChanged
+}
+
+func (r songs) MoveProgress(ctx context.Context, song model.Song, was model.Progress) (model.Song, error) {
+	var saved model.Song
+	err := r.collection.FindOneAndUpdate(ctx,
+		bson.D{{Key: "_id", Value: song.ID}, {Key: "progress", Value: was}},
+		bson.D{{Key: "$set", Value: bson.D{
+			{Key: "progress", Value: song.Progress},
+			{Key: "progressAt", Value: song.ProgressAt},
+			{Key: "decidedAt", Value: song.DecidedAt},
+			{Key: "skip", Value: song.Skip},
+		}}},
+		options.FindOneAndUpdate().SetReturnDocument(options.After),
+	).Decode(&saved)
+	if !errors.Is(err, mongo.ErrNoDocuments) {
+		return saved, err
+	}
+	// Either the Song is gone, or it moved from was.
+	if _, err := r.Find(ctx, song.ID); err != nil {
+		return saved, err
+	}
+	return saved, model.ErrSongChanged
 }
 
 func (r songs) CountByProgress(ctx context.Context) (map[model.Progress]int, error) {

@@ -182,6 +182,12 @@ type SongsRepository interface {
 	// at Progress was, or returns ErrSongChanged if it isn't, ErrSongExists,
 	// or Core's utils.ErrNotFound.
 	Replace(ctx context.Context, song Song, was Progress) error
+	// MoveProgress saves only song's Progress, its time, decidedAt and skip
+	// over the Song with its ID while that Song is still at Progress was,
+	// leaving its other fields as they are saved, and returns the Song as
+	// saved; or ErrSongChanged if it isn't at was, or Core's
+	// utils.ErrNotFound.
+	MoveProgress(ctx context.Context, song Song, was Progress) (Song, error)
 	// CountByProgress returns how many Songs are at each Progress, leaving
 	// out a Progress no Song is at.
 	CountByProgress(ctx context.Context) (map[Progress]int, error)

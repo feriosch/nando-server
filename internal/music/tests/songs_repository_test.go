@@ -50,3 +50,41 @@ func TestASongChangedFromAStaleProgressIsNotSaved(t *testing.T) {
 		t.Errorf("Replace of no Song = %v; want ErrNotFound", err)
 	}
 }
+
+// The Owner's tap moves a Song read before a Tool changed its other fields:
+// the tap must keep the Tool's change, and save only the Progress.
+func TestATapKeepsAToolsChangeToTheSongsOtherFields(t *testing.T) {
+	ctx := context.Background()
+	client, err := mongo.Connect(options.Client().ApplyURI(testmongo.URI(t)))
+	if err != nil {
+		t.Fatalf("connect MongoDB: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Disconnect(context.Background()) })
+	songs, err := repository.NewSongs(ctx, client.Database("music"))
+	if err != nil {
+		t.Fatalf("NewSongs: %v", err)
+	}
+	song := model.Song{Key: "paperlanterns/theimaginarytides", Title: "Paper Lanterns", Artist: "The Imaginary Tides", Progress: model.Learning}
+	if song.ID, err = songs.Insert(ctx, song); err != nil {
+		t.Fatalf("Insert: %v", err)
+	}
+	tapped, toolChanged := song, song
+	tapped.Progress = model.Chorus
+	toolChanged.Notes.Gist = "A new gist"
+
+	if err := songs.Replace(ctx, toolChanged, model.Learning); err != nil {
+		t.Fatalf("Replace from learning: %v", err)
+	}
+	saved, err := songs.MoveProgress(ctx, tapped, model.Learning)
+	if err != nil || saved.Progress != model.Chorus || saved.Notes.Gist != "A new gist" {
+		t.Errorf("MoveProgress = %+v, %v; want the Song at chorus with the Tool's gist", saved, err)
+	}
+	if _, err := songs.MoveProgress(ctx, tapped, model.Learning); !errors.Is(err, model.ErrSongChanged) {
+		t.Errorf("MoveProgress from learning again = %v; want ErrSongChanged", err)
+	}
+	gone := song
+	gone.ID = "6650c0ffee0000000000abcd"
+	if _, err := songs.MoveProgress(ctx, gone, model.Learning); !errors.Is(err, coreutils.ErrNotFound) {
+		t.Errorf("MoveProgress of no Song = %v; want ErrNotFound", err)
+	}
+}

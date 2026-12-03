@@ -77,7 +77,7 @@ A Song is a song the Owner may learn to sing at karaoke. Its Song Notes are the 
 - `progress`: `suggested` (in the Inbox), `learning` (kept), `chorus` (the Owner can sing the chorus), `full` (the whole song) or `skipped`.
   - `skip`, only while Skipped, else `null`: `reason`, the Skip Reason (`not_my_vibe`, `too_hard`, `nobody_sings` or `other`), or `null` when the Owner skipped without one; `note`, what the Owner said about an *other* Skip, `""` for none; and `askedAt`, when the Music Assistant asked about it, `null` until it does.
   - The Music Assistant moves a Song to `skipped` only with a Skip Reason; the Owner's Skip tap may leave it out. Leaving `skipped` clears `skip`.
-  - A change to a Song is saved only while its Progress is still the one it was read at, so a Tool and a tap at the same moment never undo each other: the later one is refused, and changes nothing.
+  - A change to a Song is saved only while its Progress is still the one it was read at, so a Tool and a tap at the same moment never undo each other: the later one is refused, and changes nothing. A tap saves only the Progress and what moves with it, so a Tool's change to the Song's other fields meanwhile is kept.
 - `source`: `hunt` for a Song the Music Assistant suggested, or `owner` for one the Owner asked for. `huntId` is the Song Hunt that suggested it, `null` until Song Hunts come.
 - `addedAt`; `progressAt`, when the Progress last changed; and `decidedAt`, when the Song first left Suggested, `null` until it does: set once, however the Progress moves after.
 - **No duplicates**: two Songs never share a title and artist, compared in NFKC, in lower case, and without punctuation, symbols (such as `~` and `♪`) or spaces. Adding or changing a Song to one Nando has already is refused with that Song's `id` and Progress.
@@ -138,7 +138,7 @@ The fields are the [Song](#songs)'s.
 ```
 
 - `crowd`, optional: `japanese` lists the Songs for the `japanese` and `both` Crowds, and `international` those for `international` and `both`. Without it, every one is listed; any other `crowd` is `400`.
-- Within a language, `full` Songs come before `chorus` ones, each by title.
+- Within a language, `full` Songs come before `chorus` ones, each by title, or by its `titleReading` for a title that has one.
 
 ### `GET /api/music/songs/{id}`
 

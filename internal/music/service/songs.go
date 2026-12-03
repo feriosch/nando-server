@@ -416,8 +416,11 @@ func (s *SongsService) save(ctx context.Context, song model.Song, was model.Prog
 }
 
 // tap moves song, read at one of the Progresses from, to the Progress to,
-// with reason for a Skip, as the Owner tapped in the web app. A Song at
-// another Progress, or moved meanwhile, is refused.
+// with reason for a Skip, as the Owner tapped in the web app, and returns it
+// as saved. It saves only the Progress and what moves with it, so a Tool's
+// change to the Song's other fields meanwhile is kept. A Song at another
+// Progress, or moved meanwhile, is refused; a Song gone meanwhile is Core's
+// utils.ErrNotFound.
 func (s *SongsService) tap(ctx context.Context, song model.Song, from []model.Progress, to model.Progress, reason *model.SkipReason) (model.Song, error) {
 	if !slices.Contains(from, song.Progress) {
 		return song, utils.Refusal{Message: fmt.Sprintf("the Song is %s", song.Progress)}
@@ -426,7 +429,11 @@ func (s *SongsService) tap(ctx context.Context, song model.Song, from []model.Pr
 	if err := moveProgress(&song, to, reason, s.now()); err != nil {
 		return song, err
 	}
-	return s.save(ctx, song, was)
+	saved, err := s.songs.MoveProgress(ctx, song, was)
+	if errors.Is(err, model.ErrSongChanged) {
+		return song, utils.Refusal{Message: "the Song's Progress changed meanwhile"}
+	}
+	return saved, err
 }
 
 // delete deletes the Song with id.

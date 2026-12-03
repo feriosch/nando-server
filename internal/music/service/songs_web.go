@@ -60,7 +60,8 @@ var karaokeCrowds = map[string][]model.Crowd{
 
 // karaoke answers the Karaoke List: the Chorus and Full Songs for the crowd
 // asked for, or all of them, grouped by language. Within a language Full
-// Songs come first, then Chorus ones, each by title.
+// Songs come first, then Chorus ones, each by title, or by its reading for a
+// title that has one.
 func (s *SongsService) karaoke(w http.ResponseWriter, r *http.Request) {
 	crowd := r.URL.Query().Get("crowd")
 	allowed, ok := karaokeCrowds[crowd]
@@ -77,7 +78,7 @@ func (s *SongsService) karaoke(w http.ResponseWriter, r *http.Request) {
 	slices.SortFunc(list, func(a, b model.Song) int {
 		return cmp.Or(
 			cmp.Compare(progressRank(b.Progress), progressRank(a.Progress)),
-			cmp.Compare(strings.ToLower(a.Title), strings.ToLower(b.Title)),
+			cmp.Compare(sortTitle(a), sortTitle(b)),
 			cmp.Compare(a.ID, b.ID),
 		)
 	})
@@ -90,6 +91,13 @@ func (s *SongsService) karaoke(w http.ResponseWriter, r *http.Request) {
 		groups[language] = toSummaries(byLanguage[language])
 	}
 	coreutils.WriteJSON(w, http.StatusOK, groups)
+}
+
+// sortTitle is what the Karaoke List orders song by: its title's reading,
+// for a title that has one, such as a Japanese title in kanji, else its
+// title, in lower case either way.
+func sortTitle(song model.Song) string {
+	return strings.ToLower(cmp.Or(song.TitleReading, song.Title))
 }
 
 // progressRank orders the Progress a Song can have in the Karaoke List: Full
@@ -166,7 +174,7 @@ func (s *SongsService) postProgress(w http.ResponseWriter, r *http.Request) {
 
 // writeTap moves the Song in the path, at one of the Progresses from, to the
 // Progress to, and answers it. A Song at another Progress, or moved
-// meanwhile, is 409.
+// meanwhile, is 409, and one gone meanwhile 404.
 func (s *SongsService) writeTap(w http.ResponseWriter, r *http.Request, from []model.Progress, to model.Progress, reason *model.SkipReason) {
 	song, ok := s.fromPath(w, r)
 	if !ok {
@@ -175,6 +183,8 @@ func (s *SongsService) writeTap(w http.ResponseWriter, r *http.Request, from []m
 	song, err := s.tap(r.Context(), song, from, to, reason)
 	var refusal utils.Refusal
 	switch {
+	case errors.Is(err, coreutils.ErrNotFound):
+		http.Error(w, "no such Song", http.StatusNotFound)
 	case errors.As(err, &refusal):
 		http.Error(w, refusal.Message, http.StatusConflict)
 	case err != nil:

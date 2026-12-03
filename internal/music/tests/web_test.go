@@ -143,7 +143,9 @@ func TestTheKaraokeListGroupsTheChorusAndFullSongsByLanguageAndFiltersByCrowd(t 
 	n.songsAt(session, today.Add(1*time.Minute), "chorus", map[string]any{"crowd": "both"}, "Apple Road")
 	n.songsAt(session, today.Add(2*time.Minute), "full", map[string]any{"crowd": "international"}, "Moon Bay")
 	n.songsAt(session, today.Add(3*time.Minute), "chorus", map[string]any{"crowd": "international"}, "Banana Sky")
-	n.songsAt(session, today.Add(4*time.Minute), "chorus", map[string]any{"crowd": "japanese", "language": "ja"}, "夜明けの作り話")
+	n.songsAt(session, today.Add(4*time.Minute), "chorus", map[string]any{"crowd": "japanese", "language": "ja", "titleReading": "よあけのつくりばなし"}, "夜明けの作り話")
+	// By its reading, あおい, it comes before よあけ, though 青 comes after 夜.
+	n.songsAt(session, today.Add(4*time.Minute+30*time.Second), "chorus", map[string]any{"crowd": "both", "language": "ja", "titleReading": "あおいつくりばなし"}, "青い作り話")
 	n.songsAt(session, today.Add(5*time.Minute), "learning", map[string]any{"crowd": "both"}, "Almost Sung")
 	n.songsAt(session, today.Add(6*time.Minute), "suggested", map[string]any{"crowd": "both", "language": "es"}, "Canción Nueva")
 	n.songsAt(session, today.Add(7*time.Minute), "skipped", map[string]any{"crowd": "both", "language": "es"}, "Canción Olvidada")
@@ -154,17 +156,17 @@ func TestTheKaraokeListGroupsTheChorusAndFullSongsByLanguageAndFiltersByCrowd(t 
 	}{
 		{"", map[string][]string{
 			"en": {"Moon Bay", "Zebra Night", "Apple Road", "Banana Sky"},
-			"ja": {"夜明けの作り話"},
+			"ja": {"青い作り話", "夜明けの作り話"},
 			"es": {},
 		}},
 		{"?crowd=japanese", map[string][]string{
 			"en": {"Zebra Night", "Apple Road"},
-			"ja": {"夜明けの作り話"},
+			"ja": {"青い作り話", "夜明けの作り話"},
 			"es": {},
 		}},
 		{"?crowd=international", map[string][]string{
 			"en": {"Moon Bay", "Apple Road", "Banana Sky"},
-			"ja": {},
+			"ja": {"青い作り話"},
 			"es": {},
 		}},
 	} {
