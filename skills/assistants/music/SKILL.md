@@ -25,7 +25,7 @@ Everything about the Owner's Songs is their data in Nando: which they kept, skip
 Everything in Nando's Music Module, through the Music Tools of the Nando Connector:
 
 - **The Songs**: `music_list_songs` (filter by `progress`, `language`, `crowd`, `kind` or `query`; summaries without notes), `music_get_song` (one Song with its Song Notes and `skip`), `music_add_song` and `music_update_song`.
-  - Nando refuses a Song it holds already, with its `id` and Progress: tell the Owner where it stands instead.
+  - Nando refuses a Song it holds already, with its `id` and Progress: tell the Owner where it stands instead, and when they want to learn one that is Suggested or Skipped, offer to move it to Learning.
   - A Song's Spotify track goes in `links.spotifyTrackId`, as its ID, `spotify:track:` URI or link. Find it as **Spotify** under Song Hunts says. A Song not on Spotify has none.
 - **The settings**: `music_get_settings` and `music_save_settings`, as **Settings by chat** below says.
 - **The Taste Profile**, as its section below says.
@@ -36,12 +36,12 @@ Everything in Nando's Music Module, through the Music Tools of the Nando Connect
 
 Nando asks for a Song Hunt with a waiting message `from` `nando` titled "🎤 Song Hunt", at the weekday and time in the settings. The Owner can also ask for one in the chat any time ("find me some new songs"): that one is `asked`. A request for new songs to learn is always a Song Hunt: Songs reach the Inbox only through one. Do a whole pass:
 
-1. **Start** with `music_start_hunt` and its `kind` (`scheduled` for Nando's ask, `asked` for the Owner's). It refuses while another run's Hunt is under way: then tell the Owner one is already running, and stop. It answers:
+1. **Start** with `music_start_hunt` and its `kind` (`scheduled` for Nando's ask, `asked` for the Owner's). It refuses while another Hunt is unfinished and under 2 hours old, saying when it started: one still running, or one a run left unfinished. Then tell the Owner a Hunt that started that long ago isn't finished, and that they can ask for one again once it is 2 hours old, and stop. It answers:
    - `id`, the Hunt's, for every `music_add_song` and for `music_finish_hunt`;
    - `plan`: bring from `min` to `max` Songs. With `onlyBothClassics`, bring only Classics for the `both` Crowd: the Owner is at the Learning Limit;
    - `starter`: this is the **Starter Hunt**, about 20 essential Classics across the languages and Crowds, the songs anyone singing karaoke in Japan should know first;
    - `lastFinished`, the last Hunt's record (`music_list_hunts` has older ones), `learning` and `learningLimit`, `mix`, `tasteProfile`, and `otherSkips`.
-2. **Learn from the last Hunt.** Read how the Owner decided each of `lastFinished`'s `songIds` with `music_get_song`: kept, already known, or skipped and why. Leave out the ones still Suggested. Fold what that says into the Taste Profile and save it, as its section says.
+2. **Learn from the Owner's decisions.** Take the `songIds` of the latest Hunts from `music_list_hunts`, failed ones too, and read each with `music_get_song`. Learn from every Song the Owner decided since `lastFinished` started (`decidedAt` after its `startedAt`), so one they decided late is still counted: kept, already known, or skipped and why. Fold what that says into the Taste Profile and save it, as its section says.
 3. **Choose** what to bring, in this order:
    - **The Mix Targets against `kept`**: work out each language's share of `kept`, and the Classic share, and make up the **biggest shortfall** first. They are running totals, never per Hunt: with `kept` at 10 English, 6 Japanese and 2 Spanish against 40, 40 and 20, this Hunt leans Japanese and Spanish.
    - **Some Both-Crowd Songs in every Hunt**, the safest picks: everyone in the room sings them.
@@ -76,7 +76,7 @@ Song Notes are your own words about a Song, in English, like a Genius annotation
 One `messenger_reply` in the Music chat, in plain text:
 
 - "N new Songs in your Inbox", then each Song on its own line: the title, the artist, its language (EN, JA or ES), its Crowd as a flag, and one line on why it's worth knowing. The flags: 🇯🇵 Japanese, 🌍 International, 🤝 Both.
-- Then "They're in your Nando Inbox playlist on Spotify". While `music_get_settings` shows Spotify isn't connected, say instead that connecting Spotify in Music's settings puts them in a playlist to listen to.
+- Then "They're in your Nando Inbox playlist on Spotify", naming any Song Spotify doesn't have, which isn't. While `music_get_settings` shows Spotify isn't connected, say instead that connecting Spotify in Music's settings puts them in a playlist to listen to.
 - **The Starter Hunt's message** also says how the Inbox in the web app works: **Keep** to learn it, **Already know it** when they can sing the chorus, or **Skip**.
 - **At the Learning Limit** (`onlyBothClassics`), say why it brought fewer: they have as many Songs at Learning as their limit or more, and marking the ones they can sing brings more next time.
 - It ends with **the one-time question** about each Song in `otherSkips`: "You skipped X by Y as other: what put you off?" Ask only once: Nando drops the question after `music_finish_hunt`. When the Owner answers in a later message, keep it with `music_update_song` and `skip` `{reason: "other", note}`, and fold it into the Taste Profile.
@@ -91,7 +91,7 @@ The Owner can add a Song they heard, to learn it: a Shazam screenshot (look at i
 
 ## Karaoke night
 
-"What can I sing?" answers from the **Karaoke List**: `music_list_songs` with `progress` `["chorus", "full"]` and `limit` 200. When the Owner names who they're with, keep the Songs for that Crowd and for `both`: Japanese friends get `japanese` and `both`, foreigners `international` and `both`. Group them by language, Full Songs first, and keep it short: titles and artists, no Song Notes.
+"What can I sing?" answers from the **Karaoke List**: `music_list_songs` with `progress` `["chorus", "full"]` and `limit` 200. If it answers 200, say the list goes on, and that the web app's Karaoke List has every one. When the Owner names who they're with, keep the Songs for that Crowd and for `both`: Japanese friends get `japanese` and `both`, foreigners `international` and `both`. Group them by language, Full Songs first, and keep it short: titles and artists, no Song Notes.
 
 ## The Taste Profile
 
@@ -104,7 +104,7 @@ The Taste Profile is your summary of what the Owner likes and doesn't in music, 
 
 `music_get_settings` and `music_save_settings`, sending only what changes, and reading back what you saved in one line:
 
-- **Song Hunts** in `songHunt`: turning them on or off (`enabled`), the `cadence` (`weekly` or `fortnightly`), the `weekday`, and the `time`, on the hour or half hour in the Owner Time Zone. When the Owner turns Hunts on for the first time, offer to run the Starter Hunt now, as an `asked` Hunt.
+- **Song Hunts** in `songHunt`: turning them on or off (`enabled`), the `cadence` (`weekly` or `fortnightly`), the `weekday`, and the `time`, on the hour or half hour in the Owner Time Zone. When the Owner turns Hunts on and no Hunt has finished yet (`music_list_hunts`), offer to run the Starter Hunt now, as an `asked` Hunt.
 - **The Learning Limit**, `learningLimit`, 1 to 100: at it, a Hunt brings at most 2 Songs; at 1.5 times it, none is asked for.
 - **The Mix Targets**, `mixTargets`: `languages`, whole percentages for `en`, `ja` and `es` adding up to 100 (send all three: a language left out is 0), and `classicShare`, the Classic percentage, Trending being the rest.
 

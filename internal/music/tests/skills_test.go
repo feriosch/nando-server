@@ -159,7 +159,7 @@ func TestTheMusicAssistantRunsSongHunts(t *testing.T) {
 		"DAM", "JOYSOUND", "Billboard Japan", "Oricon", "Spotify's charts",
 		"rock en español", "Latin party", // the Spanish share
 		"Karaoke Availability", "original recording",
-		"Nando Inbox", "Keep", "Already know it", "Skip", // the message and the Starter's how-to
+		"Nando Inbox", "**Keep** to learn it", "**Already know it**", "**Skip**", // the message and the Starter's how-to
 		"🇯🇵", "🌍", "🤝", // language and Crowd as flags
 	} {
 		if !strings.Contains(text, want) {
