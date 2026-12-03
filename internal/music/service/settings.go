@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -104,7 +105,15 @@ const (
 // saveSettingsTool changes the settings fields given.
 func (s *SettingsService) saveSettingsTool(ctx context.Context, arguments json.RawMessage) (any, error) {
 	var args model.SettingsJSON
-	if err := json.Unmarshal(arguments, &args); err != nil {
+	// A misplaced or misspelled field, such as classicShare outside
+	// mixTargets, is refused rather than dropped while the rest saves.
+	decoder := json.NewDecoder(bytes.NewReader(arguments))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&args); err != nil {
+		if field, ok := strings.CutPrefix(err.Error(), "json: unknown field "); ok {
+			return nil, utils.Refusal{Message: fmt.Sprintf("%s isn't a setting: send learningLimit, mixTargets "+
+				"{languages, classicShare} or tasteProfile {text}", field)}
+		}
 		return nil, utils.Refusal{Message: "send learningLimit as a whole number, mixTargets with languages as an object of " +
 			"whole percentages by language and classicShare as a whole percentage, and tasteProfile with its text"}
 	}

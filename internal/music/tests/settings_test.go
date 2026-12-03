@@ -153,6 +153,9 @@ func TestInvalidMusicSettingsAreRefusedAndChangeNothing(t *testing.T) {
 		{map[string]any{"mixTargets": map[string]any{"classicShare": 101}}, "classicShare"},
 		{map[string]any{"tasteProfile": map[string]any{}}, "tasteProfile"},
 		{map[string]any{"tasteProfile": map[string]any{"text": strings.Repeat("あ", 4001)}}, "4000"},
+		// A misplaced field is refused, not dropped while the rest saves.
+		{map[string]any{"learningLimit": 20, "classicShare": 60}, "classicShare"},
+		{map[string]any{"mixTargets": map[string]any{"classicShare": 60, "spanish": 30}}, "spanish"},
 		// A good field doesn't save when another is refused.
 		{map[string]any{"learningLimit": 20, "mixTargets": map[string]any{"classicShare": -5}}, "classicShare"},
 	} {

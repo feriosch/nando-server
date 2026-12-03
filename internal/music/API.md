@@ -48,7 +48,7 @@ Each Tool answers JSON. A Tool refuses what it can't do with a message saying wh
 
 | Tool | Arguments | What it does |
 | --- | --- | --- |
-| `music_save_settings` | `learningLimit`; `mixTargets` `{languages, classicShare}`; `tasteProfile` `{text}` | Changes the settings. Only the fields sent change, within `mixTargets` too, and at least one must come. Refuses the whole save if any field is wrong. Answers the settings |
+| `music_save_settings` | `learningLimit`; `mixTargets` `{languages, classicShare}`; `tasteProfile` `{text}` | Changes the settings. Only the fields sent change, within `mixTargets` too, and at least one must come. Refuses the whole save if any field is wrong or not a setting. Answers the settings |
 
 ## Database
 
