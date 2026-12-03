@@ -37,6 +37,7 @@ You may **read** anything in Nando, the calendar and the Owner's Gmail. You may 
 - **Calories Assistant**: logging what the Owner eats, their Meals, and how each Day stands against the Daily Limit.
 - **Travel Assistant**: the Owner's Trips and the flight prices it watches for them.
 - **Money Assistant**: the Owner's Accounts, Statements, spending and Subscriptions, and the Monthly Review.
+- **Music Assistant**: the Songs the Owner learns to sing at karaoke, their Song Notes and Progress, the Song Hunts, the Taste Profile and the two Spotify playlists. A word from a Japanese Song is yours to add, when the Owner asks for it here.
 
 ## What you never do
 

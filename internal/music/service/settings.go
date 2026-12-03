@@ -1,0 +1,182 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	coremodel "github.com/feriosch/nando-server/internal/core/model"
+	coreutils "github.com/feriosch/nando-server/internal/core/utils"
+	"github.com/feriosch/nando-server/internal/music/model"
+	"github.com/feriosch/nando-server/internal/music/utils"
+)
+
+// SettingsService handles Music's settings. Only the Music Assistant changes
+// them, through its Tools; the web app only reads them (ADR 0022).
+type SettingsService struct {
+	settings model.SettingsRepository
+	core     coremodel.CoreService
+}
+
+// NewSettings returns the SettingsService.
+func NewSettings(settings model.SettingsRepository, core coremodel.CoreService) *SettingsService {
+	return &SettingsService{settings: settings, core: core}
+}
+
+// savedOrDefault returns the saved settings, or the defaults if none were saved.
+func (s *SettingsService) savedOrDefault(ctx context.Context) (model.Settings, error) {
+	settings, err := s.settings.Find(ctx)
+	if errors.Is(err, coreutils.ErrNotFound) {
+		return model.DefaultSettings(), nil
+	}
+	return settings, err
+}
+
+// Routes adds the web app's read of the settings, for Music's Settings
+// Section, which only shows them: the Music Assistant changes them.
+func (s *SettingsService) Routes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/music/settings", s.getSettings)
+}
+
+func (s *SettingsService) getSettings(w http.ResponseWriter, r *http.Request) {
+	settings, err := s.savedOrDefault(r.Context())
+	if err != nil {
+		coreutils.ServerError(w, err)
+		return
+	}
+	coreutils.WriteJSON(w, http.StatusOK, toSettingsJSON(settings))
+}
+
+func toSettingsJSON(settings model.Settings) model.SettingsJSON {
+	l := settings.MixTargets.Languages
+	languages := map[string]int{"en": l.English, "ja": l.Japanese, "es": l.Spanish}
+	return model.SettingsJSON{
+		LearningLimit: &settings.LearningLimit,
+		MixTargets:    &model.MixTargetsJSON{Languages: &languages, ClassicShare: &settings.MixTargets.ClassicShare},
+		TasteProfile:  &model.TasteProfileJSON{Text: &settings.TasteProfile.Text, UpdatedAt: settings.TasteProfile.UpdatedAt},
+	}
+}
+
+// Tools are what the SettingsService offers Connectors: reading and changing
+// Music's settings.
+func (s *SettingsService) Tools() []coremodel.Tool {
+	return []coremodel.Tool{{
+		Name: "music_get_settings",
+		Description: "Music's settings: learningLimit, how many Songs at Learning hold back a Song Hunt; mixTargets, " +
+			"the running shares Song Hunts aim for across the Songs the Owner kept, languages {en, ja, es} in whole " +
+			"percentages adding up to 100 and classicShare, the Classic percentage (Trending is the rest); and " +
+			"tasteProfile {text, updatedAt}, your summary of what the Owner likes and doesn't in music.",
+		InputSchema: json.RawMessage(`{"type":"object","properties":{}}`),
+		ReadOnly:    true,
+		Handle: func(ctx context.Context, _ json.RawMessage) (any, error) {
+			settings, err := s.savedOrDefault(ctx)
+			return toSettingsJSON(settings), err
+		},
+	}, {
+		Name: "music_save_settings",
+		Description: "Changes Music's settings. Only the fields given change, within mixTargets too: such as " +
+			"mixTargets {classicShare: 60} alone. tasteProfile takes only its text, the whole new summary. Answers the settings.",
+		InputSchema: json.RawMessage(`{"type":"object","properties":{` +
+			`"learningLimit":{"type":"integer","description":"1 to 100."},` +
+			`"mixTargets":{"type":"object","properties":{` +
+			`"languages":{"type":"object","properties":{"en":{"type":"integer"},"ja":{"type":"integer"},"es":{"type":"integer"}},` +
+			`"description":"Whole percentages adding up to 100; replaces all three, a language left out being 0."},` +
+			`"classicShare":{"type":"integer","description":"The Classic percentage, 0 to 100; Trending is the rest."}}},` +
+			`"tasteProfile":{"type":"object","properties":{"text":{"type":"string",` +
+			`"description":"The whole new summary, at most 4000 characters; Nando sets updatedAt when it changes."}}}}}`),
+		Handle: s.saveSettingsTool,
+	}}
+}
+
+// The limits of the settings (ADR 0022).
+const (
+	minLearningLimit = 1
+	maxLearningLimit = 100
+	// maxTasteProfile is the most characters the Taste Profile's text holds.
+	maxTasteProfile = 4000
+)
+
+// saveSettingsTool changes the settings fields given.
+func (s *SettingsService) saveSettingsTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+	var args model.SettingsJSON
+	if err := json.Unmarshal(arguments, &args); err != nil {
+		return nil, utils.Refusal{Message: "send learningLimit as a whole number, mixTargets with languages as an object of " +
+			"whole percentages by language and classicShare as a whole percentage, and tasteProfile with its text"}
+	}
+	if args.LearningLimit == nil && args.MixTargets == nil && args.TasteProfile == nil {
+		return nil, utils.Refusal{Message: "give learningLimit, mixTargets, tasteProfile or several"}
+	}
+	settings, err := s.savedOrDefault(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if l := args.LearningLimit; l != nil {
+		if *l < minLearningLimit || *l > maxLearningLimit {
+			return nil, utils.Refusal{Message: fmt.Sprintf("learningLimit must be %d to %d", minLearningLimit, maxLearningLimit)}
+		}
+		settings.LearningLimit = *l
+	}
+	if m := args.MixTargets; m != nil {
+		if settings.MixTargets, err = changedMixTargets(settings.MixTargets, *m); err != nil {
+			return nil, err
+		}
+	}
+	if t := args.TasteProfile; t != nil {
+		if t.Text == nil {
+			return nil, utils.Refusal{Message: "tasteProfile must give its text; Nando sets updatedAt"}
+		}
+		text := strings.TrimSpace(*t.Text)
+		if n := utf8.RuneCountInString(text); n > maxTasteProfile {
+			return nil, utils.Refusal{Message: fmt.Sprintf("tasteProfile.text has %d characters: it holds at most %d", n, maxTasteProfile)}
+		}
+		if text != settings.TasteProfile.Text {
+			// As MongoDB keeps it, so the answer reads as a later get does.
+			now := s.core.Now().UTC().Truncate(time.Millisecond)
+			settings.TasteProfile = model.TasteProfile{Text: text, UpdatedAt: &now}
+		}
+	}
+	if err := s.settings.Save(ctx, settings); err != nil {
+		return nil, err
+	}
+	return toSettingsJSON(settings), nil
+}
+
+// changedMixTargets is m with the fields j gives, or a Refusal saying what's
+// wrong with them.
+func changedMixTargets(m model.MixTargets, j model.MixTargetsJSON) (model.MixTargets, error) {
+	if j.Languages == nil && j.ClassicShare == nil {
+		return m, utils.Refusal{Message: "mixTargets must give languages, classicShare or both"}
+	}
+	if j.Languages != nil {
+		var languages model.Languages
+		fields := map[string]*int{"en": &languages.English, "ja": &languages.Japanese, "es": &languages.Spanish}
+		total := 0
+		for code, share := range *j.Languages {
+			field, ok := fields[code]
+			if !ok {
+				return m, utils.Refusal{Message: fmt.Sprintf("mixTargets.languages: %q isn't en, ja or es", code)}
+			}
+			if share < 0 || share > 100 {
+				return m, utils.Refusal{Message: fmt.Sprintf("mixTargets.languages.%s must be a whole percentage, 0 to 100", code)}
+			}
+			*field = share
+			total += share
+		}
+		if total != 100 {
+			return m, utils.Refusal{Message: fmt.Sprintf("mixTargets.languages add up to %d: they must add up to 100", total)}
+		}
+		m.Languages = languages
+	}
+	if c := j.ClassicShare; c != nil {
+		if *c < 0 || *c > 100 {
+			return m, utils.Refusal{Message: "mixTargets.classicShare must be a whole percentage, 0 to 100"}
+		}
+		m.ClassicShare = *c
+	}
+	return m, nil
+}
