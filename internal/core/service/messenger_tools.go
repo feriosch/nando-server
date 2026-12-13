@@ -51,22 +51,25 @@ func (s *MessengerService) Tools() []model.Tool {
 			Name: "messenger_reply",
 			Description: "Sends text to the Owner as the Assistant, in its chat, and marks the messages waiting when its Talk " +
 				"was claimed as answered. Messages that came since stay waiting: claim the Talk again with assistant to get them. " +
+				"If another run has claimed the Talk since, the text is still sent but answers nothing. " +
 				"A note is kept with the reply for later runs, which see it in messenger_claim_talk, and is never sent to the Owner.",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{` +
 				`"assistant":{"type":"string","description":"The Assistant the run is, as messenger_claim_talk said."},` +
+				`"claim":{"type":"string","description":"The claim, as the run's last messenger_claim_talk returned it."},` +
 				`"text":{"type":"string","description":"The reply, as plain text."},` +
 				`"note":{"type":"string","description":"What a later run needs and the Owner shouldn't read, such as the ID of a draft shown in text; at most 1000 characters."}},` +
-				`"required":["assistant","text"]}`),
+				`"required":["assistant","claim","text"]}`),
 			Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
 				var args struct {
 					Assistant string `json:"assistant"`
+					Claim     string `json:"claim"`
 					Text      string `json:"text"`
 					Note      string `json:"note"`
 				}
 				if err := json.Unmarshal(arguments, &args); err != nil {
 					return nil, err
 				}
-				return s.reply(ctx, args.Assistant, args.Text, strings.TrimSpace(args.Note))
+				return s.reply(ctx, args.Assistant, args.Claim, args.Text, strings.TrimSpace(args.Note))
 			},
 		},
 		{
@@ -434,12 +437,15 @@ type replyJSON struct {
 const maxNote = 1000
 
 // reply sends text to the Owner as assistant, keeps it in assistant's Talk
-// with note, which is never sent, and answers the messages waiting when the
-// Talk was claimed.
-func (s *MessengerService) reply(ctx context.Context, assistant, text, note string) (replyJSON, error) {
+// with note, which is never sent, and, if the Talk still holds claim, answers
+// the messages waiting when it was claimed.
+func (s *MessengerService) reply(ctx context.Context, assistant, claim, text, note string) (replyJSON, error) {
 	token, ok := s.bot(assistant)
 	if !ok {
 		return replyJSON{}, fmt.Errorf("there is no Assistant %q with a bot", assistant)
+	}
+	if claim == "" {
+		return replyJSON{}, errors.New("claim is required: pass the claim messenger_claim_talk returned")
 	}
 	if strings.TrimSpace(text) == "" {
 		return replyJSON{}, errors.New("text is empty")
@@ -485,8 +491,10 @@ func (s *MessengerService) reply(ctx context.Context, assistant, text, note stri
 			return replyJSON{}, fmt.Errorf("the %s Assistant has no Talk", assistant)
 		}
 		answered, reacted = nil, nil
+		// Another run's claim, or none: its messages aren't this run's to answer.
+		ours := claimOf(talk) == claim
 		for i, m := range talk.Messages {
-			if m.State == model.MessageWaiting && claimed(talk, m) {
+			if ours && m.State == model.MessageWaiting && claimed(talk, m) {
 				talk.Messages[i].State = model.MessageAnswered
 				answered = append(answered, m.TelegramMessageID)
 				if m.From == model.FromOwner {
@@ -497,7 +505,9 @@ func (s *MessengerService) reply(ctx context.Context, assistant, text, note stri
 		talk.Messages = append(talk.Messages, replies...)
 		// The run has answered: release its claim, so that what came meanwhile
 		// is claimable, by it or, if it stops, by the next run.
-		talk.ClaimedUntil, talk.Claims = time.Time{}, 0
+		if ours {
+			talk.ClaimedUntil, talk.Claims = time.Time{}, 0
+		}
 		if err := s.talks.Save(ctx, talk); errors.Is(err, model.ErrTalkChanged) {
 			continue
 		} else if err != nil {
@@ -514,6 +524,9 @@ func (s *MessengerService) reply(ctx context.Context, assistant, text, note stri
 
 // claimJSON is what messenger_claim_talk answers.
 type claimJSON struct {
+	// Claim is what the run's replies pass back, so that a late one never
+	// answers another run's claim.
+	Claim     string `json:"claim,omitempty"`
 	Assistant string `json:"assistant,omitempty"`
 	Skill     string `json:"skill,omitempty"`
 	Summary   string `json:"summary,omitempty"`
@@ -625,6 +638,7 @@ func (s *MessengerService) claimable(ctx context.Context, assistant string, now 
 // claimAnswer is talk as a run gets it.
 func (s *MessengerService) claimAnswer(talk model.Talk) claimJSON {
 	answer := claimJSON{
+		Claim:     claimOf(talk),
 		Assistant: talk.Assistant,
 		Skill:     "skills/assistants/" + talk.Assistant + "/SKILL.md",
 		Summary:   talk.Summary,
@@ -717,6 +731,12 @@ const stuck = "Sorry, something went wrong and I couldn't answer that. Please se
 // stuckAsk is what a bot tells the Owner when only Nando's ask for work, such
 // as the Gmail Digest, failed.
 const stuckAsk = "Sorry, something went wrong and I couldn't do that. Ask me if you still want it."
+
+// claimOf names the Talk's claim for the run that holds it: when it lapses,
+// as MongoDB keeps it. Each claim lapses at its own time; a new Talk keeps it.
+func claimOf(talk model.Talk) string {
+	return talk.ClaimedUntil.UTC().Truncate(time.Millisecond).Format(time.RFC3339Nano)
+}
 
 // claimed reports whether the Talk's last claim gave the run m: a message
 // Telegram numbered before the claim's last one can still be stored after the
