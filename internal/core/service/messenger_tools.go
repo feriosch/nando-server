@@ -485,12 +485,8 @@ func (s *MessengerService) reply(ctx context.Context, assistant, text, note stri
 			return replyJSON{}, fmt.Errorf("the %s Assistant has no Talk", assistant)
 		}
 		answered, reacted = nil, nil
-		// Only what the run was given: a message Telegram numbered before the
-		// claim's last one can still be stored after the claim, as Nando's ask
-		// is when its sending and keeping straddle the claim.
-		claimedAt := talk.ClaimedUntil.Add(-claimFor)
 		for i, m := range talk.Messages {
-			if m.State == model.MessageWaiting && m.TelegramMessageID <= talk.ClaimedUpTo && !m.At.After(claimedAt) {
+			if m.State == model.MessageWaiting && claimed(talk, m) {
 				talk.Messages[i].State = model.MessageAnswered
 				answered = append(answered, m.TelegramMessageID)
 				if m.From == model.FromOwner {
@@ -722,10 +718,19 @@ const stuck = "Sorry, something went wrong and I couldn't answer that. Please se
 // as the Gmail Digest, failed.
 const stuckAsk = "Sorry, something went wrong and I couldn't do that. Ask me if you still want it."
 
-// failStuck fails assistant's waiting messages if MaxClaims runs claimed them
-// and the last claim lapsed with no reply, and tells the Owner.
+// claimed reports whether the Talk's last claim gave the run m: a message
+// Telegram numbered before the claim's last one can still be stored after the
+// claim, as Nando's ask is when its sending and keeping straddle the claim.
+func claimed(talk model.Talk, m model.TalkMessage) bool {
+	return m.TelegramMessageID <= talk.ClaimedUpTo && !m.At.After(talk.ClaimedUntil.Add(-claimFor))
+}
+
+// failStuck fails assistant's waiting messages that MaxClaims runs claimed
+// with the last claim lapsed and no reply, and tells the Owner. Messages that
+// came after the last claim stay waiting, for the next run.
 func (s *MessengerService) failStuck(ctx context.Context, assistant string) error {
 	var failed []int64
+	var anyFailed bool
 	for {
 		talk, err := s.talks.Open(ctx, assistant)
 		if err != nil {
@@ -734,10 +739,11 @@ func (s *MessengerService) failStuck(ctx context.Context, assistant string) erro
 		if !talk.Waiting() || talk.Claims < model.MaxClaims || talk.ClaimedUntil.After(s.now()) {
 			return nil
 		}
-		failed = nil
+		failed, anyFailed = nil, false
 		for i, m := range talk.Messages {
-			if m.State == model.MessageWaiting {
+			if m.State == model.MessageWaiting && claimed(talk, m) {
 				talk.Messages[i].State = model.MessageFailed
+				anyFailed = true
 				if m.From == model.FromOwner {
 					failed = append(failed, m.TelegramMessageID)
 				}
@@ -750,6 +756,9 @@ func (s *MessengerService) failStuck(ctx context.Context, assistant string) erro
 			return err
 		}
 		break
+	}
+	if !anyFailed {
+		return nil
 	}
 	token, _ := s.bot(assistant)
 	text := stuck
