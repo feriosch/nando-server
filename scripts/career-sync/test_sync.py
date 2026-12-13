@@ -172,6 +172,57 @@ def today_message(name: str, at: str, text: str) -> str:
     return day("TODAY") + message(name, at, text)
 
 
+async def test_a_second_message_in_the_minute_of_the_newest_nando_holds_is_sent_again_with_that_minute():
+    # LinkedIn's times stop at the minute: a Sync at 10:05:30 stored "Hi"; the
+    # question came at 10:05:50. Nando drops the messages it holds already.
+    nando = FakeNando(
+        due=True,
+        threads=[
+            {"threadId": "2-jane==", "newest": "2026-11-15T10:05:00+09:00", "ignored": False},
+            {"threadId": "2-below==", "newest": "2026-11-14T09:00:00+09:00", "ignored": False},
+        ],
+    )
+    reader = FakeReader(
+        inbox=[
+            Thread(
+                "2-jane==",
+                "Jane Recruiter",
+                day("TODAY") + message("Jane Recruiter", "10:05 AM", "Hi") + message("Jane Recruiter", "10:05 AM", "Are you open to roles?"),
+            ),
+            Thread("2-below==", "Lee Agent", day("YESTERDAY") + message("Lee Agent", "9:00 AM", "Already in Nando.")),
+        ]
+    )
+
+    await sync(nando, reader)
+
+    assert [(m["sentAt"], m["text"]) for t in nando.recorded[0]["threads"] for m in t["messages"]] == [
+        ("2026-11-15T10:05:00+09:00", "Hi"),
+        ("2026-11-15T10:05:00+09:00", "Are you open to roles?"),
+    ]
+    # Nothing newer than it holds: the held threads after it aren't opened.
+    assert reader.opened == ["2-jane=="]
+
+
+async def test_that_minute_is_sent_again_along_with_newer_messages():
+    nando = FakeNando(due=True, threads=[{"threadId": "2-jane==", "newest": "2026-11-15T10:05:00+09:00", "ignored": False}])
+    reader = FakeReader(
+        inbox=[
+            Thread(
+                "2-jane==",
+                "Jane Recruiter",
+                day("TODAY")
+                + message("Jane Recruiter", "10:05 AM", "Hi")
+                + message("Jane Recruiter", "10:05 AM", "Are you open to roles?")
+                + message("Jane Recruiter", "10:07 AM", "It's remote."),
+            ),
+        ]
+    )
+
+    await sync(nando, reader)
+
+    assert [m["text"] for t in nando.recorded[0]["threads"] for m in t["messages"]] == ["Hi", "Are you open to roles?", "It's remote."]
+
+
 async def test_after_a_held_thread_with_nothing_new_only_threads_nando_doesnt_hold_are_opened():
     # The inbox is in order of activity: once a thread Nando holds has nothing
     # new, neither have the held threads after it, when the last Sync read

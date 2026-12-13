@@ -153,15 +153,22 @@ async def run_sync(nando: Client, start_reader, *, now: datetime, pause, import_
                 problem = {"kind": "other", "text": f"couldn't read the messages of LinkedIn thread {thread_id}: has its page changed?"}
                 break
             newest = datetime.fromisoformat(thread["newest"]) if thread else since
-            new = [m for m in messages if datetime.fromisoformat(m["sentAt"]) >= since and datetime.fromisoformat(m["sentAt"]) > newest]
+            sent = [(datetime.fromisoformat(m["sentAt"]), m) for m in messages if datetime.fromisoformat(m["sentAt"]) >= since]
+            new = [m for at, m in sent if at > newest]
+            # LinkedIn's times stop at the minute, so a second message in the
+            # minute of the newest Nando holds isn't newer: send that minute
+            # again when it has more than one. Nando drops what it holds.
+            same = [m for at, m in sent if at == newest] if thread and not ad else []
+            if not new and not ad and thread:
+                # Threads Nando doesn't hold yet after it are the backlog an
+                # earlier Sync didn't reach: still read them.
+                caught_up = True
+            if len(same) > 1:
+                new = same + new
             if not new:
-                if ad:
-                    # LinkedIn keeps ads near the top, out of order.
-                    continue
-                if thread:
-                    # Threads Nando doesn't hold yet after it are the backlog
-                    # an earlier Sync didn't reach: still read them.
-                    caught_up = True
+                if ad or thread:
+                    # An ad, which LinkedIn keeps near the top out of order, or
+                    # a held thread with nothing new.
                     continue
                 # Nothing since `since`: every thread after it is older still.
                 break
