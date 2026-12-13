@@ -251,6 +251,7 @@ func TestInvalidRegistrationsAreRejected(t *testing.T) {
 		"too many URIs":  clientJSON{ClientName: "Claude", RedirectURIs: tooMany},
 		"implicit grant": clientJSON{ClientName: "Claude", RedirectURIs: claude.RedirectURIs, GrantTypes: []string{"implicit"}},
 		"token response": clientJSON{ClientName: "Claude", RedirectURIs: claude.RedirectURIs, ResponseTypes: []string{"token"}},
+		"body too big":   clientJSON{ClientName: "Claude", RedirectURIs: []string{"https://claude.ai/" + strings.Repeat("x", 70<<10)}},
 	} {
 		rec := n.register(body)
 		var got oauthErrorJSON
@@ -367,12 +368,14 @@ func TestAuthorizeSendsOtherErrorsBackToTheConnector(t *testing.T) {
 		wantError string
 		wantState string
 	}{
-		"token response type": {with("response_type", "token"), "unsupported_response_type", "xyz"},
-		"no response type":    {with("response_type", ""), "invalid_request", "xyz"},
-		"no code challenge":   {with("code_challenge", ""), "invalid_request", "xyz"},
-		"no challenge method": {with("code_challenge_method", ""), "invalid_request", "xyz"},
-		"plain challenge":     {with("code_challenge_method", "plain"), "invalid_request", "xyz"},
-		"no state":            {with("state", ""), "invalid_request", ""},
+		"token response type":   {with("response_type", "token"), "unsupported_response_type", "xyz"},
+		"no response type":      {with("response_type", ""), "invalid_request", "xyz"},
+		"no code challenge":     {with("code_challenge", ""), "invalid_request", "xyz"},
+		"no challenge method":   {with("code_challenge_method", ""), "invalid_request", "xyz"},
+		"plain challenge":       {with("code_challenge_method", "plain"), "invalid_request", "xyz"},
+		"no state":              {with("state", ""), "invalid_request", ""},
+		"not an S256 challenge": {with("code_challenge", strings.Repeat("x", 44)), "invalid_request", "xyz"},
+		"state too long":        {with("state", strings.Repeat("x", 2049)), "invalid_request", ""},
 	} {
 		u := redirectOf(t, n.authorize(tc.query))
 		back := *u

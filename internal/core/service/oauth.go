@@ -46,6 +46,12 @@ const (
 	maxClientNameLength = 100
 	// maxRedirectURIs is the most redirect URIs a Connector may register.
 	maxRedirectURIs = 10
+	// maxRegistrationBytes caps a registration's body: anyone may register,
+	// and each one is kept for a day.
+	maxRegistrationBytes = 64 << 10
+	// maxStateLength caps an authorization request's state, kept for its
+	// lifetime. An S256 code challenge is always 43 characters.
+	maxStateLength = 2048
 	// unapprovedClientLifetime is how long a registration is kept before the
 	// Owner approves a Connector for it.
 	unapprovedClientLifetime = 24 * time.Hour
@@ -125,6 +131,7 @@ func (s *OAuthService) authorizationServerMetadata(w http.ResponseWriter, r *htt
 // gets a client secret, whatever it asks for, since PKCE protects its codes.
 func (s *OAuthService) register(w http.ResponseWriter, r *http.Request) {
 	var metadata model.ClientMetadataJSON
+	r.Body = http.MaxBytesReader(w, r.Body, maxRegistrationBytes)
 	if err := json.NewDecoder(r.Body).Decode(&metadata); err != nil {
 		oauthError(w, http.StatusBadRequest, "invalid_client_metadata", "the body isn't client metadata")
 		return
@@ -222,11 +229,14 @@ func (s *OAuthService) authorize(w http.ResponseWriter, r *http.Request) {
 	case q.Get("response_type") != "code":
 		redirectError(w, r, redirectURI, "unsupported_response_type", "response_type must be code", state)
 		return
-	case q.Get("code_challenge") == "" || q.Get("code_challenge_method") != "S256":
+	case len(q.Get("code_challenge")) != 43 || q.Get("code_challenge_method") != "S256":
 		redirectError(w, r, redirectURI, "invalid_request", "a code_challenge with code_challenge_method S256 is required", state)
 		return
 	case state == "":
 		redirectError(w, r, redirectURI, "invalid_request", "state is required", state)
+		return
+	case len(state) > maxStateLength:
+		redirectError(w, r, redirectURI, "invalid_request", fmt.Sprintf("state must be at most %d bytes", maxStateLength), "")
 		return
 	}
 
