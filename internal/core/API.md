@@ -397,6 +397,7 @@ At each tick, for each Assistant:
 Served to every Connector while any bot has a token (ADR 0004). Each one shows the typing status again in the Assistant's chat while messages still wait there.
 
 - **`messenger_claim_talk`** (`assistant` optional): claims the Talk for 15 minutes and returns:
+  - `claim`, which the run's replies pass back;
   - `assistant`, and `skill` (`skills/assistants/<assistant>/SKILL.md`);
   - `summary`;
   - `notes`: the Notes carried over from the Talk this one replaced, oldest first, at most 10;
@@ -404,7 +405,7 @@ Served to every Connector while any bot has a token (ADR 0004). Each one shows t
   - `otherAssistants`, those with a bot.
 
   Without `assistant`, it takes the Talk whose oldest waiting message is oldest; with it, only that Assistant's. `{}` means nothing waits, and with `assistant` it records that the run stopped. A claim that lapses leaves the Talk claimable again, until its third.
-- **`messenger_reply`** (`assistant`, `text`, `note` optional): sends `text` as plain text, split at the last line break that fits Telegram's 4096 characters. It answers the messages waiting when the Talk was claimed, removes their 👀, and releases the claim. Messages that came since keep waiting. It answers `{"answered": n}`.
+- **`messenger_reply`** (`assistant`, `claim`, `text`, `note` optional): sends `text` as plain text, split at the last line break that fits Telegram's 4096 characters. If the Talk still holds `claim`, it answers the messages waiting when the Talk was claimed, removes their 👀, and releases the claim. Messages that came since keep waiting. A reply with another claim, such as a run's last reply after a second run claimed what came meanwhile, is sent and kept but answers nothing. It answers `{"answered": n}`.
   - `note` is a **Note** ([ADR 0009](../../docs/adr/0009-gmail-for-the-core-assistant.md)): what a later run needs and the Owner shouldn't read, such as a draft's ID. Nando keeps it in the Talk, on the reply's first message, and never sends it to Telegram. Later claims show it. It may be at most 1000 characters; a longer one is a Tool error, and nothing is sent.
 - **`messenger_get_photo`** (`assistant`, `id`): downloads the photo with `id`, from the claim's `photos`, from Telegram as that Assistant's bot, and answers it as an image (`image/jpeg`). It is read-only. A photo Telegram doesn't have, or no longer keeps, is a Tool error saying to ask the Owner for it again; any other failure, such as a timeout, says to try once more. Neither includes the bot token. Nando downloads up to 5 MB.
 - **`messenger_get_file`** (`assistant`, `id`, `pages` optional, such as `3` or `11-20`, `lines` optional, such as `301-600`): downloads the file with `id`, from the claim's `files`, from Telegram as that Assistant's bot. A file with a PDF's signature (`%PDF-`) in its first 1024 bytes is a PDF, and anything else a CSV. It is read-only.

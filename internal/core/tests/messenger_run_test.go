@@ -44,6 +44,7 @@ func TestTheOwnersMessageWakesTheScheduledTaskOncePerAssistant(t *testing.T) {
 
 // claimJSON is what messenger_claim_talk answers.
 type claimJSON struct {
+	Claim     string   `json:"claim"`
 	Assistant string   `json:"assistant"`
 	Skill     string   `json:"skill"`
 	Summary   string   `json:"summary"`
@@ -70,6 +71,8 @@ type claimJSON struct {
 type run struct {
 	n       *nando
 	session *mcp.ClientSession
+	// lastClaim is the run's last claim, which its replies pass back.
+	lastClaim string
 }
 
 func (n *nando) startRun() *run {
@@ -103,7 +106,11 @@ func (r *run) claim(assistant string) claimJSON {
 	if assistant != "" {
 		args["assistant"] = assistant
 	}
-	return callAs[claimJSON](r, "messenger_claim_talk", args)
+	got := callAs[claimJSON](r, "messenger_claim_talk", args)
+	if got.Claim != "" {
+		r.lastClaim = got.Claim
+	}
+	return got
 }
 
 func TestARunClaimsTheWaitingTalk(t *testing.T) {
@@ -155,10 +162,48 @@ func TestARunClaimsTheTalkWaitingLongestAndOnlyOneRunHoldsIt(t *testing.T) {
 	}
 }
 
-// reply calls messenger_reply as assistant.
-func (r *run) reply(assistant, text string) {
+// reply calls messenger_reply as assistant, with the run's last claim, and
+// returns how many messages it answered.
+func (r *run) reply(assistant, text string) int {
 	r.n.t.Helper()
-	callAs[map[string]any](r, "messenger_reply", map[string]any{"assistant": assistant, "text": text})
+	got := callAs[map[string]any](r, "messenger_reply", map[string]any{"assistant": assistant, "text": text, "claim": r.lastClaim})
+	answered, _ := got["answered"].(float64)
+	return int(answered)
+}
+
+func TestALateReplyAnswersOnlyItsOwnClaim(t *testing.T) {
+	n, telegram, _ := messengerNandoWithTrigger(t)
+	n.mustPostUpdate("career", ownerSays(5001, 42, "find me a role"))
+	first := n.startRun()
+	first.claim("")
+	first.reply("career", "On it")
+	// The Owner writes again while the first run works long, and a second run
+	// takes it.
+	n.clock.Advance(3 * time.Minute)
+	n.mustPostUpdate("career", ownerSays(5002, 43, "add milk to the list"))
+	second := n.startRun()
+	second.claim("career")
+
+	if got := first.reply("career", "Here are three roles"); got != 0 {
+		t.Errorf("the first run's late reply answered %d; want 0, as it never saw message 43", got)
+	}
+	talk := n.talk("career")
+	if last := talk.Messages[len(talk.Messages)-1]; last.Text != "Here are three roles" {
+		t.Errorf("last message = %+v; want the late reply kept", last)
+	}
+	if got := talk.Messages[2]; got.TelegramMessageID != 43 || got.State != model.MessageWaiting {
+		t.Errorf("message 43 = %+v; want it still waiting", got)
+	}
+	if !talk.ClaimedUntil.After(n.clock.Now()) {
+		t.Errorf("claim until %v; want the second run's claim kept", talk.ClaimedUntil)
+	}
+	if got := cleared(telegram, careerBotToken); !reflect.DeepEqual(got, []float64{42}) {
+		t.Errorf("👀 removed from %v; want only message 42's", got)
+	}
+
+	if got := second.reply("career", "Added milk"); got != 1 {
+		t.Errorf("the second run's reply answered %d; want message 43", got)
+	}
 }
 
 // cleared is every message ID whose reactions a bot with token removed.

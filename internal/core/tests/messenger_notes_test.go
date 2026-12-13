@@ -16,7 +16,7 @@ func (r *run) replyWithNote(assistant, text, note string) *mcp.CallToolResult {
 	r.n.t.Helper()
 	result, err := r.session.CallTool(context.Background(), &mcp.CallToolParams{
 		Name:      "messenger_reply",
-		Arguments: map[string]any{"assistant": assistant, "text": text, "note": note},
+		Arguments: map[string]any{"assistant": assistant, "text": text, "note": note, "claim": r.lastClaim},
 	})
 	if err != nil {
 		r.n.t.Fatalf("messenger_reply: %v", err)

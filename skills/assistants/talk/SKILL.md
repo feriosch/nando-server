@@ -35,7 +35,7 @@ Read the whole Talk, the `summary` first. Earlier messages are your memory: a "y
 
 ## 3. Answer
 
-Answer all the waiting messages together, as a person would answer several texts in a row: do what they ask through the Tools, then call `messenger_reply` once with `assistant` and the `text`. Use two or three replies only when that reads better, such as a quick "On it" before a long piece of work.
+Answer all the waiting messages together, as a person would answer several texts in a row: do what they ask through the Tools, then call `messenger_reply` once with `assistant`, the `claim` your last `messenger_claim_talk` returned, and the `text`. Use two or three replies only when that reads better, such as a quick "On it" before a long piece of work.
 
 - **Plain text.** No Markdown: no `**`, `#` or tables. Short paragraphs, and lists with `-` or `・` when they help.
 - **Say what you did**, briefly, after every change: "Added 雰囲気 (ふんいき) to N2."
