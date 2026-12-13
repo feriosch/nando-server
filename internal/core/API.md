@@ -388,7 +388,7 @@ Every Assistant's runs come from one cloud scheduled task, woken through its API
 - The fire's body is `{}`: a run claims whichever Talk is waiting, so two Assistants can run at once.
 
 At each tick, for each Assistant:
-1. If 3 claims passed with no reply and the last one lapsed, the waiting messages fail. The bot says "Sorry, something went wrong and I couldn't answer that. Please send it again." and removes their 👀.
+1. If 3 claims passed with no reply and the last one lapsed, the waiting messages that claim gave the run fail. The bot says "Sorry, something went wrong and I couldn't answer that. Please send it again." and removes their 👀. Messages that came after it stay waiting and wake a new run.
 2. If the oldest waiting message is 10 minutes old and no run has claimed it, the bot says, once for those messages, "Claude didn't start (maybe the usage limit). I'll keep trying." The 👀 stays. Without a trigger nothing would try, so nothing is said.
 3. Nando fires again if messages still wait, under the rules above.
 

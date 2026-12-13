@@ -390,6 +390,38 @@ func TestMessagesFailAfterThreeClaimsWithoutAReply(t *testing.T) {
 	}
 }
 
+func TestOnlyClaimedMessagesFailAfterThreeClaims(t *testing.T) {
+	n, telegram, trigger := messengerNandoWithTrigger(t)
+	n.mustPostUpdate("career", ownerSays(5001, 42, "recruiter X wrote"))
+	for i := range 3 {
+		n.startRun().claim("") // and each run dies without replying
+		if i == 2 {
+			// While the last claim holds: no run has seen it.
+			n.mustPostUpdate("career", ownerSays(5002, 43, "add milk to the list"))
+		}
+		n.clock.Advance(16 * time.Minute)
+		if i < 2 {
+			n.mustTick()
+		}
+	}
+	fires := len(trigger.Received())
+	n.mustTick()
+
+	if got := n.talk("career").Messages; len(got) != 2 || got[0].State != model.MessageFailed || got[1].State != model.MessageWaiting {
+		t.Errorf("Career Talk = %+v; want the claimed message failed and the new one waiting", got)
+	}
+	if got := cleared(telegram, careerBotToken); !reflect.DeepEqual(got, []float64{42}) {
+		t.Errorf("👀 removed from %v; want only message 42", got)
+	}
+	if got := len(trigger.Received()); got != fires+1 {
+		t.Errorf("fires at the tick = %d, want %d: a run for the new message", got, fires+1)
+	}
+	got := n.startRun().claim("")
+	if len(got.Messages) != 2 || !got.Messages[0].Failed || !got.Messages[1].Waiting {
+		t.Errorf("claim after the failure = %+v; want the first failed, the new one waiting", got.Messages)
+	}
+}
+
 func TestTheOwnerHearsOnceWhenNoRunStarts(t *testing.T) {
 	n, telegram, trigger := messengerNandoWithTrigger(t)
 	n.mustPostUpdate("career", ownerSays(5001, 42, "recruiter X wrote"))
