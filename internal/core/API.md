@@ -210,7 +210,7 @@ Dynamic client registration (RFC 7591).
 
 - `201`: the registration as kept: the fields above plus `client_id` and `client_id_issued_at`. It is always a public client, `token_endpoint_auth_method: "none"` with no `client_secret`, whatever was asked. `client_name` defaults to the first redirect URI's host, and is the Connector's name. `grant_types` defaults to `["authorization_code", "refresh_token"]`, since every Connector gets a refresh token, and `response_types` to `["code"]`.
 - `400` `invalid_redirect_uri`: no redirect URI, or one that isn't `https:`, or `http:` to `localhost` or `127.0.0.1` on any port (for local apps such as Claude Code). Fragments and user info are refused.
-- `400` `invalid_client_metadata`: the body isn't JSON, more than 10 redirect URIs, a name over 100 characters, or a grant or response type other than those above.
+- `400` `invalid_client_metadata`: the body isn't JSON or is over 64 KiB, more than 10 redirect URIs, a name over 100 characters, or a grant or response type other than those above.
 
 ### `GET /oauth/authorize`
 
@@ -218,7 +218,7 @@ The Connector sends the Owner's browser here with `response_type=code`, `client_
 
 - `302` to `https://web.<DOMAIN>/connect?request=<id>`, the consent page, with the pending request.
 - `400`, plain text: an unknown or expired `client_id`, or a `redirect_uri` it didn't register. These are never redirected, since the redirect URI can't be trusted.
-- `302` back to the redirect URI with `error` and `state`: `unsupported_response_type` for a `response_type` other than `code`, and `invalid_request` for no `response_type`, no `code_challenge`, a method other than `S256`, or no `state`.
+- `302` back to the redirect URI with `error` and `state`: `unsupported_response_type` for a `response_type` other than `code`, and `invalid_request` for no `response_type`, no `code_challenge` or one that isn't 43 characters (an S256 challenge always is), a method other than `S256`, or no `state` or one over 2048 bytes (sent back without it).
 
 ### `GET /auth/connect/{request}`
 
