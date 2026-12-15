@@ -1,6 +1,3 @@
-# Deploys main to Cloud Run (ADR 0001). Project, region, registry and deploy
-# identity are repo variables from #5; auth is Workload Identity Federation, so
-# there are no JSON keys.
 name: Deploy
 
 on:
@@ -8,7 +5,6 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# One deploy at a time, in merge order.
 concurrency:
   group: deploy
   cancel-in-progress: false
@@ -33,22 +29,36 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOY_SA }}
       - uses: google-github-actions/setup-gcloud@v2
-      # The registry host is the first part of GCP_AR_REPO.
       - run: gcloud auth configure-docker "${IMAGE%%/*}" --quiet
       - run: docker build -t "$IMAGE" .
       - run: docker push "$IMAGE"
-      # --set-* replace the service's whole env and secret lists, so this step
-      # is their source of truth.
-      - run: >-
+      - name: deploy
+        run: >-
           gcloud run deploy nando-server
           --project "${{ vars.GCP_PROJECT_ID }}"
           --region "${{ vars.GCP_REGION }}"
           --image "$IMAGE"
-          --set-secrets "MONGO_URI=nandoproject-mongo:latest,WORD_REQUESTS_TRIGGER_TOKEN=nandoproject-word-requests-trigger-token:latest,CAREER_SYNC_TRIGGER_TOKEN=nandoproject-career-sync-trigger-token:latest,TELEGRAM_WEBHOOK_SECRET=nandoproject-telegram-webhook-secret:latest,TELEGRAM_BOT_TOKEN_CORE=nandoproject-telegram-bot-token-core:latest,TELEGRAM_BOT_TOKEN_CAREER=nandoproject-telegram-bot-token-career:latest,TELEGRAM_BOT_TOKEN_JAPANESE=nandoproject-telegram-bot-token-japanese:latest,TELEGRAM_BOT_TOKEN_CALORIES=nandoproject-telegram-bot-token-calories:latest,TELEGRAM_BOT_TOKEN_TRAVEL=nandoproject-telegram-bot-token-travel:latest,TELEGRAM_BOT_TOKEN_MONEY=nandoproject-telegram-bot-token-money:latest,SERPAPI_KEY=nandoproject-serpapi-key:latest,MESSENGER_TRIGGER_TOKEN=nandoproject-messenger-trigger-token:latest"
-          --set-env-vars "DOMAIN=$DOMAIN,ALLOWED_ORIGINS=$WEB_ORIGIN,TICK_AUDIENCE=${{ vars.TICK_AUDIENCE }},SCHEDULER_SERVICE_ACCOUNT=${{ vars.GCP_SCHEDULER_SA }},WORD_REQUESTS_TRIGGER_URL=${{ vars.WORD_REQUESTS_TRIGGER_URL }},CAREER_SYNC_TRIGGER_URL=${{ vars.CAREER_SYNC_TRIGGER_URL }},TELEGRAM_OWNER_ID=${{ vars.TELEGRAM_OWNER_ID }},MESSENGER_TRIGGER_URL=${{ vars.MESSENGER_TRIGGER_URL }},MONEY_STATEMENTS_BUCKET=benkyo-ferios-nando-statements"
-      # Checks the CORS header, not just the status: Cloud Run's placeholder
-      # image answers 200 on any path, and the header shows ALLOWED_ORIGINS
-      # arrived. Retries while the domain mapping picks up the new revision.
+          --set-secrets "MONGO_URI=nandoproject-mongo:latest"
+          --set-secrets "WORD_REQUESTS_TRIGGER_TOKEN=nandoproject-word-requests-trigger-token:latest"
+          --set-secrets "CAREER_SYNC_TRIGGER_TOKEN=nandoproject-career-sync-trigger-token:latest"
+          --set-secrets "TELEGRAM_WEBHOOK_SECRET=nandoproject-telegram-webhook-secret:latest"
+          --set-secrets "TELEGRAM_BOT_TOKEN_CORE=nandoproject-telegram-bot-token-core:latest"
+          --set-secrets "TELEGRAM_BOT_TOKEN_CAREER=nandoproject-telegram-bot-token-career:latest"
+          --set-secrets "TELEGRAM_BOT_TOKEN_JAPANESE=nandoproject-telegram-bot-token-japanese:latest"
+          --set-secrets "TELEGRAM_BOT_TOKEN_CALORIES=nandoproject-telegram-bot-token-calories:latest"
+          --set-secrets "TELEGRAM_BOT_TOKEN_TRAVEL=nandoproject-telegram-bot-token-travel:latest"
+          --set-secrets "TELEGRAM_BOT_TOKEN_MONEY=nandoproject-telegram-bot-token-money:latest"
+          --set-secrets "SERPAPI_KEY=nandoproject-serpapi-key:latest"
+          --set-secrets "MESSENGER_TRIGGER_TOKEN=nandoproject-messenger-trigger-token:latest"
+          --set-env-vars "DOMAIN=$DOMAIN"
+          --set-env-vars "ALLOWED_ORIGINS=$WEB_ORIGIN"
+          --set-env-vars "TICK_AUDIENCE=${{ vars.TICK_AUDIENCE }}"
+          --set-env-vars "SCHEDULER_SERVICE_ACCOUNT=${{ vars.GCP_SCHEDULER_SA }}"
+          --set-env-vars "WORD_REQUESTS_TRIGGER_URL=${{ vars.WORD_REQUESTS_TRIGGER_URL }}"
+          --set-env-vars "CAREER_SYNC_TRIGGER_URL=${{ vars.CAREER_SYNC_TRIGGER_URL }}"
+          --set-env-vars "TELEGRAM_OWNER_ID=${{ vars.TELEGRAM_OWNER_ID }}"
+          --set-env-vars "MESSENGER_TRIGGER_URL=${{ vars.MESSENGER_TRIGGER_URL }}"
+          --set-env-vars "MONEY_STATEMENTS_BUCKET=benkyo-ferios-nando-statements"
       - name: smoke check
         run: |
           for attempt in 1 2 3 4 5; do

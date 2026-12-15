@@ -1,4 +1,3 @@
-# The Career Sync script's tests (scripts/career-sync/), on PRs that touch it.
 name: Career Sync
 
 on:
