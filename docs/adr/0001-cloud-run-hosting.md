@@ -15,3 +15,4 @@ Nando runs as two Cloud Run services in `asia-northeast1`: `nando-web` (nginx se
 - Cloud Run has no fixed egress IP, so Atlas network access is `0.0.0.0/0`; the database is protected by credentials held in Secret Manager.
 - Cloud Run domain mapping was described by Google as preview-quality; if it becomes a problem, Firebase Hosting (or a load balancer) in front of the services is the fallback.
 - The API needs CORS with credentials for `https://web.<domain>`, and the web app calls it with `credentials: "include"`.
+- A third service, `nando-learning`, serves the Owner's courses on `learning.<domain>` the same way (ADR 0023).

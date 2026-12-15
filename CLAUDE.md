@@ -18,7 +18,7 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/ag
 
 ## Google Cloud
 
-Nando runs in the GCP project **`benkyo-ferios`**, region **`asia-northeast1`** (Tokyo, ADR 0001): the Cloud Run services `nando-server` and `nando-web`, Secret Manager, Cloud Scheduler's tick and Cloud Logging. Use them in every `gcloud` command (`--project benkyo-ferios`, `--region` or `--location asia-northeast1`) instead of asking the Owner. The deploy workflows read the same values from the repo variables `GCP_PROJECT_ID` and `GCP_REGION`.
+Nando runs in the GCP project **`benkyo-ferios`**, region **`asia-northeast1`** (Tokyo, ADR 0001): the Cloud Run services `nando-server`, `nando-web` and `nando-learning` (the Owner's courses, ADR 0023), Secret Manager, Cloud Scheduler's tick and Cloud Logging. Use them in every `gcloud` command (`--project benkyo-ferios`, `--region` or `--location asia-northeast1`) instead of asking the Owner. The deploy workflows read the same values from the repo variables `GCP_PROJECT_ID` and `GCP_REGION`.
 
 ### Read-only access in cloud sessions
 
