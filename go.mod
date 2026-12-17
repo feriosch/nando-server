@@ -8,6 +8,7 @@ require (
 	github.com/golobby/container/v3 v3.3.2
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	github.com/open-spaced-repetition/go-fsrs/v4 v4.0.0
+	github.com/samber/mo v1.17.0
 	github.com/testcontainers/testcontainers-go v0.44.0
 	github.com/testcontainers/testcontainers-go/modules/mongodb v0.44.0
 	go.mongodb.org/mongo-driver/v2 v2.9.2
