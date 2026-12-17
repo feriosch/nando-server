@@ -14,8 +14,6 @@ import (
 	"github.com/feriosch/nando-server/internal/core/utils"
 )
 
-// NewSyncKeys returns the SyncKeysRepository over the sync_keys collection in
-// db, first creating any indexes it lacks.
 func NewSyncKeys(ctx context.Context, db *mongo.Database) mo.Result[model.SyncKeysRepository] {
 	collection := db.Collection("sync_keys")
 	_, err := collection.Indexes().CreateOne(ctx, mongo.IndexModel{
@@ -28,7 +26,6 @@ func NewSyncKeys(ctx context.Context, db *mongo.Database) mo.Result[model.SyncKe
 	return mo.Ok[model.SyncKeysRepository](syncKeys{collection: collection})
 }
 
-// syncKeys is the sync_keys collection.
 type syncKeys struct {
 	collection *mongo.Collection
 }

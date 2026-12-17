@@ -15,25 +15,22 @@ import (
 	"github.com/samber/mo"
 )
 
-// SettingsService handles requests about the Owner's settings, and answers
-// what other services and Modules need of them: the Owner Time Zone and Today.
+// SettingsService also tells other services and Modules the Owner Time Zone and Today.
 type SettingsService struct {
 	settings model.SettingsRepository
 	now      func() time.Time
 }
 
-// NewSettings returns the SettingsService, with now as its clock.
 func NewSettings(settings model.SettingsRepository, now func() time.Time) *SettingsService {
 	return &SettingsService{settings: settings, now: now}
 }
 
-// Routes adds the settings routes to mux, under /api/settings.
 func (s *SettingsService) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/settings", s.getSettings)
 	mux.HandleFunc("PUT /api/settings", s.putSettings)
 }
 
-// Settings returns the saved settings, or the defaults if none were saved.
+// Settings returns the defaults if none were saved.
 func (s *SettingsService) Settings(ctx context.Context) mo.Result[model.Settings] {
 	settingsRes := s.settings.Find(ctx)
 	if settingsRes.IsError() {
@@ -74,9 +71,7 @@ func (s *SettingsService) getSettings(w http.ResponseWriter, r *http.Request) {
 	utils.WriteJSON(w, http.StatusOK, toSettingsJSON(settings.MustGet()))
 }
 
-// fromSettingsJSON turns the settings the API was sent into Settings, or
-// explains what's wrong with them. saved gives what j leaves out: the Gmail
-// Digest, which a web app that doesn't know it yet doesn't send.
+// fromSettingsJSON keeps saved's Gmail Digest if j has none, as a web app that doesn't know it yet doesn't send it.
 func fromSettingsJSON(j model.SettingsJSON, saved model.Settings) mo.Result[model.Settings] {
 	// "" and "Local" load too, as UTC and the server's own zone.
 	if _, err := time.LoadLocation(j.TimeZone); err != nil || j.TimeZone == "" || j.TimeZone == "Local" {
@@ -102,8 +97,6 @@ func fromSettingsJSON(j model.SettingsJSON, saved model.Settings) mo.Result[mode
 	return mo.Ok(settings)
 }
 
-// putSettings replaces all of the settings, keeping the saved Gmail Digest
-// when the body leaves it out.
 func (s *SettingsService) putSettings(w http.ResponseWriter, r *http.Request) {
 	var j model.SettingsJSON
 	if err := json.NewDecoder(r.Body).Decode(&j); err != nil {
@@ -128,7 +121,7 @@ func (s *SettingsService) putSettings(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// OwnerTimeZone is the time zone all of Nando's dates and clock times are in.
+// OwnerTimeZone is what all of Nando's dates and clock times are in.
 func (s *SettingsService) OwnerTimeZone(ctx context.Context) mo.Result[*time.Location] {
 	settings := s.Settings(ctx)
 	if settings.IsError() {
@@ -141,7 +134,7 @@ func (s *SettingsService) OwnerTimeZone(ctx context.Context) mo.Result[*time.Loc
 	return mo.Ok(timezone)
 }
 
-// Today is the current Day in the Owner Time Zone.
+// Today is in the Owner Time Zone.
 func (s *SettingsService) Today(ctx context.Context) mo.Result[model.Day] {
 	timezone := s.OwnerTimeZone(ctx)
 	if timezone.IsError() {

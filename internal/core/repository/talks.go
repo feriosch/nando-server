@@ -15,8 +15,6 @@ import (
 	"github.com/feriosch/nando-server/internal/core/utils"
 )
 
-// NewTalks returns the TalksRepository over the talks collection in db, first
-// creating any indexes it lacks.
 func NewTalks(ctx context.Context, db *mongo.Database) mo.Result[model.TalksRepository] {
 	collection := db.Collection("talks")
 	// Each Assistant has at most one open Talk.
@@ -33,13 +31,9 @@ func NewTalks(ctx context.Context, db *mongo.Database) mo.Result[model.TalksRepo
 	return mo.Ok[model.TalksRepository](talks{collection: collection, updates: updates})
 }
 
-// talks is the talks collection: one document per Talk, with its messages,
-// and open: true on each Assistant's open one.
 type talks struct {
 	collection *mongo.Collection
-	// updates is the telegram_updates collection: one document per update a
-	// bot had, by "<assistant>:<update id>", until it expires.
-	updates *mongo.Collection
+	updates    *mongo.Collection // telegram_updates, by "<assistant>:<update id>"
 }
 
 func (r talks) Open(ctx context.Context, assistant string) mo.Result[model.Talk] {

@@ -15,33 +15,27 @@ import (
 	"github.com/feriosch/nando-server/internal/core/utils"
 )
 
-// gmailFilingsKeptDays is how long the Filing Record keeps an entry.
+// gmailFilingsKeptDays is enough, as undo is for recent mistakes.
 const gmailFilingsKeptDays = 90
 
-// maxGmailFilingsListed is the most entries core_list_gmail_filings answers.
 const maxGmailFilingsListed = 200
 
-// GmailFilingsService keeps the Filing Record: what each Gmail Filing changed,
-// so the Owner can ask the Core Assistant to undo it (ADR 0011). Nando never
-// touches Gmail itself: the run records what it did, and undoes it with
-// Gmail's Tools.
+// GmailFilingsService keeps what each Gmail Filing changed, so it can be undone (ADR 0011). Nando never touches
+// Gmail itself: the run does.
 type GmailFilingsService struct {
 	filings  model.GmailFilingsRepository
 	settings *SettingsService
 	now      func() time.Time
 }
 
-// NewGmailFilings returns the GmailFilingsService over filings.
 func NewGmailFilings(filings model.GmailFilingsRepository, settings *SettingsService, now func() time.Time) *GmailFilingsService {
 	return &GmailFilingsService{filings: filings, settings: settings, now: now}
 }
 
-// ToolsDescription says what the Filing Record's Tools let a Connector do.
 func (s *GmailFilingsService) ToolsDescription() string {
 	return "record how it files your Gmail, and find what it filed so it can undo it"
 }
 
-// Tools are the Filing Record's Tools, for the Core Assistant's run.
 func (s *GmailFilingsService) Tools() []model.Tool {
 	return []model.Tool{
 		{
@@ -170,8 +164,7 @@ func (s *GmailFilingsService) Tools() []model.Tool {
 	}
 }
 
-// RunAtTick drops the entries older than gmailFilingsKeptDays: undo is for
-// recent mistakes.
+// RunAtTick drops the entries older than gmailFilingsKeptDays.
 func (s *GmailFilingsService) RunAtTick(ctx context.Context) error {
 	deletionRes := s.filings.DeleteBefore(ctx, s.now().AddDate(0, 0, -gmailFilingsKeptDays))
 	if deletionRes.IsError() {
@@ -180,7 +173,7 @@ func (s *GmailFilingsService) RunAtTick(ctx context.Context) error {
 	return nil
 }
 
-// filingDays is the filter for the Days to list: day alone, or from to.
+// filingDays takes day alone, or from and to.
 func filingDays(day, from, to string) mo.Result[model.GmailFilingsFilter] {
 	if day != "" {
 		if from != "" || to != "" {
@@ -205,7 +198,7 @@ func filingDays(day, from, to string) mo.Result[model.GmailFilingsFilter] {
 	return mo.Ok(model.GmailFilingsFilter{From: first, To: last})
 }
 
-// labelsHaveIDs is whether every label has Gmail's ID, which undo needs.
+// labelsHaveIDs checks for Gmail's IDs, which undo needs.
 func labelsHaveIDs(labels []model.GmailLabel) bool {
 	for _, l := range labels {
 		if strings.TrimSpace(l.ID) == "" {

@@ -13,8 +13,6 @@ import (
 	"github.com/feriosch/nando-server/internal/core/utils"
 )
 
-// NewEnrollmentCodes returns the EnrollmentCodesRepository over the
-// enrollment_codes collection in db, first creating any indexes it lacks.
 func NewEnrollmentCodes(ctx context.Context, db *mongo.Database) mo.Result[model.EnrollmentCodesRepository] {
 	collection := db.Collection("enrollment_codes")
 	if _, err := collection.Indexes().CreateMany(ctx, []mongo.IndexModel{utils.ExpiresAtIndex}); err != nil {
@@ -23,7 +21,6 @@ func NewEnrollmentCodes(ctx context.Context, db *mongo.Database) mo.Result[model
 	return mo.Ok[model.EnrollmentCodesRepository](enrollmentCodes{collection: collection})
 }
 
-// enrollmentCodes is the enrollment_codes collection.
 type enrollmentCodes struct {
 	collection *mongo.Collection
 }

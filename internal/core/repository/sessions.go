@@ -14,8 +14,6 @@ import (
 	"github.com/feriosch/nando-server/internal/core/utils"
 )
 
-// NewSessions returns the SessionsRepository over the sessions collection in
-// db, first creating any indexes it lacks.
 func NewSessions(ctx context.Context, db *mongo.Database) mo.Result[model.SessionsRepository] {
 	collection := db.Collection("sessions")
 	_, err := collection.Indexes().CreateMany(ctx, []mongo.IndexModel{
@@ -28,7 +26,6 @@ func NewSessions(ctx context.Context, db *mongo.Database) mo.Result[model.Sessio
 	return mo.Ok[model.SessionsRepository](sessions{collection: collection})
 }
 
-// sessions is the sessions collection.
 type sessions struct {
 	collection *mongo.Collection
 }

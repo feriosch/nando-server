@@ -13,12 +13,10 @@ import (
 	"github.com/feriosch/nando-server/internal/core/utils"
 )
 
-// NewPasskeys returns the PasskeysRepository over the passkeys collection in db.
 func NewPasskeys(db *mongo.Database) model.PasskeysRepository {
 	return passkeys{collection: db.Collection("passkeys")}
 }
 
-// passkeys is the passkeys collection.
 type passkeys struct {
 	collection *mongo.Collection
 }

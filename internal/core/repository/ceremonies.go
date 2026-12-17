@@ -13,8 +13,6 @@ import (
 	"github.com/feriosch/nando-server/internal/core/utils"
 )
 
-// NewCeremonies returns the CeremoniesRepository over the ceremonies
-// collection in db, first creating any indexes it lacks.
 func NewCeremonies(ctx context.Context, db *mongo.Database) mo.Result[model.CeremoniesRepository] {
 	collection := db.Collection("ceremonies")
 	if _, err := collection.Indexes().CreateMany(ctx, []mongo.IndexModel{utils.ExpiresAtIndex}); err != nil {
@@ -23,7 +21,6 @@ func NewCeremonies(ctx context.Context, db *mongo.Database) mo.Result[model.Cere
 	return mo.Ok[model.CeremoniesRepository](ceremonies{collection: collection})
 }
 
-// ceremonies is the ceremonies collection.
 type ceremonies struct {
 	collection *mongo.Collection
 }

@@ -16,27 +16,22 @@ import (
 	"github.com/samber/mo"
 )
 
-// pdfTimeout bounds each poppler program Nando runs on a PDF, so a PDF that
-// makes one hang can't hold the run's Tool call.
+// pdfTimeout stops a PDF that hangs poppler from holding the Tool call.
 const pdfTimeout = 30 * time.Second
 
-// pdfSignatureWithin is how far into a file a PDF's signature may start: the
-// PDF spec, and poppler, allow bytes before it.
+// pdfSignatureWithin: the PDF spec, and poppler, allow bytes before the signature.
 const pdfSignatureWithin = 1024
 
-// PDF is a PDF on disk, for poppler's programs (ADR 0008), which run apart
-// from Nando so that a PDF that crashes one can't crash the server.
+// PDF is on disk for poppler's programs, which run apart so that a bad PDF can't crash Nando (ADR 0008).
 type PDF struct {
 	path string
 }
 
-// IsPDF tells a PDF from the other files Nando keeps, which are CSVs, by the
-// signature a PDF starts with, within its first pdfSignatureWithin bytes.
 func IsPDF(data []byte) bool {
 	return bytes.Contains(data[:min(len(data), pdfSignatureWithin)], []byte("%PDF-"))
 }
 
-// OpenPDF writes data to a temporary file. Close removes it.
+// OpenPDF writes data to a temporary file, which Close removes.
 func OpenPDF(data []byte) mo.Result[PDF] {
 	f, err := os.CreateTemp("", "nando-*.pdf")
 	if err != nil {
@@ -54,8 +49,7 @@ func (p PDF) Close() {
 	_ = os.Remove(p.path)
 }
 
-// run runs a poppler program on the PDF with args before its path and after
-// it, and returns what it printed.
+// run puts the PDF's path between args and after, and returns what the program printed.
 func (p PDF) run(ctx context.Context, program string, args []string, after ...string) mo.Result[[]byte] {
 	ctx, cancel := context.WithTimeout(ctx, pdfTimeout)
 	defer cancel()
@@ -74,10 +68,8 @@ func (p PDF) run(ctx context.Context, program string, args []string, after ...st
 	return mo.Ok(out.Bytes())
 }
 
-// pagesLine is the line of pdfinfo's output that counts the pages.
 var pagesLine = regexp.MustCompile(`(?m)^Pages:\s+(\d+)\s*$`)
 
-// PageCount is how many pages the PDF has.
 func (p PDF) PageCount(ctx context.Context) mo.Result[int] {
 	outRes := p.run(ctx, "pdfinfo", nil)
 	if outRes.IsError() {
@@ -90,8 +82,7 @@ func (p PDF) PageCount(ctx context.Context) mo.Result[int] {
 	return mo.TupleToResult(strconv.Atoi(string(match[1])))
 }
 
-// Text is the text of pages first to last, one string per page, each without
-// the spaces and line breaks around it.
+// Text is one trimmed string per page.
 func (p PDF) Text(ctx context.Context, first, last int) mo.Result[[]string] {
 	outRes := p.run(ctx, "pdftotext", []string{"-q", "-enc", "UTF-8", "-f", strconv.Itoa(first), "-l", strconv.Itoa(last)}, "-")
 	if outRes.IsError() {
@@ -108,11 +99,10 @@ func (p PDF) Text(ctx context.Context, first, last int) mo.Result[[]string] {
 	return mo.Ok(texts)
 }
 
-// maxPageSide is the longest side, in pixels, of a page drawn as an image:
-// as for photos, enough to read it, at about 1,500 tokens.
+// maxPageSide is in pixels: enough to read a page, at about 1,500 tokens.
 const maxPageSide = 1280
 
-// Images draws pages first to last as JPEGs.
+// Images draws the pages as JPEGs.
 func (p PDF) Images(ctx context.Context, first, last int) mo.Result[[][]byte] {
 	dir, err := os.MkdirTemp("", "nando-pages-*")
 	if err != nil {
@@ -124,8 +114,7 @@ func (p PDF) Images(ctx context.Context, first, last int) mo.Result[[][]byte] {
 	if drawRes.IsError() {
 		return mo.Err[[][]byte](drawRes.Error())
 	}
-	// pdftoppm names each page-<n>.jpg, with n zero-padded to the
-	// width of the last page's number, so their names sort in page order.
+	// Page numbers are zero-padded, so the names sort in page order.
 	names, err := filepath.Glob(filepath.Join(dir, "page-*.jpg"))
 	if err != nil {
 		return mo.Err[[][]byte](err)

@@ -19,20 +19,15 @@ import (
 
 const (
 	enrollmentCodeLifetime = 15 * time.Minute
-	// ceremonyTimeout is how long the Owner has to answer the Face ID prompt.
-	ceremonyTimeout = 5 * time.Minute
-	// enrollmentCodeAlphabet has 32 symbols, leaving out I, L, O and U, which
-	// are easily misread.
+	ceremonyTimeout        = 5 * time.Minute // to answer the Face ID prompt
+	// enrollmentCodeAlphabet leaves out I, L, O and U, which are easily misread.
 	enrollmentCodeAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-	// signInRefused is the answer to every refused Passkey, so a copied Passkey
-	// isn't told what gave it away.
+	// signInRefused never says why, so a copied Passkey isn't told what gave it away.
 	signInRefused = "that passkey is unknown or could not be verified"
 )
 
-// IdentityService checks it is the Owner, with a Passkey, under /auth/:
-// registering a Passkey with an Enrollment Code and signing in, which both
-// end by having the SessionsService start a Session, and approving a
-// Connector, which ends by having the OAuthService create it.
+// IdentityService checks it is the Owner, with a Passkey: to register one, sign in, approve a Connector or create
+// a Sync Key.
 type IdentityService struct {
 	enrollmentCodes model.EnrollmentCodesRepository
 	ceremonies      model.CeremoniesRepository
@@ -44,8 +39,7 @@ type IdentityService struct {
 	now             func() time.Time
 }
 
-// NewIdentity returns the IdentityService for Passkeys of domain, used from
-// origins, with now as its clock.
+// NewIdentity takes the Passkeys' domain and the origins they are used from.
 func NewIdentity(
 	enrollmentCodes model.EnrollmentCodesRepository,
 	ceremonies model.CeremoniesRepository,
@@ -85,7 +79,6 @@ func NewIdentity(
 	}, nil
 }
 
-// Routes adds the signing-in and Connector-approving routes to mux, under /auth/.
 func (s *IdentityService) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /auth/register/begin", s.beginRegistration)
 	mux.HandleFunc("POST /auth/register/finish", s.finishRegistration)
@@ -97,7 +90,6 @@ func (s *IdentityService) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/sync-keys/finish", s.finishSyncKey)
 }
 
-// IssueEnrollmentCode stores and returns a new Enrollment Code.
 func (s *IdentityService) IssueEnrollmentCode(ctx context.Context) mo.Result[string] {
 	b := make([]byte, 10)
 	_, _ = rand.Read(b)
@@ -115,8 +107,7 @@ func (s *IdentityService) IssueEnrollmentCode(ctx context.Context) mo.Result[str
 	return mo.Ok(code)
 }
 
-// owner is the Owner as go-webauthn sees them. There is only one, so the user
-// handle is fixed.
+// owner is the Owner for go-webauthn. There is only one, so the user handle is fixed.
 type owner struct {
 	credentials []webauthn.Credential
 }
@@ -126,8 +117,7 @@ func (owner) WebAuthnName() string                         { return "Nando" }
 func (owner) WebAuthnDisplayName() string                  { return "Nando" }
 func (o owner) WebAuthnCredentials() []webauthn.Credential { return o.credentials }
 
-// beginRegistration answers {"code": "..."} with the options for
-// navigator.credentials.create, if the code is a valid Enrollment Code.
+// beginRegistration needs a valid Enrollment Code.
 func (s *IdentityService) beginRegistration(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Code string `json:"code"`
@@ -143,8 +133,8 @@ func (s *IdentityService) beginRegistration(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// Excluding the Owner's Passkeys stops a device that already has one from
-	// silently replacing it, which would leave the old one listed but unusable.
+	// Excluding the Owner's Passkeys stops a device from silently replacing the one it has, which would leave the old
+	// one listed but unusable.
 	o := s.loadOwner(r.Context())
 	if o.IsError() {
 		utils.ServerError(w, o.Error())
@@ -164,8 +154,6 @@ func (s *IdentityService) beginRegistration(w http.ResponseWriter, r *http.Reque
 	utils.WriteJSON(w, http.StatusOK, creation)
 }
 
-// finishRegistration stores the new Passkey from navigator.credentials.create,
-// uses up the Enrollment Code and starts a Session.
 func (s *IdentityService) finishRegistration(w http.ResponseWriter, r *http.Request) {
 	parsed, err := protocol.ParseCredentialCreationResponseBody(r.Body)
 	if err != nil {
@@ -198,9 +186,8 @@ func (s *IdentityService) finishRegistration(w http.ResponseWriter, r *http.Requ
 		utils.ServerError(w, insertion.Error())
 		return
 	}
-	// The code is used up only once the Passkey is stored, so a canceled
-	// Face ID prompt or a failed insert doesn't waste it. If another
-	// registration used it first, this Passkey is taken back out.
+	// Used up only once the Passkey is stored, so a canceled Face ID prompt or a failed insert doesn't waste it. If
+	// another registration used it first, this Passkey is taken back out.
 	use := s.enrollmentCodes.Use(r.Context(), ceremony.EnrollmentCodeHash, s.now())
 	if use.IsError() {
 		deletion := s.passkeys.Delete(r.Context(), credential.ID)
@@ -219,8 +206,7 @@ func (s *IdentityService) finishRegistration(w http.ResponseWriter, r *http.Requ
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// beginSignIn answers with the options for navigator.credentials.get, letting
-// the Owner pick any of their Passkeys.
+// beginSignIn lets the Owner pick any of their Passkeys.
 func (s *IdentityService) beginSignIn(w http.ResponseWriter, r *http.Request) {
 	assertion, sessionData, err := s.webauthn.BeginDiscoverableLogin()
 	if err != nil {
@@ -235,8 +221,6 @@ func (s *IdentityService) beginSignIn(w http.ResponseWriter, r *http.Request) {
 	utils.WriteJSON(w, http.StatusOK, assertion)
 }
 
-// finishSignIn checks the Passkey's answer from navigator.credentials.get
-// and starts a Session.
 func (s *IdentityService) finishSignIn(w http.ResponseWriter, r *http.Request) {
 	parsed, err := protocol.ParseCredentialRequestResponseBody(r.Body)
 	if err != nil {
@@ -264,9 +248,7 @@ func (s *IdentityService) finishSignIn(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// beginApproval answers with the options for navigator.credentials.get, for
-// the Owner to approve the pending request in the path with any of their
-// Passkeys. A Session is never enough to approve a Connector.
+// beginApproval asks for a Passkey, as a Session is never enough to approve a Connector.
 func (s *IdentityService) beginApproval(w http.ResponseWriter, r *http.Request) {
 	requestID := r.PathValue("request")
 	requestRes := s.oauth.findRequest(r.Context(), requestID)
@@ -287,9 +269,7 @@ func (s *IdentityService) beginApproval(w http.ResponseWriter, r *http.Request) 
 	utils.WriteJSON(w, http.StatusOK, assertion)
 }
 
-// finishApproval checks the Passkey's answer from navigator.credentials.get
-// and has the OAuthService create the Connector, answering where to send the
-// browser: back to the Connector with its authorization code.
+// finishApproval has the OAuthService create the Connector, and answers where to send the browser.
 func (s *IdentityService) finishApproval(w http.ResponseWriter, r *http.Request) {
 	requestID := r.PathValue("request")
 	parsed, err := protocol.ParseCredentialRequestResponseBody(r.Body)
@@ -318,9 +298,7 @@ func (s *IdentityService) finishApproval(w http.ResponseWriter, r *http.Request)
 	utils.WriteJSON(w, http.StatusOK, model.RedirectJSON{Redirect: redirectRes.MustGet()})
 }
 
-// beginSyncKey answers with the options for navigator.credentials.get, for
-// the Owner to approve creating a Sync Key with the name in the body. A
-// Session is never enough to create one.
+// beginSyncKey asks for a Passkey, as a Session is never enough to create a Sync Key.
 func (s *IdentityService) beginSyncKey(w http.ResponseWriter, r *http.Request) {
 	var body model.SyncKeyNameJSON
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -345,9 +323,7 @@ func (s *IdentityService) beginSyncKey(w http.ResponseWriter, r *http.Request) {
 	utils.WriteJSON(w, http.StatusOK, assertion)
 }
 
-// finishSyncKey checks the Passkey's answer from navigator.credentials.get
-// and creates the Sync Key, answering it with its key, which is never
-// answered again.
+// finishSyncKey creates the Sync Key. Its key is answered only here.
 func (s *IdentityService) finishSyncKey(w http.ResponseWriter, r *http.Request) {
 	parsed, err := protocol.ParseCredentialRequestResponseBody(r.Body)
 	if err != nil {
@@ -364,8 +340,7 @@ func (s *IdentityService) finishSyncKey(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "that challenge was not for creating a Sync Key", http.StatusBadRequest)
 		return
 	}
-	// 403, not 401: this is under /api/, where the web app takes a 401 for a
-	// lost Session and signs the Owner out.
+	// 403, not 401: under /api/ the web app takes a 401 for a lost Session and signs the Owner out.
 	if !s.checkPasskeyAs(w, r, parsed, ceremony.state, http.StatusForbidden) {
 		return
 	}
@@ -377,9 +352,7 @@ func (s *IdentityService) finishSyncKey(w http.ResponseWriter, r *http.Request) 
 	utils.WriteJSON(w, http.StatusCreated, creation.MustGet())
 }
 
-// checkPasskey checks the Passkey's answer to a sign-in or approval ceremony
-// and saves its new sign count. If the Passkey is refused, it answers r with
-// 401 and returns false.
+// checkPasskey answers a refused Passkey with 401 and returns false.
 func (s *IdentityService) checkPasskey(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -389,9 +362,7 @@ func (s *IdentityService) checkPasskey(
 	return s.checkPasskeyAs(w, r, parsed, sessionData, http.StatusUnauthorized)
 }
 
-// checkPasskeyAs is checkPasskey answering a refused Passkey with status. A
-// Sync Key creation uses it with 403, since it is under /api/, where a 401
-// signs the Owner out.
+// checkPasskeyAs is checkPasskey answering a refused Passkey with status. It also saves the Passkey's new sign count.
 func (s *IdentityService) checkPasskeyAs(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -405,9 +376,8 @@ func (s *IdentityService) checkPasskeyAs(
 		http.Error(w, signInRefused, refused)
 		return false
 	}
-	// A sign count that didn't go up means another copy of the Passkey may
-	// exist. Synced Passkeys always report 0, which never sets this, so it
-	// guards hardware security keys.
+	// A sign count that didn't go up may mean a copied Passkey. Synced Passkeys always report 0, so this only guards
+	// hardware security keys.
 	if credential.Authenticator.CloneWarning {
 		log.Printf("passkey refused: passkey %x reported sign count %d, not above the stored %d; it may have been copied",
 			credential.ID, parsed.Response.AuthenticatorData.Counter, credential.Authenticator.SignCount)
@@ -419,9 +389,8 @@ func (s *IdentityService) checkPasskeyAs(
 		utils.ServerError(w, err)
 		return false
 	}
-	// Saved only if unchanged since it was read: of two sign-ins checked
-	// against the same sign count, only the first counts, and a Passkey
-	// deleted meanwhile can't sign in.
+	// Saved only if unchanged since it was read: of two sign-ins checked against the same sign count only the first
+	// counts, and a Passkey deleted meanwhile can't sign in.
 	updateRes := s.passkeys.Update(r.Context(), passkey.ID, passkey.Credential, stored)
 	if updateRes.IsError() {
 		if errors.Is(updateRes.Error(), utils.ErrNotFound) {
@@ -435,8 +404,7 @@ func (s *IdentityService) checkPasskeyAs(
 	return true
 }
 
-// findOwner finds the Owner by the Passkey they signed in with, keeping that
-// Passkey as it was stored in found.
+// findOwner keeps the Passkey they signed in with, as it was stored, in found.
 func (s *IdentityService) findOwner(ctx context.Context, found *model.Passkey) webauthn.DiscoverableUserHandler {
 	return func(rawID, userHandle []byte) (webauthn.User, error) {
 		passkey := s.passkeys.FindByID(ctx, rawID)
@@ -452,7 +420,6 @@ func (s *IdentityService) findOwner(ctx context.Context, found *model.Passkey) w
 	}
 }
 
-// loadOwner returns the Owner with all their Passkeys.
 func (s *IdentityService) loadOwner(ctx context.Context) mo.Result[owner] {
 	passkeys := s.passkeys.List(ctx)
 	if passkeys.IsError() {
@@ -485,10 +452,7 @@ func enrollmentCodeError(w http.ResponseWriter, err error) {
 	utils.ServerError(w, err)
 }
 
-// beginCeremony keeps sessionData, go-webauthn's state, until the ceremony's
-// finish request, with what the ceremony is for set in purpose: the
-// Enrollment Code of a registration, the pending request of an approval, the
-// name of a Sync Key creation, or none of them for a sign-in.
+// beginCeremony keeps go-webauthn's state until the finish request. purpose says what the ceremony is for.
 func (s *IdentityService) beginCeremony(ctx context.Context, sessionData *webauthn.SessionData, purpose model.Ceremony) mo.Result[bool] {
 	stored, err := json.Marshal(sessionData)
 	if err != nil {
@@ -500,13 +464,13 @@ func (s *IdentityService) beginCeremony(ctx context.Context, sessionData *webaut
 	return s.ceremonies.Insert(ctx, purpose)
 }
 
-// begunCeremony is a ceremony with go-webauthn's state decoded.
+// begunCeremony has go-webauthn's state decoded.
 type begunCeremony struct {
 	model.Ceremony
 	state webauthn.SessionData
 }
 
-// takeCeremony ends the ceremony with this challenge, so it can finish only once.
+// takeCeremony ends the ceremony, so it can finish only once.
 func (s *IdentityService) takeCeremony(ctx context.Context, challenge string) mo.Result[begunCeremony] {
 	ceremony := s.ceremonies.Take(ctx, challenge, s.now())
 	if errors.Is(ceremony.Error(), utils.ErrNotFound) {

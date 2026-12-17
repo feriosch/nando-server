@@ -23,54 +23,33 @@ import (
 	"github.com/samber/mo"
 )
 
-// OAuthService is Nando's own OAuth 2.1 authorization server, which lets a
-// Connector get tokens for /mcp. It serves the metadata a Connector starts
-// from under /.well-known/, and the OAuth endpoints under /oauth/.
+// OAuthService is Nando's own OAuth 2.1 authorization server, where a Connector gets its tokens for /mcp.
 type OAuthService struct {
-	clients    model.OAuthClientsRepository
-	requests   model.AuthorizationRequestsRepository
-	connectors model.ConnectorsRepository
-	codes      model.AuthorizationCodesRepository
-	// apiURL is the API's own URL, https://api.<domain>: the issuer.
-	apiURL string
-	// consentURL is the web app's consent page, where the Owner approves a
-	// Connector.
-	consentURL string
-	// toolsDescriptions returns what the Tools of Core and every Module let a
-	// Connector do, for the consent page.
-	toolsDescriptions func() []string
+	clients           model.OAuthClientsRepository
+	requests          model.AuthorizationRequestsRepository
+	connectors        model.ConnectorsRepository
+	codes             model.AuthorizationCodesRepository
+	apiURL            string          // https://api.<domain>, the issuer
+	consentURL        string          // the web app's consent page
+	toolsDescriptions func() []string // of Core and every Module
 	now               func() time.Time
 }
 
 const (
-	// maxClientNameLength is the most characters a Connector's name may have.
-	maxClientNameLength = 100
-	// maxRedirectURIs is the most redirect URIs a Connector may register.
-	maxRedirectURIs = 10
-	// maxRegistrationBytes caps a registration's body: anyone may register,
-	// and each one is kept for a day.
+	maxClientNameLength = 100 // characters
+	maxRedirectURIs     = 10
+	// maxRegistrationBytes is small, as anyone may register and each registration is kept for a day.
 	maxRegistrationBytes = 64 << 10
-	// maxStateLength caps an authorization request's state, kept for its
-	// lifetime. An S256 code challenge is always 43 characters.
-	maxStateLength = 2048
-	// unapprovedClientLifetime is how long a registration is kept before the
-	// Owner approves a Connector for it.
-	unapprovedClientLifetime = 24 * time.Hour
-	// authorizationRequestLifetime is how long the Owner has to approve a
-	// Connector on the consent page.
-	authorizationRequestLifetime = 10 * time.Minute
-	// authorizationCodeLifetime is how long an approved Connector has to
-	// exchange its code for tokens.
-	authorizationCodeLifetime = time.Minute
-	// accessTokenLifetime is how long a Connector's access token works on /mcp.
-	accessTokenLifetime = time.Hour
-	// refreshTokenLifetime is how long a Connector's refresh token lasts
-	// unused, the same as a Session.
-	refreshTokenLifetime = sessionLifetime
+	// maxStateLength caps what is kept with each authorization request.
+	maxStateLength               = 2048
+	unapprovedClientLifetime     = 24 * time.Hour
+	authorizationRequestLifetime = 10 * time.Minute // to approve it on the consent page
+	authorizationCodeLifetime    = time.Minute      // to exchange it for tokens
+	accessTokenLifetime          = time.Hour
+	refreshTokenLifetime         = sessionLifetime // unused, as a Session
 )
 
-// NewOAuth returns the OAuthService of the API at apiURL, whose consent page
-// is on the web app at webURL, with now as its clock.
+// NewOAuth takes the API's own URL and the web app's.
 func NewOAuth(
 	clients model.OAuthClientsRepository,
 	requests model.AuthorizationRequestsRepository,
@@ -92,9 +71,7 @@ func NewOAuth(
 	}
 }
 
-// Routes adds the metadata documents, the OAuth endpoints, and the consent
-// page's routes under /auth/connect/ except approving, which needs a
-// Passkey and so is the IdentityService's.
+// Routes has no route for approving: it needs a Passkey, so it is the IdentityService's.
 func (s *OAuthService) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /.well-known/oauth-protected-resource", s.protectedResourceMetadata)
 	mux.HandleFunc("GET /.well-known/oauth-authorization-server", s.authorizationServerMetadata)
@@ -105,7 +82,6 @@ func (s *OAuthService) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /auth/connect/{request}/deny", s.deny)
 }
 
-// protectedResourceMetadata answers that /mcp takes tokens from this server.
 func (s *OAuthService) protectedResourceMetadata(w http.ResponseWriter, _ *http.Request) {
 	utils.WriteJSON(w, http.StatusOK, model.ProtectedResourceMetadataJSON{
 		Resource:             s.apiURL + "/mcp",
@@ -113,8 +89,6 @@ func (s *OAuthService) protectedResourceMetadata(w http.ResponseWriter, _ *http.
 	})
 }
 
-// authorizationServerMetadata answers with this server's endpoints: public
-// clients only, authorization codes with S256 PKCE, and refresh tokens.
 func (s *OAuthService) authorizationServerMetadata(w http.ResponseWriter, _ *http.Request) {
 	utils.WriteJSON(w, http.StatusOK, model.AuthorizationServerMetadataJSON{
 		Issuer:                            s.apiURL,
@@ -128,8 +102,7 @@ func (s *OAuthService) authorizationServerMetadata(w http.ResponseWriter, _ *htt
 	})
 }
 
-// register registers a Connector as a public client (RFC 7591): it never
-// gets a client secret, whatever it asks for, since PKCE protects its codes.
+// register makes a public client (RFC 7591): no secret, whatever it asks for, since PKCE protects its codes.
 func (s *OAuthService) register(w http.ResponseWriter, r *http.Request) {
 	var metadata model.ClientMetadataJSON
 	r.Body = http.MaxBytesReader(w, r.Body, maxRegistrationBytes)
@@ -202,11 +175,9 @@ func (s *OAuthService) register(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// authorize starts a Connector's authorization (RFC 6749 section 4.1.1, with
-// PKCE): it keeps the request and sends the Owner's browser to the consent
-// page. An unknown client or a redirect URI it didn't register is shown as a
-// plain error, since redirecting there could hand the error to anyone; every
-// other error is sent back to the Connector at its redirect URI.
+// authorize keeps the request and sends the Owner to the consent page (RFC 6749 section 4.1.1, with PKCE). An
+// unknown client or redirect URI gets a plain error, as redirecting there could hand it to anyone. Every other
+// error goes back to the Connector.
 func (s *OAuthService) authorize(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	clientRes := s.clients.FindByID(r.Context(), q.Get("client_id"), s.now())
@@ -259,7 +230,6 @@ func (s *OAuthService) authorize(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, s.consentURL+"?"+url.Values{"request": {request.ID}}.Encode(), http.StatusFound)
 }
 
-// requestError answers a consent page call for a request that isn't pending.
 func requestError(w http.ResponseWriter, err error) {
 	if errors.Is(err, utils.ErrNoRequest) || errors.Is(err, utils.ErrNotFound) {
 		http.Error(w, "that request is unknown, already answered or expired; connect the app again", http.StatusNotFound)
@@ -268,8 +238,7 @@ func requestError(w http.ResponseWriter, err error) {
 	utils.ServerError(w, err)
 }
 
-// pendingRequest answers which app asks to become a Connector, for the
-// consent page to show before the Owner approves it.
+// pendingRequest is what the consent page shows.
 func (s *OAuthService) pendingRequest(w http.ResponseWriter, r *http.Request) {
 	request := s.requests.FindByID(r.Context(), r.PathValue("request"), s.now())
 	if request.IsError() {
@@ -293,7 +262,7 @@ func (s *OAuthService) pendingRequest(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// findRequest returns the pending request with id, or utils.ErrNoRequest.
+// findRequest returns utils.ErrNoRequest if the request isn't pending.
 func (s *OAuthService) findRequest(ctx context.Context, id string) mo.Result[model.AuthorizationRequest] {
 	request := s.requests.FindByID(ctx, id, s.now())
 	if request.IsError() {
@@ -305,8 +274,7 @@ func (s *OAuthService) findRequest(ctx context.Context, id string) mo.Result[mod
 	return mo.Ok(request.MustGet())
 }
 
-// deny answers a request the Owner refused: the browser goes back to the
-// Connector with access_denied.
+// deny sends the browser back to the Connector with access_denied.
 func (s *OAuthService) deny(w http.ResponseWriter, r *http.Request) {
 	request := s.requests.Take(r.Context(), r.PathValue("request"), s.now())
 	if request.IsError() {
@@ -324,10 +292,8 @@ func (s *OAuthService) deny(w http.ResponseWriter, r *http.Request) {
 	utils.WriteJSON(w, http.StatusOK, model.RedirectJSON{Redirect: redirect})
 }
 
-// approve answers a request the Owner approved with a Passkey: it creates the
-// Connector, keeps its registration, and returns where to send the browser,
-// the redirect URI with a single-use authorization code. It returns
-// utils.ErrNoRequest if the request was answered or expired meanwhile.
+// approve creates the Connector, keeps its registration, and returns its redirect URI with a single-use code. It
+// returns utils.ErrNoRequest if the request was answered or expired meanwhile.
 func (s *OAuthService) approve(ctx context.Context, requestID string) mo.Result[string] {
 	now := s.now()
 	requestRes := s.requests.Take(ctx, requestID, now)
@@ -370,8 +336,7 @@ func (s *OAuthService) approve(ctx context.Context, requestID string) mo.Result[
 	return mo.TupleToResult(withQuery(request.RedirectURI, url.Values{"code": {code}, "state": {request.State}}))
 }
 
-// token answers a Connector's token request (RFC 6749 section 3.2), never
-// to be cached.
+// token's answers are never cached (RFC 6749 section 3.2).
 func (s *OAuthService) token(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if err := r.ParseForm(); err != nil {
@@ -390,11 +355,8 @@ func (s *OAuthService) token(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// exchangeCode gives an approved Connector its first tokens for its
-// authorization code (RFC 6749 section 4.1.3, with PKCE). Any attempt uses
-// the code up, even a refused one, so a wrong code_verifier can't be retried.
-// A code exchanged again may have been stolen, so its Connector is removed,
-// with any tokens it got (RFC 6749 section 4.1.2).
+// exchangeCode uses the code up even if it refuses it, so a wrong code_verifier can't be retried. A code exchanged
+// again may be stolen, so its Connector is removed (RFC 6749 sections 4.1.2 and 4.1.3).
 func (s *OAuthService) exchangeCode(w http.ResponseWriter, r *http.Request) {
 	form := r.PostForm
 	now := s.now()
@@ -431,11 +393,8 @@ func (s *OAuthService) exchangeCode(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// refreshTokens gives a Connector new tokens for its refresh token (RFC 6749
-// section 6), replacing both: the old refresh token is retired. A retired one
-// used again may have been stolen, so its Connector is removed (OAuth 2.1
-// section 4.3.1); so is one refreshed twice at once, as only the first
-// rotates it.
+// refreshTokens replaces both tokens and retires the old refresh token (RFC 6749 section 6). Refreshing twice at
+// once removes the Connector, as only the first rotates the token.
 func (s *OAuthService) refreshTokens(w http.ResponseWriter, r *http.Request) {
 	form := r.PostForm
 	now := s.now()
@@ -471,10 +430,8 @@ func (s *OAuthService) refreshTokens(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// refuseRefreshToken answers a refresh token that isn't any Connector's
-// current one. If it is a retired one, its Connector is removed, unless the
-// answer to its refresh was lost (lostRefreshAnswer): then the Connector
-// gets new tokens once more.
+// refuseRefreshToken removes the Connector of a retired token, which may be stolen (OAuth 2.1 section 4.3.1),
+// unless the answer to its last refresh was lost: then it gets new tokens once more.
 func (s *OAuthService) refuseRefreshToken(w http.ResponseWriter, r *http.Request, hash []byte) {
 	connectorRes := s.connectors.FindByRetiredRefreshToken(r.Context(), hash)
 	if connectorRes.IsError() {
@@ -501,13 +458,9 @@ func (s *OAuthService) refuseRefreshToken(w http.ResponseWriter, r *http.Request
 	oauthError(w, http.StatusBadRequest, "invalid_grant", "the refresh token was already used, so the Connector is removed; connect the app again")
 }
 
-// lostRefreshAnswer reports whether hash, a retired refresh token of
-// connector, is sent again because the answer to its refresh never arrived,
-// as when a Mac sleeps or its connection drops mid-request: it is the token
-// retired last, and the tokens that replaced it, still current and
-// unexpired at now, were never used. A thief who refreshed first and never
-// used the tokens can't be told apart, but the tokens it got are retired
-// here, so using them later removes the Connector.
+// lostRefreshAnswer reports whether hash is the token retired last, and the tokens that replaced it, unexpired at
+// now, were never used, as when a Mac sleeps mid-request. A thief who refreshed first looks the same, but the
+// tokens they got are retired here, so using them later removes the Connector.
 func lostRefreshAnswer(connector model.Connector, hash []byte, now time.Time) bool {
 	retired := connector.RetiredRefreshTokenHashes
 	if len(retired) == 0 || !bytes.Equal(retired[len(retired)-1], hash) || !connector.Tokens.RefreshExpiresAt.After(now) {
@@ -517,14 +470,12 @@ func lostRefreshAnswer(connector model.Connector, hash []byte, now time.Time) bo
 	return connector.LastUsedAt == nil || connector.LastUsedAt.Before(issuedAt)
 }
 
-// removeReusedConnector removes connector, whose refresh token was used twice.
 func (s *OAuthService) removeReusedConnector(ctx context.Context, connector model.Connector) error {
 	log.Printf("Connector %s (%s) removed: a refresh token was used twice", connector.ID, connector.Name)
 	return removeConnector(ctx, s.connectors, s.clients, connector.ID, s.now()).Error()
 }
 
-// pkceMatches reports whether verifier is the one the S256 challenge was
-// made from (RFC 7636 section 4.6).
+// pkceMatches checks verifier against the S256 challenge (RFC 7636 section 4.6).
 func pkceMatches(verifier, challenge string) bool {
 	if len(verifier) < 43 || len(verifier) > 128 {
 		return false
@@ -533,9 +484,7 @@ func pkceMatches(verifier, challenge string) bool {
 	return subtle.ConstantTimeCompare([]byte(base64.RawURLEncoding.EncodeToString(sum[:])), []byte(challenge)) == 1
 }
 
-// issueTokens makes a new access token and refresh token, has save store
-// them as a Connector's, and answers with them. If save finds no Connector to
-// store them on, it was removed, and the request is refused.
+// issueTokens has save store the new tokens, and refuses the request if the Connector is gone.
 func (s *OAuthService) issueTokens(w http.ResponseWriter, now time.Time, save func(model.ConnectorTokens) error) {
 	access, refresh := rand.Text(), rand.Text()
 	err := save(model.ConnectorTokens{
@@ -560,7 +509,7 @@ func (s *OAuthService) issueTokens(w http.ResponseWriter, now time.Time, save fu
 	})
 }
 
-// withQuery is uri with params added to its query.
+// withQuery adds params to uri's query.
 func withQuery(uri string, params url.Values) (string, error) {
 	u, err := url.Parse(uri)
 	if err != nil {
@@ -574,8 +523,7 @@ func withQuery(uri string, params url.Values) (string, error) {
 	return u.String(), nil
 }
 
-// redirectError sends the browser back to a trusted redirectURI with an OAuth
-// error and the Connector's state, if it sent one.
+// redirectError sends an OAuth error and the Connector's state to redirectURI, which must be trusted.
 func redirectError(w http.ResponseWriter, r *http.Request, redirectURI, code, description, state string) {
 	params := url.Values{"error": {code}, "error_description": {description}}
 	if state != "" {
@@ -589,9 +537,8 @@ func redirectError(w http.ResponseWriter, r *http.Request, redirectURI, code, de
 	http.Redirect(w, r, redirect, http.StatusFound)
 }
 
-// isRegisteredRedirect reports whether uri is one of the registered redirect
-// URIs. A loopback one matches on any port (RFC 8252 section 7.3), since a
-// local app listens on whichever port is free each time it runs.
+// isRegisteredRedirect lets a loopback URI match on any port (RFC 8252 section 7.3), as a local app listens on
+// whichever is free.
 func isRegisteredRedirect(registered []string, uri string) bool {
 	if slices.Contains(registered, uri) {
 		return true
@@ -603,8 +550,7 @@ func isRegisteredRedirect(registered []string, uri string) bool {
 	return slices.ContainsFunc(registered, func(r string) bool { return withoutLoopbackPort(r) == portless })
 }
 
-// withoutLoopbackPort is uri without its port if it is an http: loopback
-// URI, or "" if it isn't one.
+// withoutLoopbackPort is "" if uri isn't an http: loopback URI.
 func withoutLoopbackPort(uri string) string {
 	u, err := url.Parse(uri)
 	if err != nil || u.Scheme != "http" || !isLoopback(u.Hostname()) {
@@ -614,16 +560,12 @@ func withoutLoopbackPort(uri string) string {
 	return u.String()
 }
 
-// isLoopback reports whether host is one of the loopback names a local app
-// may be sent back to over plain http:.
 func isLoopback(host string) bool {
 	return host == "localhost" || host == "127.0.0.1"
 }
 
-// checkRedirectURI accepts a https: URL, or plain http: to localhost or
-// 127.0.0.1 on any port, where a local app such as Claude Code listens. It
-// refuses a fragment or user info, as an authorization code must reach only
-// the registered page.
+// checkRedirectURI accepts https:, or http: to localhost or 127.0.0.1, where a local app such as Claude Code
+// listens. It refuses a fragment or user info, as a code must reach only the registered page.
 func checkRedirectURI(uri string) error {
 	u, err := url.Parse(uri)
 	switch {
@@ -642,7 +584,6 @@ func checkRedirectURI(uri string) error {
 	}
 }
 
-// oauthError answers an OAuth error.
 func oauthError(w http.ResponseWriter, status int, code, description string) {
 	utils.WriteJSON(w, status, model.OAuthErrorJSON{Error: code, ErrorDescription: description})
 }

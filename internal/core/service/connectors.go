@@ -11,27 +11,22 @@ import (
 	"github.com/samber/mo"
 )
 
-// ConnectorsService lets the Owner see and remove Connectors, under
-// /api/connectors. The OAuthService creates them.
+// ConnectorsService lists and removes Connectors; the OAuthService creates them.
 type ConnectorsService struct {
 	connectors model.ConnectorsRepository
 	clients    model.OAuthClientsRepository
 	now        func() time.Time
 }
 
-// NewConnectors returns the ConnectorsService over connectors and the OAuth
-// clients they were approved for, with now as its clock.
 func NewConnectors(connectors model.ConnectorsRepository, clients model.OAuthClientsRepository, now func() time.Time) *ConnectorsService {
 	return &ConnectorsService{connectors: connectors, clients: clients, now: now}
 }
 
-// Routes adds the Connectors routes to mux, under /api/.
 func (s *ConnectorsService) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/connectors", s.listConnectors)
 	mux.HandleFunc("DELETE /api/connectors/{id}", s.deleteConnector)
 }
 
-// listConnectors answers every Connector, oldest approved first.
 func (s *ConnectorsService) listConnectors(w http.ResponseWriter, r *http.Request) {
 	connectorsRes := s.connectors.List(r.Context())
 	if connectorsRes.IsError() {
@@ -46,8 +41,7 @@ func (s *ConnectorsService) listConnectors(w http.ResponseWriter, r *http.Reques
 	utils.WriteJSON(w, http.StatusOK, list)
 }
 
-// deleteConnector removes a Connector and its tokens, so its next call to
-// /mcp is unauthorized. Deleting one that doesn't exist also succeeds.
+// deleteConnector also succeeds if the Connector doesn't exist.
 func (s *ConnectorsService) deleteConnector(w http.ResponseWriter, r *http.Request) {
 	removeRes := removeConnector(r.Context(), s.connectors, s.clients, r.PathValue("id"), s.now())
 	if removeRes.IsError() {
@@ -57,9 +51,8 @@ func (s *ConnectorsService) deleteConnector(w http.ResponseWriter, r *http.Reque
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// removeConnector removes the Connector with id and so its tokens. If no other Connector
-// was approved for its registration, the registration expires a day from now, like one
-// never approved. Removing a non-existent Connector does nothing.
+// removeConnector also has the registration expire in a day, unless another Connector uses it. Removing a
+// Connector that doesn't exist does nothing.
 func removeConnector(
 	ctx context.Context,
 	connectors model.ConnectorsRepository,

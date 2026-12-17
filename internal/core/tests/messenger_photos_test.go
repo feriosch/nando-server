@@ -8,9 +8,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// ownerSendsPhoto is the Owner's photo, with caption, as Telegram posts it:
-// the same photo in each size Telegram made of it, smallest first, each
-// file_id naming its size.
+// ownerSendsPhoto has the photo in each size Telegram makes, smallest first, each file_id naming its size.
 func ownerSendsPhoto(updateID, messageID int64, caption string) telegramUpdate {
 	u := ownerSays(updateID, messageID, "")
 	u.Message.Caption = caption
@@ -55,7 +53,6 @@ func TestAPhotoWithoutACaptionWaitsToo(t *testing.T) {
 	}
 }
 
-// getPhoto calls messenger_get_photo as assistant, for the photo with id.
 func (r *run) getPhoto(assistant, id string) *mcp.CallToolResult {
 	r.n.t.Helper()
 	result, err := r.session.CallTool(context.Background(), &mcp.CallToolParams{

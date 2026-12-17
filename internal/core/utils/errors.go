@@ -7,8 +7,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 )
 
-// ErrNotFound is returned by Core's and Modules' repositories when there's
-// nothing to return, including when what was asked for has expired.
+// ErrNotFound also means that what was asked for has expired.
 var ErrNotFound = errors.New("not found")
 
 // ErrNoCeremony means a finish request has no begun, unfinished ceremony.
@@ -20,8 +19,7 @@ var ErrNoRequest = errors.New("no pending request")
 // ErrUnreadablePDF is a PDF poppler can't read, such as a broken one.
 var ErrUnreadablePDF = errors.New("the PDF can't be read")
 
-// NotFound turns the driver's "no documents" into ErrNotFound, and returns
-// any other err as it is.
+// NotFound turns the driver's "no documents" into ErrNotFound.
 func NotFound(err error) error {
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return ErrNotFound
@@ -29,8 +27,7 @@ func NotFound(err error) error {
 	return err
 }
 
-// Matched turns an update that matched no document into ErrNotFound, and
-// returns any other err as it is.
+// Matched turns an update that matched nothing into ErrNotFound.
 func Matched(result *mongo.UpdateResult, err error) error {
 	if err == nil && result.MatchedCount == 0 {
 		return ErrNotFound
@@ -38,8 +35,7 @@ func Matched(result *mongo.UpdateResult, err error) error {
 	return err
 }
 
-// Deleted turns a delete that deleted no document into ErrNotFound, and
-// returns any other err as it is.
+// Deleted turns a delete that deleted nothing into ErrNotFound.
 func Deleted(result *mongo.DeleteResult, err error) error {
 	if err == nil && result.DeletedCount == 0 {
 		return ErrNotFound

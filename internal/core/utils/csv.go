@@ -11,29 +11,21 @@ import (
 	"golang.org/x/text/encoding/unicode"
 )
 
-// maxLinesRead is the most lines of a CSV one messenger_get_file reads: a
-// month of a bank's movements in one answer, while a year comes in parts.
 const maxLinesRead = 300
 
-// maxCSVBytes is the most text one messenger_get_file answers of a CSV, so
-// that long lines never make one Tool result too large: it stops before the
-// line that would pass it, though it always answers at least one line.
+// maxCSVBytes caps an answer's text, though it always has at least one line.
 const maxCSVBytes = 100_000
 
 // CSVAnswerJSON is what messenger_get_file answers about a CSV.
 type CSVAnswerJSON struct {
-	// Encoding is what the file was written in: utf-8, or shift_jis, as
-	// Japanese banks write their CSVs. The text is always UTF-8.
-	Encoding  string `json:"encoding"`
+	Encoding  string `json:"encoding"` // what the file was in: utf-8, utf-16 or shift_jis
 	LineCount int    `json:"lineCount"`
 	FromLine  int    `json:"fromLine"`
 	ToLine    int    `json:"toLine"`
-	// Text is the lines read, joined by \n.
-	Text string `json:"text"`
+	Text      string `json:"text"` // in UTF-8, the lines joined by \n
 }
 
-// ReadCSV answers the lines of the CSV in data that lines asks for, such as
-// "301-600", or the first ones when it is empty.
+// ReadCSV reads the lines asked for, such as "301-600", or the first ones if lines is empty.
 func ReadCSV(data []byte, lines string) mo.Result[CSVAnswerJSON] {
 	decodedRes := csvText(data)
 	if decodedRes.IsError() {
@@ -66,14 +58,11 @@ func ReadCSV(data []byte, lines string) mo.Result[CSVAnswerJSON] {
 	return mo.Ok(answer)
 }
 
-// decodedCSV is a CSV as UTF-8 text, and the encoding it was in.
 type decodedCSV struct {
 	text, encoding string
 }
 
-// csvText is data as UTF-8 text, without a BOM, and the encoding it was in:
-// UTF-16 when it starts with a UTF-16 BOM, as Excel's "Unicode text" does,
-// UTF-8 when it is valid UTF-8, else Shift_JIS (Windows-31J).
+// csvText tries UTF-16, by its BOM, then UTF-8, then Shift_JIS, as Japanese banks write.
 func csvText(data []byte) mo.Result[decodedCSV] {
 	if bytes.HasPrefix(data, []byte{0xFF, 0xFE}) || bytes.HasPrefix(data, []byte{0xFE, 0xFF}) {
 		decoded, err := unicode.UTF16(unicode.LittleEndian, unicode.ExpectBOM).NewDecoder().Bytes(data)
@@ -95,15 +84,12 @@ func csvText(data []byte) mo.Result[decodedCSV] {
 	return mo.Ok(decodedCSV{text: string(decoded), encoding: "shift_jis"})
 }
 
-// lineSpan is a range of lines, both included.
+// lineSpan includes both ends.
 type lineSpan struct {
 	first, last int
 }
 
-// lineRange is the lines of a CSV of count lines that lines asks for, such as
-// "301-600", or the first ones when it is empty: never more than
-// maxLinesRead, so a longer range is cut short. An empty CSV has no lines to
-// ask for, and answers none.
+// lineRange cuts a range longer than maxLinesRead short. An empty CSV answers no lines.
 func lineRange(lines string, count int) mo.Result[lineSpan] {
 	lines = strings.TrimSpace(lines)
 	first, last := 1, count

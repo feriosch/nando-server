@@ -13,8 +13,6 @@ import (
 	"github.com/feriosch/nando-server/internal/core/utils"
 )
 
-// NewOAuthClients returns the OAuthClientsRepository over the oauth_clients
-// collection in db, first creating any indexes it lacks.
 func NewOAuthClients(ctx context.Context, db *mongo.Database) mo.Result[model.OAuthClientsRepository] {
 	collection := db.Collection("oauth_clients")
 	if _, err := collection.Indexes().CreateMany(ctx, []mongo.IndexModel{utils.ExpiresAtIndex}); err != nil {
@@ -23,7 +21,6 @@ func NewOAuthClients(ctx context.Context, db *mongo.Database) mo.Result[model.OA
 	return mo.Ok[model.OAuthClientsRepository](oauthClients{collection: collection})
 }
 
-// oauthClients is the oauth_clients collection.
 type oauthClients struct {
 	collection *mongo.Collection
 }

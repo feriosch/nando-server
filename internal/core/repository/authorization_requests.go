@@ -13,9 +13,6 @@ import (
 	"github.com/feriosch/nando-server/internal/core/utils"
 )
 
-// NewAuthorizationRequests returns the AuthorizationRequestsRepository over
-// the authorization_requests collection in db, first creating any indexes it
-// lacks.
 func NewAuthorizationRequests(ctx context.Context, db *mongo.Database) mo.Result[model.AuthorizationRequestsRepository] {
 	collection := db.Collection("authorization_requests")
 	if _, err := collection.Indexes().CreateMany(ctx, []mongo.IndexModel{utils.ExpiresAtIndex}); err != nil {
@@ -24,7 +21,6 @@ func NewAuthorizationRequests(ctx context.Context, db *mongo.Database) mo.Result
 	return mo.Ok[model.AuthorizationRequestsRepository](authorizationRequests{collection: collection})
 }
 
-// authorizationRequests is the authorization_requests collection.
 type authorizationRequests struct {
 	collection *mongo.Collection
 }

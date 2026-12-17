@@ -16,8 +16,6 @@ import (
 	"time"
 )
 
-// protectedResourceMetadata is where a Connector learns how to get a token
-// for /mcp, on the API's own host under the domain example.com.
 const protectedResourceMetadata = "https://api.example.com/.well-known/oauth-protected-resource"
 
 func TestMCPWithoutAConnectorTokenIsUnauthorized(t *testing.T) {
@@ -37,15 +35,11 @@ func TestMCPWithoutAConnectorTokenIsUnauthorized(t *testing.T) {
 	}
 }
 
-// protectedResourceJSON is the protected resource metadata (RFC 9728) a
-// Connector reads first.
 type protectedResourceJSON struct {
 	Resource             string   `json:"resource"`
 	AuthorizationServers []string `json:"authorization_servers"`
 }
 
-// authorizationServerJSON is the authorization server metadata (RFC 8414) a
-// Connector reads next, to find the OAuth endpoints.
 type authorizationServerJSON struct {
 	Issuer                            string   `json:"issuer"`
 	AuthorizationEndpoint             string   `json:"authorization_endpoint"`
@@ -57,8 +51,7 @@ type authorizationServerJSON struct {
 	TokenEndpointAuthMethodsSupported []string `json:"token_endpoint_auth_methods_supported"`
 }
 
-// getMetadata GETs a /.well-known/ document as a Connector does, with no
-// Session or Origin, and decodes it into a T.
+// getMetadata asks as a Connector does, with no Session or Origin.
 func getMetadata[T any](n *nando, path string) T {
 	n.t.Helper()
 	rec := httptest.NewRecorder()
@@ -101,8 +94,6 @@ func TestAConnectorFindsTheOAuthEndpointsFromTheMetadata(t *testing.T) {
 	}
 }
 
-// clientJSON is a Connector's registration (RFC 7591), as it is sent and
-// as the API answers it.
 type clientJSON struct {
 	ClientID                string   `json:"client_id,omitempty"`
 	ClientName              string   `json:"client_name,omitempty"`
@@ -113,7 +104,6 @@ type clientJSON struct {
 	ClientSecret            string   `json:"client_secret,omitempty"`
 }
 
-// oauthErrorJSON is an OAuth error answer.
 type oauthErrorJSON struct {
 	Error            string `json:"error"`
 	ErrorDescription string `json:"error_description"`
@@ -128,8 +118,7 @@ var claude = clientJSON{
 	TokenEndpointAuthMethod: "none",
 }
 
-// connectorDo sends a request as a Connector does: from its own server or a
-// local app, with no Session or Origin.
+// connectorDo sends a request as a Connector does, with no Session or Origin.
 func (n *nando) connectorDo(method, path string, body []byte) *httptest.ResponseRecorder {
 	n.t.Helper()
 	req := httptest.NewRequest(method, path, bytes.NewReader(body))
@@ -141,13 +130,11 @@ func (n *nando) connectorDo(method, path string, body []byte) *httptest.Response
 	return rec
 }
 
-// register registers client and returns the response.
 func (n *nando) register(client any) *httptest.ResponseRecorder {
 	n.t.Helper()
 	return n.connectorDo(http.MethodPost, "/oauth/register", mustJSON(n.t, client))
 }
 
-// mustRegister registers client and returns the registration as answered.
 func (n *nando) mustRegister(client clientJSON) clientJSON {
 	n.t.Helper()
 	rec := n.register(client)
@@ -262,18 +249,13 @@ func TestInvalidRegistrationsAreRejected(t *testing.T) {
 	}
 }
 
-// verifier is a PKCE code verifier, as a Connector makes one up for each
-// authorization.
 const verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
 
-// challengeOf is the S256 code challenge of a code verifier (RFC 7636).
 func challengeOf(verifier string) string {
 	sum := sha256.Sum256([]byte(verifier))
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-// authorizeQuery is the query a Connector sends the Owner's browser to
-// /oauth/authorize with.
 func authorizeQuery(client clientJSON, state string) url.Values {
 	return url.Values{
 		"response_type":         {"code"},
@@ -285,14 +267,12 @@ func authorizeQuery(client clientJSON, state string) url.Values {
 	}
 }
 
-// authorize opens /oauth/authorize with query in the Owner's browser, which
-// sends no Origin on a top-level navigation.
+// authorize opens /oauth/authorize in the Owner's browser, which sends no Origin on a top-level navigation.
 func (n *nando) authorize(query url.Values) *httptest.ResponseRecorder {
 	n.t.Helper()
 	return n.connectorDo(http.MethodGet, "/oauth/authorize?"+query.Encode(), nil)
 }
 
-// redirectOf is where a response redirects the browser, or fails the test.
 func redirectOf(t *testing.T, rec *httptest.ResponseRecorder) *url.URL {
 	t.Helper()
 	if rec.Code != http.StatusFound {
@@ -401,36 +381,28 @@ func TestARegistrationNotApprovedWithinADayIsForgotten(t *testing.T) {
 	}
 }
 
-// pendingRequestJSON is a Connector's pending request as the consent page
-// shows it.
 type pendingRequestJSON struct {
 	ClientName        string   `json:"clientName"`
 	RedirectHost      string   `json:"redirectHost"`
 	ToolsDescriptions []string `json:"toolsDescriptions"`
 }
 
-// redirectJSON is where the consent page sends the browser next.
 type redirectJSON struct {
 	Redirect string `json:"redirect"`
 }
 
-// requestOf is the pending request id an authorization sent the browser to
-// the consent page with.
 func requestOf(t *testing.T, rec *httptest.ResponseRecorder) string {
 	t.Helper()
 	return redirectOf(t, rec).Query().Get("request")
 }
 
-// mustAuthorize registers claude, has it authorize with state "xyz" and
-// returns its registration and the pending request.
 func (n *nando) mustAuthorize() (clientJSON, string) {
 	n.t.Helper()
 	client := n.mustRegister(claude)
 	return client, requestOf(n.t, n.authorize(authorizeQuery(client, "xyz")))
 }
 
-// approve approves request on the consent page with this browser's Passkey,
-// returning the response that ends the ceremony (or the first one that fails).
+// approve returns the response that ends the ceremony, or the first one that fails.
 func (d *browser) approve(request string) *httptest.ResponseRecorder {
 	d.nando.t.Helper()
 	rec := d.do(http.MethodPost, "/auth/connect/"+request+"/begin", nil)
@@ -440,7 +412,6 @@ func (d *browser) approve(request string) *httptest.ResponseRecorder {
 	return d.do(http.MethodPost, "/auth/connect/"+request+"/finish", d.passkey.Get(d.nando.t, d.origin, rec.Body.Bytes()))
 }
 
-// redirectIn is the URL a consent page response sends the browser to.
 func redirectIn(t *testing.T, rec *httptest.ResponseRecorder) *url.URL {
 	t.Helper()
 	if rec.Code != http.StatusOK {
@@ -457,7 +428,6 @@ func redirectIn(t *testing.T, rec *httptest.ResponseRecorder) *url.URL {
 	return u
 }
 
-// withoutQuery is u without its query, to compare with a redirect URI.
 func withoutQuery(u *url.URL) string {
 	bare := *u
 	bare.RawQuery = ""
@@ -483,8 +453,6 @@ func TestTheConsentPageShowsWhichAppAsks(t *testing.T) {
 	}
 }
 
-// toolsDescriptionsOf returns what the consent page is told the Tools let a
-// Connector do, for the pending request.
 func toolsDescriptionsOf(t *testing.T, d *browser, request string) []string {
 	t.Helper()
 	rec := d.do(http.MethodGet, "/auth/connect/"+request, nil)
@@ -578,7 +546,6 @@ func TestAnApprovedRegistrationIsKept(t *testing.T) {
 	requestOf(t, n.authorize(authorizeQuery(client, "abc")))
 }
 
-// tokenJSON is the token endpoint's answer (RFC 6749 section 5.1).
 type tokenJSON struct {
 	AccessToken  string `json:"access_token"`
 	TokenType    string `json:"token_type"`
@@ -586,8 +553,7 @@ type tokenJSON struct {
 	RefreshToken string `json:"refresh_token"`
 }
 
-// mustApprove approves request with this browser's Passkey and returns the
-// authorization code the Connector is sent back with.
+// mustApprove returns the authorization code.
 func (d *browser) mustApprove(request string) string {
 	d.nando.t.Helper()
 	code := redirectIn(d.nando.t, d.approve(request)).Query().Get("code")
@@ -597,7 +563,6 @@ func (d *browser) mustApprove(request string) string {
 	return code
 }
 
-// codeExchange is the form a Connector posts to exchange code for tokens.
 func codeExchange(client clientJSON, code, verifier string) url.Values {
 	return url.Values{
 		"grant_type":    {"authorization_code"},
@@ -608,7 +573,6 @@ func codeExchange(client clientJSON, code, verifier string) url.Values {
 	}
 }
 
-// token posts form to the token endpoint as a Connector does.
 func (n *nando) token(form url.Values) *httptest.ResponseRecorder {
 	n.t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(form.Encode()))
@@ -618,7 +582,6 @@ func (n *nando) token(form url.Values) *httptest.ResponseRecorder {
 	return rec
 }
 
-// tokensIn decodes the tokens a token endpoint response gives, or fails the test.
 func tokensIn(t *testing.T, rec *httptest.ResponseRecorder) tokenJSON {
 	t.Helper()
 	var tokens tokenJSON
@@ -628,15 +591,13 @@ func tokensIn(t *testing.T, rec *httptest.ResponseRecorder) tokenJSON {
 	return tokens
 }
 
-// oauthErrorIn is the OAuth error a response gives, or "".
+// oauthErrorIn is "" if there is none.
 func oauthErrorIn(rec *httptest.ResponseRecorder) string {
 	var got oauthErrorJSON
 	_ = json.Unmarshal(rec.Body.Bytes(), &got)
 	return got.Error
 }
 
-// approvedConnector registers claude, has the Owner approve it with a
-// Passkey, and returns its registration and authorization code.
 func approvedConnector(t *testing.T, n *nando) (clientJSON, string) {
 	t.Helper()
 	phone := n.newBrowser("iPhone")
@@ -728,7 +689,6 @@ func TestATokenRequestWithoutAKnownGrantIsRefused(t *testing.T) {
 	}
 }
 
-// refresh is the form a Connector posts to swap refreshToken for new tokens.
 func refresh(client clientJSON, refreshToken string) url.Values {
 	return url.Values{
 		"grant_type":    {"refresh_token"},
@@ -737,14 +697,11 @@ func refresh(client clientJSON, refreshToken string) url.Values {
 	}
 }
 
-// mustRefresh swaps refreshToken for new tokens, or fails the test.
 func (n *nando) mustRefresh(client clientJSON, refreshToken string) tokenJSON {
 	n.t.Helper()
 	return tokensIn(n.t, n.token(refresh(client, refreshToken)))
 }
 
-// refusedAsInvalidGrant checks that a token request was refused with
-// invalid_grant.
 func refusedAsInvalidGrant(t *testing.T, what string, rec *httptest.ResponseRecorder) {
 	t.Helper()
 	if rec.Code != http.StatusBadRequest || oauthErrorIn(rec) != "invalid_grant" {
@@ -789,8 +746,7 @@ func TestReusingARotatedRefreshTokenRemovesTheConnector(t *testing.T) {
 	refusedAsInvalidGrant(t, "refresh once the Connector is removed", n.token(refresh(client, second.RefreshToken)))
 }
 
-// A refresh whose answer was lost, as when the Mac running the Career Sync
-// sleeps mid-request, is sent again with the token it replaced.
+// A refresh whose answer was lost, as when a Mac sleeps mid-request, is sent again with the token it replaced.
 func TestARefreshWhoseAnswerWasLostIsAnsweredAgain(t *testing.T) {
 	n := newNando(t)
 	client, first := connectorWithTokens(t, n)
@@ -866,7 +822,6 @@ func TestARefreshTokenExpiresAfter90DaysUnused(t *testing.T) {
 	refusedAsInvalidGrant(t, "refresh after 91 days unused", n.token(refresh(client, tokens.RefreshToken)))
 }
 
-// connectorJSON is a Connector as GET /api/connectors lists it.
 type connectorJSON struct {
 	ID         string     `json:"id"`
 	Name       string     `json:"name"`
@@ -874,7 +829,6 @@ type connectorJSON struct {
 	LastUsedAt *time.Time `json:"lastUsedAt"`
 }
 
-// listConnectors lists the Connectors as the Owner's signed-in browser sees them.
 func (d *browser) listConnectors() []connectorJSON {
 	d.nando.t.Helper()
 	rec := d.do(http.MethodGet, "/api/connectors", nil)
@@ -885,8 +839,6 @@ func (d *browser) listConnectors() []connectorJSON {
 	return connectors
 }
 
-// connect registers client, has the Owner approve it with this browser's
-// Passkey and returns its registration and tokens.
 func (d *browser) connect(client clientJSON) (clientJSON, tokenJSON) {
 	d.nando.t.Helper()
 	registered := d.nando.mustRegister(client)
@@ -895,8 +847,7 @@ func (d *browser) connect(client clientJSON) (clientJSON, tokenJSON) {
 	return registered, tokensIn(d.nando.t, d.nando.token(codeExchange(registered, code, verifier)))
 }
 
-// sameTime reports whether a time the API answered is want, as MongoDB
-// keeps it: to the millisecond.
+// sameTime compares to the millisecond, as MongoDB keeps times.
 func sameTime(got time.Time, want time.Time) bool {
 	return got.Equal(want.Truncate(time.Millisecond))
 }
@@ -973,7 +924,6 @@ func TestConnectorsAreForTheOwnersSessionOnly(t *testing.T) {
 	}
 }
 
-// stillPending checks that request can still be approved: nothing approved it.
 func stillPending(t *testing.T, d *browser, request string) {
 	t.Helper()
 	if rec := d.do(http.MethodGet, "/auth/connect/"+request, nil); rec.Code != http.StatusOK {
@@ -1060,15 +1010,13 @@ func TestReusingACodeRemovesItsConnector(t *testing.T) {
 	refusedAsInvalidGrant(t, "refresh with the tokens from the reused code", n.token(refresh(client, tokens.RefreshToken)))
 }
 
-// approveAgain has the Owner approve client once more, as a new Connector on
-// the same registration, as when the app is connected a second time.
+// approveAgain makes a new Connector on the same registration.
 func (d *browser) approveAgain(client clientJSON) {
 	d.nando.t.Helper()
 	request := requestOf(d.nando.t, d.nando.authorize(authorizeQuery(client, "again")))
 	tokensIn(d.nando.t, d.nando.token(codeExchange(client, d.mustApprove(request), verifier)))
 }
 
-// removeConnector removes the Connector at index i of the Owner's list.
 func (d *browser) removeConnector(i int) {
 	d.nando.t.Helper()
 	id := d.listConnectors()[i].ID

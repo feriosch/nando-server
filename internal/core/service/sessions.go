@@ -15,33 +15,26 @@ import (
 const (
 	sessionCookieName = "nando_session"
 	sessionLifetime   = 90 * 24 * time.Hour
-	// renewalInterval is the least time between renewals, so a Session in use
-	// isn't written to on every request.
+	// renewalInterval keeps a Session in use from being written on every request.
 	renewalInterval = 24 * time.Hour
 )
 
-// SessionsService handles requests about Sessions, and guards every /api/
-// route with RequireSession. Signing in ends by starting a Session here.
+// SessionsService guards every /api/ route with RequireSession, and starts a Session at the end of signing in.
 type SessionsService struct {
 	sessions model.SessionsRepository
 	domain   string
 	now      func() time.Time
 }
 
-// NewSessions returns the SessionsService, setting its cookie for domain and
-// with now as its clock.
 func NewSessions(sessions model.SessionsRepository, domain string, now func() time.Time) *SessionsService {
 	return &SessionsService{sessions: sessions, domain: domain, now: now}
 }
 
-// Routes adds the Session routes to mux, under /api/sessions.
 func (s *SessionsService) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/sessions", s.listSessions)
 	mux.HandleFunc("DELETE /api/sessions/{id}", s.deleteSession)
 }
 
-// startSession starts a Session for the browser that sent r: it stores the
-// Session and sets its cookie.
 func (s *SessionsService) startSession(w http.ResponseWriter, r *http.Request) mo.Result[bool] {
 	token := rand.Text()
 	now := s.now()
@@ -60,18 +53,15 @@ func (s *SessionsService) startSession(w http.ResponseWriter, r *http.Request) m
 	return mo.Ok(true)
 }
 
-// setSessionCookie has the browser keep token for the next 90 days.
 func (s *SessionsService) setSessionCookie(w http.ResponseWriter, token string) {
 	http.SetCookie(w, s.sessionCookie(token, int(sessionLifetime/time.Second)))
 }
 
-// clearSessionCookie has the browser delete its Session cookie.
 func (s *SessionsService) clearSessionCookie(w http.ResponseWriter) {
 	http.SetCookie(w, s.sessionCookie("", -1)) // sent as Max-Age=0
 }
 
-// sessionCookie scopes the cookie to the parent domain, so it covers both web.
-// and api., and keeps it from scripts and other sites.
+// sessionCookie is for the parent domain, to cover both web. and api., and is kept from scripts and other sites.
 func (s *SessionsService) sessionCookie(value string, maxAge int) *http.Cookie {
 	return &http.Cookie{
 		Name:     sessionCookieName,
@@ -85,9 +75,7 @@ func (s *SessionsService) sessionCookie(value string, maxAge int) *http.Cookie {
 	}
 }
 
-// RequireSession lets a request through to next only if it carries a valid
-// Session; otherwise it answers 401. A Session in use is renewed for another
-// 90 days, at most once a day.
+// RequireSession answers 401 without a valid Session, and renews one in use, at most once a day.
 func (s *SessionsService) RequireSession(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cookie, err := r.Cookie(sessionCookieName)
@@ -118,8 +106,7 @@ func (s *SessionsService) RequireSession(next http.Handler) http.Handler {
 	})
 }
 
-// currentSessionKey holds, in a request's context, the ID of the Session
-// RequireSession let it through with.
+// currentSessionKey holds the Session's ID in a request's context.
 type currentSessionKey struct{}
 
 func currentSession(r *http.Request) string {
@@ -127,7 +114,6 @@ func currentSession(r *http.Request) string {
 	return id
 }
 
-// listSessions lists every Session, marking the one asking.
 func (s *SessionsService) listSessions(w http.ResponseWriter, r *http.Request) {
 	sessionsRes := s.sessions.List(r.Context(), s.now())
 	if sessionsRes.IsError() {
@@ -148,8 +134,7 @@ func (s *SessionsService) listSessions(w http.ResponseWriter, r *http.Request) {
 	utils.WriteJSON(w, http.StatusOK, list)
 }
 
-// deleteSession deletes a Session, which signs its browser out. Deleting the
-// current Session also has the browser asking delete its cookie.
+// deleteSession also clears the browser's cookie if it deletes the Session asking.
 func (s *SessionsService) deleteSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	deletion := s.sessions.Delete(r.Context(), id)

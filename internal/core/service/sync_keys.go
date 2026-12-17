@@ -16,30 +16,24 @@ import (
 	"github.com/samber/mo"
 )
 
-// SyncKeysService lets the Owner see and remove Sync Keys, under /api/sync-keys. The
-// IdentityService creates them, once the Owner approves with a Passkey.
+// SyncKeysService lists, removes and checks Sync Keys; the IdentityService creates them.
 type SyncKeysService struct {
 	keys model.SyncKeysRepository
 	now  func() time.Time
-	// open are the routes a Module opened to Sync Keys, as "METHOD /path".
-	open map[string]bool
+	open map[string]bool // routes Modules opened, as "METHOD /path"
 }
 
-// NewSyncKeys returns the SyncKeysService over keys, with now as its clock.
 func NewSyncKeys(keys model.SyncKeysRepository, now func() time.Time) *SyncKeysService {
 	return &SyncKeysService{keys: keys, now: now, open: map[string]bool{}}
 }
 
-// Routes adds the Sync Keys routes to mux, under /api/.
 func (s *SyncKeysService) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/sync-keys", s.listSyncKeys)
 	mux.HandleFunc("DELETE /api/sync-keys/{id}", s.deleteSyncKey)
 }
 
-// Open lets a Sync Key call route, written "METHOD /path" with no wildcards,
-// such as "POST /api/calories/health-sync". Modules open their routes once,
-// at startup, before serving. A route that can't be opened, a read or one
-// with a wildcard, which would never match, panics, as a bad mux pattern does.
+// Open lets a Sync Key call route, such as "POST /api/calories/health-sync". It is for startup only, and panics on
+// a read or a wildcard.
 func (s *SyncKeysService) Open(route string) {
 	method, path, ok := strings.Cut(route, " ")
 	if !ok || !strings.HasPrefix(path, "/") || strings.ContainsAny(path, "{} ") {
@@ -51,16 +45,12 @@ func (s *SyncKeysService) Open(route string) {
 	s.open[route] = true
 }
 
-// Guard lets a request to a route opened to Sync Keys through to next if it
-// carries a Sync Key as its bearer token, and answers 401 if that key is
-// unknown. Every other request goes to sessionGuarded, which checks for a
-// Session as before.
+// Guard answers 401 to an unknown Sync Key on an opened route. Requests without a Sync Key, or to other routes, go
+// to sessionGuarded.
 func (s *SyncKeysService) Guard(sessionGuarded, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key, bearer := bearerToken(r)
-		// The escaped path, as the mux matches it: a path such as
-		// /api/calories%2Fhealth-sync decodes to an open route but is
-		// routed elsewhere, so it isn't open.
+		// The escaped path, as the mux matches it: /api/calories%2Fhealth-sync is routed elsewhere, so it isn't open.
 		if !bearer || !s.open[r.Method+" "+r.URL.EscapedPath()] {
 			sessionGuarded.ServeHTTP(w, r)
 			return
@@ -75,8 +65,7 @@ func (s *SyncKeysService) Guard(sessionGuarded, next http.Handler) http.Handler 
 			return
 		}
 		found := foundRes.MustGet()
-		// Recording when it was last used is bookkeeping, as for a
-		// Connector: failing at it doesn't refuse a Sync Key that is let in.
+		// Failing to record this doesn't refuse the Sync Key.
 		usedMarking := s.keys.MarkUsed(r.Context(), found.ID, s.now())
 		if usedMarking.IsError() {
 			log.Printf("record Sync Key %s as used: %v", found.ID, usedMarking.Error())
@@ -85,8 +74,7 @@ func (s *SyncKeysService) Guard(sessionGuarded, next http.Handler) http.Handler 
 	})
 }
 
-// bearerToken is r's bearer token, and whether it has one. The scheme's case
-// doesn't matter (RFC 9110 section 11.1).
+// bearerToken is false if r has none. The scheme's case doesn't matter (RFC 9110 section 11.1).
 func bearerToken(r *http.Request) (string, bool) {
 	const scheme = "bearer "
 	header := r.Header.Get("Authorization")
@@ -96,10 +84,8 @@ func bearerToken(r *http.Request) (string, bool) {
 	return header[len(scheme):], true
 }
 
-// maxSyncKeyName is the longest a Sync Key's name may be, in characters.
-const maxSyncKeyName = 50
+const maxSyncKeyName = 50 // characters
 
-// syncKeyName is name trimmed, or an error unless it is 1 to 50 characters.
 func syncKeyName(name string) mo.Result[string] {
 	name = strings.TrimSpace(name)
 	if name == "" || utf8.RuneCountInString(name) > maxSyncKeyName {
@@ -108,8 +94,7 @@ func syncKeyName(name string) mo.Result[string] {
 	return mo.Ok(name)
 }
 
-// create stores a new Sync Key named name and answers it with its key, the
-// only time the key is ever answered.
+// create's answer is the only one that ever has the key.
 func (s *SyncKeysService) create(ctx context.Context, name string) mo.Result[model.SyncKeyJSON] {
 	secret := rand.Text() + rand.Text()
 	key := model.SyncKey{ID: rand.Text(), Name: name, KeyHash: utils.Sha256Of(secret), CreatedAt: s.now()}
@@ -122,7 +107,6 @@ func (s *SyncKeysService) create(ctx context.Context, name string) mo.Result[mod
 	return mo.Ok(created)
 }
 
-// listSyncKeys answers every Sync Key, oldest first, without their keys.
 func (s *SyncKeysService) listSyncKeys(w http.ResponseWriter, r *http.Request) {
 	keysRes := s.keys.List(r.Context())
 	if keysRes.IsError() {
@@ -141,8 +125,7 @@ func syncKeyJSON(key model.SyncKey) model.SyncKeyJSON {
 	return model.SyncKeyJSON{ID: key.ID, Name: key.Name, CreatedAt: key.CreatedAt, LastUsedAt: key.LastUsedAt}
 }
 
-// deleteSyncKey removes a Sync Key, so its next call is unauthorized.
-// Deleting one that doesn't exist also succeeds.
+// deleteSyncKey also succeeds if the Sync Key doesn't exist.
 func (s *SyncKeysService) deleteSyncKey(w http.ResponseWriter, r *http.Request) {
 	deletion := s.keys.Delete(r.Context(), r.PathValue("id"))
 	if deletion.IsError() {

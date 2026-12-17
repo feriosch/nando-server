@@ -7,8 +7,7 @@ import (
 	"time"
 )
 
-// signedInBrowser returns Nando with a browser on the Owner's iPhone that has
-// enrolled a Passkey and has a Session, its clock set to now.
+// signedInBrowser has enrolled a Passkey, with the clock at now.
 func signedInBrowser(t *testing.T, now time.Time) (*nando, *browser) {
 	t.Helper()
 	n := newNando(t)
@@ -18,7 +17,6 @@ func signedInBrowser(t *testing.T, now time.Time) (*nando, *browser) {
 	return n, phone
 }
 
-// saveTimeZone sets the Owner Time Zone, keeping the other settings.
 func (d *browser) saveTimeZone(name string) {
 	d.nando.t.Helper()
 	s := d.getSettings()

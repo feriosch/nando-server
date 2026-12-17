@@ -12,8 +12,6 @@ import (
 	"github.com/feriosch/nando-server/internal/core/utils"
 )
 
-// NewSentNotifications returns the SentNotificationsRepository over the
-// sent_notifications collection in db, first creating any indexes it lacks.
 func NewSentNotifications(ctx context.Context, db *mongo.Database) mo.Result[model.SentNotificationsRepository] {
 	collection := db.Collection("sent_notifications")
 	if _, err := collection.Indexes().CreateMany(ctx, []mongo.IndexModel{utils.ExpiresAtIndex}); err != nil {
@@ -22,7 +20,6 @@ func NewSentNotifications(ctx context.Context, db *mongo.Database) mo.Result[mod
 	return mo.Ok[model.SentNotificationsRepository](sentNotifications{collection: collection})
 }
 
-// sentNotifications is the sent_notifications collection.
 type sentNotifications struct {
 	collection *mongo.Collection
 }

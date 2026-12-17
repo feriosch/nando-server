@@ -10,8 +10,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// replyWithNote calls messenger_reply with a Note, and returns what the Tool
-// answered.
 func (r *run) replyWithNote(assistant, text, note string) *mcp.CallToolResult {
 	r.n.t.Helper()
 	result, err := r.session.CallTool(context.Background(), &mcp.CallToolParams{
@@ -132,7 +130,6 @@ func TestANewTalkCarriesOnlyTheTenLatestNotes(t *testing.T) {
 	n, _ := messengerNando(t)
 	r := n.startRun()
 	id := int64(100)
-	// say has the Owner send a message, and the run answer it with note.
 	say := func(note string) {
 		t.Helper()
 		id += 2

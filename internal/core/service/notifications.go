@@ -14,45 +14,34 @@ import (
 	"github.com/samber/mo"
 )
 
-// sentNotificationTTL is how long an already sent Notification's ID is remembered: far
-// longer than any tick is retried, and longer than a provider could still be
-// returning it.
+// sentNotificationTTL is far longer than a tick is retried or a provider returns the same Notification.
 const sentNotificationTTL = 30 * 24 * time.Hour
 
-// NotificationsService runs the tick, which only the scheduler may call. It
-// sends the due Notifications: it asks every Notification provider for them,
-// records each as sent, and sends it in the Messenger (ADR 0008). It also runs
-// every tick job. It asks the SettingsService for the Owner Time Zone.
+// NotificationsService runs the tick: it sends the due Notifications in the Messenger (ADR 0008) and runs the
+// tick jobs.
 type NotificationsService struct {
 	sentNotifications model.SentNotificationsRepository
 	settings          *SettingsService
 	providers         []model.NotificationProvider
 	tickJobs          []model.TickJob
-	// messenger sends the Notifications, in Telegram, while some Assistant
-	// has a bot.
-	messenger notifier
+	messenger         notifier
 
 	verifySchedulerToken func(ctx context.Context, token string) error
 	now                  func() time.Time
 }
 
-// notifier sends Notifications.
 type notifier interface {
-	// On reports whether it can send Notifications at all.
-	On() bool
-	// Notify sends n.
+	On() bool // whether it can send at all
 	Notify(ctx context.Context, n model.Notification) error
 }
 
-// SetMessenger has the tick send Notifications through m. Core sets it once,
-// before serving.
+// SetMessenger is called once, before serving.
 func (s *NotificationsService) SetMessenger(m notifier) {
 	s.messenger = m
 }
 
-// NewNotifications returns the NotificationsService, accepting only ticks
-// whose bearer token verifySchedulerToken accepts, and with now as its clock.
-// Core's own provider, the Gmail Digest, is already added.
+// NewNotifications accepts only ticks whose token verifySchedulerToken accepts. Core's own provider, the Gmail
+// Digest, is already added.
 func NewNotifications(
 	sentNotifications model.SentNotificationsRepository,
 	settings *SettingsService,
@@ -72,26 +61,21 @@ func NewNotifications(
 	}, nil
 }
 
-// Routes adds the tick's route to mux, /internal/tick.
 func (s *NotificationsService) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /internal/tick", s.tick)
 }
 
-// AddNotificationProvider has Core ask p for its due Notifications at every
-// tick. Call it only at startup, before serving: providers aren't guarded for
-// concurrent use.
+// AddNotificationProvider is for startup only: providers aren't guarded for concurrent use.
 func (s *NotificationsService) AddNotificationProvider(p model.NotificationProvider) {
 	s.providers = append(s.providers, p)
 }
 
-// AddTickJob has Core run j at every tick. Call it only at startup, before
-// serving: tick jobs aren't guarded for concurrent use.
+// AddTickJob is for startup only: tick jobs aren't guarded for concurrent use.
 func (s *NotificationsService) AddTickJob(j model.TickJob) {
 	s.tickJobs = append(s.tickJobs, j)
 }
 
-// tick is called by Cloud Scheduler every 5 minutes. Only the scheduler may
-// call it.
+// tick is called by Cloud Scheduler every 5 minutes.
 func (s *NotificationsService) tick(w http.ResponseWriter, r *http.Request) {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || token == "" {
@@ -115,11 +99,8 @@ func (s *NotificationsService) tick(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// sendDueNotifications sends every provider's due Notifications in the
-// Messenger. A provider that fails, or a Notification that can't be recorded
-// as sent, doesn't stop the others; the error is returned once they are done,
-// so the scheduler retries the tick. With no Assistant's bot to send them,
-// nothing is sent or recorded, and the tick says so.
+// sendDueNotifications carries on after a provider or a Notification fails, and returns the errors at the end, so
+// the scheduler retries the tick. With no bot to send them, nothing is sent or recorded.
 func (s *NotificationsService) sendDueNotifications(ctx context.Context) error {
 	slot := s.currentSlot(ctx)
 	if slot.IsError() {
@@ -141,8 +122,7 @@ func (s *NotificationsService) sendDueNotifications(ctx context.Context) error {
 			continue
 		}
 		for _, n := range dueNotifications.MustGet() {
-			// Claimed before sending: a Notification Telegram failed to take
-			// is lost rather than possibly sent twice.
+			// Claimed before sending: better lost than possibly sent twice.
 			claimed := s.sentNotifications.Claim(ctx, n.ID, s.now(), s.now().Add(sentNotificationTTL))
 			if claimed.IsError() {
 				errs = append(errs, fmt.Errorf("record Notification %.80s as sent: %w", n.ID, claimed.Error()))
@@ -160,8 +140,7 @@ func (s *NotificationsService) sendDueNotifications(ctx context.Context) error {
 		}
 	}
 	if unsent > 0 {
-		// Not recorded as sent: once a bot has a token, a Notification that is
-		// still due goes out.
+		// Not recorded as sent, so one still due goes out once a bot has a token.
 		line := "tick: " + utils.Counted(unsent, "Notification") + " due, but no Assistant has a bot to send them"
 		if len(errs) > 0 {
 			line += ", " + utils.Counted(len(errs), "error")
@@ -173,9 +152,7 @@ func (s *NotificationsService) sendDueNotifications(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// logTick logs the tick's one line: the Notifications it sent in Telegram,
-// and how many errors it met, which ServerError logs on their own. Only a
-// tick without errors says nothing was due.
+// logTick logs the tick's one line. Only a tick without errors says nothing was due.
 func logTick(sent []sentNotification, errs int) {
 	switch {
 	case len(sent) == 0 && errs == 0:
@@ -195,15 +172,12 @@ func logTick(sent []sentNotification, errs int) {
 	}
 }
 
-// sentNotification is a Notification the tick sent, and whether Telegram
-// refused it.
 type sentNotification struct {
 	id      string
 	refused bool
 }
 
-// String is how the tick's log line reports it, such as
-// "calories:weigh-in-reminder:2026-11-16 (sent)" or "(refused)".
+// String is such as "calories:weigh-in-reminder:2026-11-16 (sent)", or "(refused)" if Telegram refused it.
 func (n sentNotification) String() string {
 	if n.refused {
 		return n.id + " (refused)"
@@ -211,9 +185,8 @@ func (n sentNotification) String() string {
 	return n.id + " (sent)"
 }
 
-// currentSlot is the start of the half hour it is now in the Owner Time
-// Zone, such as 08:00 or 08:30 there. It is worked out on the Owner's clock,
-// not UTC's, so it lands on :00 or :30 even where the UTC offset is, say, +5:45.
+// currentSlot is the half hour on the Owner's clock, not UTC's, so it is at :00 or :30 even where the offset is
+// +5:45.
 func (s *NotificationsService) currentSlot(ctx context.Context) mo.Result[time.Time] {
 	timezone := s.settings.OwnerTimeZone(ctx)
 	if timezone.IsError() {

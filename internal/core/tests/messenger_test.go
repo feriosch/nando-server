@@ -25,17 +25,13 @@ const (
 	careerBotToken     = "222:career-bot-token"
 )
 
-// messengerNando is Nando with the Messenger pointed at a fake Telegram: the
-// Core Assistant's bot and the Career Assistant's have tokens, and the
-// Japanese Assistant's has none.
+// messengerNando has a fake Telegram. The Core and Career Assistants have bots; the Japanese one has none.
 func messengerNando(t *testing.T) (*nando, *testtelegram.Telegram) {
 	t.Helper()
 	n, telegram, _ := messengerNandoWithTrigger(t)
 	return n, telegram
 }
 
-// messengerNandoWithTrigger is messengerNando with the Assistants' scheduled
-// task's API trigger, a fake.
 func messengerNandoWithTrigger(t *testing.T) (*nando, *testtelegram.Telegram, *testtrigger.Trigger) {
 	t.Helper()
 	telegram := testtelegram.New(t)
@@ -55,7 +51,6 @@ func messengerNandoWithTrigger(t *testing.T) (*nando, *testtelegram.Telegram, *t
 	return n, telegram, trigger
 }
 
-// telegramUpdate is an update as Telegram posts it to a bot's webhook.
 type telegramUpdate struct {
 	UpdateID int64            `json:"update_id"`
 	Message  *telegramMessage `json:"message,omitempty"`
@@ -83,7 +78,6 @@ type telegramUser struct {
 	FirstName string `json:"first_name"`
 }
 
-// ownerSays is the Owner's text message in their private chat with a bot.
 func ownerSays(updateID, messageID int64, text string) telegramUpdate {
 	return telegramUpdate{UpdateID: updateID, Message: &telegramMessage{
 		MessageID: messageID,
@@ -94,8 +88,7 @@ func ownerSays(updateID, messageID int64, text string) telegramUpdate {
 	}}
 }
 
-// postUpdate posts update to assistant's webhook with secret in the header
-// Telegram sends it in ("" for none).
+// postUpdate sends secret in the header Telegram uses, or no header if it is "".
 func (n *nando) postUpdate(assistant, secret string, update telegramUpdate) *httptest.ResponseRecorder {
 	n.t.Helper()
 	body, err := json.Marshal(update)
@@ -112,8 +105,6 @@ func (n *nando) postUpdate(assistant, secret string, update telegramUpdate) *htt
 	return rec
 }
 
-// mustPostUpdate posts update as Telegram would, and fails unless it is
-// answered 200.
 func (n *nando) mustPostUpdate(assistant string, update telegramUpdate) {
 	n.t.Helper()
 	if rec := n.postUpdate(assistant, webhookSecret, update); rec.Code != http.StatusOK {
@@ -121,7 +112,6 @@ func (n *nando) mustPostUpdate(assistant string, update telegramUpdate) {
 	}
 }
 
-// talk is assistant's open Talk.
 func (n *nando) talk(assistant string) model.Talk {
 	n.t.Helper()
 	talk, err := n.core.Talk(context.Background(), assistant)
@@ -160,7 +150,6 @@ func TestOwnersMessageWaitsInTheAssistantsTalk(t *testing.T) {
 	}
 }
 
-// reactionEmoji is the one emoji a setMessageReaction call sets, or "".
 func reactionEmoji(c testtelegram.Call) string {
 	list, _ := c.Params["reaction"].([]any)
 	if len(list) != 1 {

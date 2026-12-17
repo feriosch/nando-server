@@ -16,9 +16,6 @@ import (
 	"github.com/feriosch/nando-server/internal/core/utils"
 )
 
-// NewGmailFilings returns the GmailFilingsRepository over the gmail_filings
-// collection in db, creating its indexes: by Day for listing, and by when
-// each entry was recorded for the tick's retention.
 func NewGmailFilings(ctx context.Context, db *mongo.Database) mo.Result[model.GmailFilingsRepository] {
 	collection := db.Collection("gmail_filings")
 	_, err := collection.Indexes().CreateMany(ctx, []mongo.IndexModel{
@@ -31,7 +28,6 @@ func NewGmailFilings(ctx context.Context, db *mongo.Database) mo.Result[model.Gm
 	return mo.Ok[model.GmailFilingsRepository](gmailFilings{collection: collection})
 }
 
-// gmailFilings is the gmail_filings collection.
 type gmailFilings struct {
 	collection *mongo.Collection
 }
@@ -57,7 +53,7 @@ func (r gmailFilings) List(ctx context.Context, filter model.GmailFilingsFilter,
 			bson.D{{Key: "reason", Value: pattern}},
 		}})
 	}
-	// The newest limit+1, to tell whether there are more than limit.
+	// One more than limit, to tell whether there are more.
 	cursor, err := r.collection.Find(ctx, query, options.Find().
 		SetSort(bson.D{{Key: "day", Value: -1}, {Key: "at", Value: -1}, {Key: "_id", Value: -1}}).
 		SetLimit(int64(limit+1)))

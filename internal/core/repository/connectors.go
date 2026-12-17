@@ -14,8 +14,6 @@ import (
 	"github.com/feriosch/nando-server/internal/core/utils"
 )
 
-// NewConnectors returns the ConnectorsRepository over the connectors
-// collection in db, first creating any indexes it lacks.
 func NewConnectors(ctx context.Context, db *mongo.Database) mo.Result[model.ConnectorsRepository] {
 	collection := db.Collection("connectors")
 	_, err := collection.Indexes().CreateMany(ctx, []mongo.IndexModel{
@@ -30,11 +28,9 @@ func NewConnectors(ctx context.Context, db *mongo.Database) mo.Result[model.Conn
 	return mo.Ok[model.ConnectorsRepository](connectors{collection: collection})
 }
 
-// maxRetiredRefreshTokens is how many replaced refresh tokens a Connector
-// remembers, to recognise one used again.
+// maxRetiredRefreshTokens is how many a Connector remembers, to recognize one used again.
 const maxRetiredRefreshTokens = 100
 
-// connectors is the connectors collection.
 type connectors struct {
 	collection *mongo.Collection
 }
