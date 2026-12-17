@@ -2,8 +2,10 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"time"
 
+	"github.com/samber/mo"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -13,92 +15,121 @@ import (
 	"github.com/feriosch/nando-server/internal/core/utils"
 )
 
-// NewHealthSyncs returns the HealthSyncsRepository over the health_syncs
-// collection in db, first creating any indexes it lacks.
-func NewHealthSyncs(ctx context.Context, db *mongo.Database) (model.HealthSyncsRepository, error) {
+func NewHealthSyncs(ctx context.Context, db *mongo.Database) mo.Result[model.HealthSyncsRepository] {
 	collection := db.Collection("health_syncs")
 	_, err := collection.Indexes().CreateOne(ctx, mongo.IndexModel{Keys: bson.D{{Key: "syncedAt", Value: -1}}})
 	if err != nil {
-		return nil, err
+		return mo.Err[model.HealthSyncsRepository](err)
 	}
-	return healthSyncs{collection: collection}, nil
+	return mo.Ok[model.HealthSyncsRepository](healthSyncs{collection: collection})
 }
 
-// healthSyncs is the health_syncs collection, one document per Day.
 type healthSyncs struct {
 	collection *mongo.Collection
 }
 
-func (r healthSyncs) Save(ctx context.Context, sync model.HealthSync) error {
-	_, err := r.collection.ReplaceOne(ctx, bson.D{{Key: "_id", Value: sync.Day}}, sync, options.Replace().SetUpsert(true))
-	return err
+func (r healthSyncs) Save(ctx context.Context, sync model.HealthSync) mo.Result[bool] {
+	res, err := r.collection.ReplaceOne(ctx, bson.D{{Key: "_id", Value: sync.Day}}, sync, options.Replace().SetUpsert(true))
+	if err != nil {
+		return mo.Err[bool](err)
+	}
+	return mo.Ok(res.Acknowledged)
 }
 
-func (r healthSyncs) ListBetween(ctx context.Context, from, to coremodel.Day) ([]model.HealthSync, error) {
+func (r healthSyncs) ListBetween(ctx context.Context, from, to coremodel.Day) mo.Result[[]model.HealthSync] {
 	cursor, err := r.collection.Find(ctx, bson.D{{Key: "_id", Value: bson.D{{Key: "$gte", Value: from}, {Key: "$lte", Value: to}}}})
 	if err != nil {
-		return nil, err
+		return mo.Err[[]model.HealthSync](err)
 	}
-	list := []model.HealthSync{}
-	return list, cursor.All(ctx, &list)
+	var list []model.HealthSync
+	err = cursor.All(ctx, &list)
+	if err != nil {
+		return mo.Err[[]model.HealthSync](err)
+	}
+	return mo.Ok(list)
 }
 
-func (r healthSyncs) LastSyncedAt(ctx context.Context) (time.Time, error) {
+func (r healthSyncs) LastSyncedAt(ctx context.Context) mo.Result[time.Time] {
 	var sync model.HealthSync
 	err := r.collection.FindOne(ctx, bson.D{{Key: "corrected", Value: bson.D{{Key: "$ne", Value: true}}}},
 		options.FindOne().SetSort(bson.D{{Key: "syncedAt", Value: -1}})).Decode(&sync)
-	return sync.SyncedAt, utils.NotFound(err)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return mo.Err[time.Time](utils.ErrNotFound)
+	}
+	if err != nil {
+		return mo.Err[time.Time](err)
+	}
+	return mo.Ok(sync.SyncedAt)
 }
 
-// NewTreadmillWalks returns the TreadmillWalksRepository over the
-// treadmill_walks collection in db, first creating any indexes it lacks.
-func NewTreadmillWalks(ctx context.Context, db *mongo.Database) (model.TreadmillWalksRepository, error) {
+func NewTreadmillWalks(ctx context.Context, db *mongo.Database) mo.Result[model.TreadmillWalksRepository] {
 	collection := db.Collection("treadmill_walks")
 	_, err := collection.Indexes().CreateOne(ctx, mongo.IndexModel{Keys: bson.D{{Key: "day", Value: 1}, {Key: "loggedAt", Value: 1}}})
 	if err != nil {
-		return nil, err
+		return mo.Err[model.TreadmillWalksRepository](err)
 	}
-	return treadmillWalks{collection: collection}, nil
+	return mo.Ok[model.TreadmillWalksRepository](treadmillWalks{collection: collection})
 }
 
-// treadmillWalks is the treadmill_walks collection.
 type treadmillWalks struct {
 	collection *mongo.Collection
 }
 
-func (r treadmillWalks) Insert(ctx context.Context, walk model.TreadmillWalk) (string, error) {
+func (r treadmillWalks) Insert(ctx context.Context, walk model.TreadmillWalk) mo.Result[string] {
 	walk.ID = bson.NewObjectID().Hex()
 	_, err := r.collection.InsertOne(ctx, walk)
-	return walk.ID, err
+	if err != nil {
+		return mo.Err[string](err)
+	}
+	return mo.Ok(walk.ID)
 }
 
-func (r treadmillWalks) Find(ctx context.Context, id string) (model.TreadmillWalk, error) {
+func (r treadmillWalks) Find(ctx context.Context, id string) mo.Result[model.TreadmillWalk] {
 	var walk model.TreadmillWalk
 	err := r.collection.FindOne(ctx, bson.D{{Key: "_id", Value: id}}).Decode(&walk)
-	return walk, utils.NotFound(err)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return mo.Err[model.TreadmillWalk](utils.ErrNotFound)
+	}
+	if err != nil {
+		return mo.Err[model.TreadmillWalk](err)
+	}
+	return mo.Ok(walk)
 }
 
-func (r treadmillWalks) Update(ctx context.Context, walk model.TreadmillWalk) error {
-	result, err := r.collection.UpdateByID(ctx, walk.ID, bson.D{{Key: "$set", Value: bson.D{
+func (r treadmillWalks) Update(ctx context.Context, walk model.TreadmillWalk) mo.Result[bool] {
+	res, err := r.collection.UpdateByID(ctx, walk.ID, bson.D{{Key: "$set", Value: bson.D{
 		{Key: "km", Value: walk.Km},
 		{Key: "steps", Value: walk.Steps},
 		{Key: "kcal", Value: walk.Kcal},
 		{Key: "kcalEstimated", Value: walk.KcalEstimated},
 	}}})
-	return utils.Matched(result, err)
+	if err != nil {
+		return mo.Err[bool](err)
+	}
+	if res.MatchedCount == 0 {
+		return mo.Err[bool](utils.ErrNotFound)
+	}
+	return mo.Ok(res.Acknowledged)
 }
 
-func (r treadmillWalks) Delete(ctx context.Context, id string) error {
-	_, err := r.collection.DeleteOne(ctx, bson.D{{Key: "_id", Value: id}})
-	return err
+func (r treadmillWalks) Delete(ctx context.Context, id string) mo.Result[bool] {
+	deletion, err := r.collection.DeleteOne(ctx, bson.D{{Key: "_id", Value: id}})
+	if err != nil {
+		return mo.Err[bool](err)
+	}
+	return mo.Ok(deletion.Acknowledged)
 }
 
-func (r treadmillWalks) ListBetween(ctx context.Context, from, to coremodel.Day) ([]model.TreadmillWalk, error) {
+func (r treadmillWalks) ListBetween(ctx context.Context, from, to coremodel.Day) mo.Result[[]model.TreadmillWalk] {
 	cursor, err := r.collection.Find(ctx, bson.D{{Key: "day", Value: bson.D{{Key: "$gte", Value: from}, {Key: "$lte", Value: to}}}},
 		options.Find().SetSort(bson.D{{Key: "day", Value: 1}, {Key: "loggedAt", Value: 1}, {Key: "_id", Value: 1}}))
 	if err != nil {
-		return nil, err
+		return mo.Err[[]model.TreadmillWalk](err)
 	}
-	list := []model.TreadmillWalk{}
-	return list, cursor.All(ctx, &list)
+	var list []model.TreadmillWalk
+	err = cursor.All(ctx, &list)
+	if err != nil {
+		return mo.Err[[]model.TreadmillWalk](err)
+	}
+	return mo.Ok(list)
 }

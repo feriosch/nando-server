@@ -1,32 +1,28 @@
 package model
 
-import coremodel "github.com/feriosch/nando-server/internal/core/model"
+import (
+	"github.com/samber/mo"
 
-// There's no days collection: a Day's Consumed Calories are derived from its
-// Entries and the Daily Limits (DayCalories, in daily_limits.go). The JSON
-// shapes below are how the API answers a Day.
+	coremodel "github.com/feriosch/nando-server/internal/core/model"
+)
 
-// CaloriesJSON is a Day's Consumed Calories against its Daily Limit, as the
-// Day view, the preview, the history and the Home Card answer them.
+// Days have no collection: each is derived from its Entries, the Daily Limits and its activity.
+
 type CaloriesJSON struct {
-	Day              coremodel.Day `json:"day"`
-	ConsumedCalories *int          `json:"consumedCalories"`
-	DailyLimit       *int          `json:"dailyLimit"`
-	Remaining        *int          `json:"remaining"`
-	OverLimit        *bool         `json:"overLimit"`
+	Day              coremodel.Day   `json:"day"`
+	ConsumedCalories mo.Option[int]  `json:"consumedCalories"`
+	DailyLimit       mo.Option[int]  `json:"dailyLimit"`
+	Remaining        mo.Option[int]  `json:"remaining"`
+	OverLimit        mo.Option[bool] `json:"overLimit"`
 }
 
-// DayTotalsJSON is a Day's Consumed Calories against its Daily Limit, and
-// its Steps and Burned Calories, as the history and the Home Card answer
-// them.
+// DayTotalsJSON is a Day in the history and on the Home Card.
 type DayTotalsJSON struct {
 	CaloriesJSON
 	ActivityTotalsJSON
 }
 
-// DayJSON is the Day view as the API answers it: its Consumed Calories
-// against its Daily Limit, its Steps and Burned Calories, and what they come
-// from.
+// DayJSON is the Day view.
 type DayJSON struct {
 	CaloriesJSON
 	ActivityTotalsJSON

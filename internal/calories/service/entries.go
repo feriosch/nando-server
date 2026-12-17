@@ -7,54 +7,47 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/samber/mo"
+
 	"github.com/feriosch/nando-server/internal/calories/model"
 	"github.com/feriosch/nando-server/internal/calories/utils"
 	coremodel "github.com/feriosch/nando-server/internal/core/model"
 	coreutils "github.com/feriosch/nando-server/internal/core/utils"
 )
 
-// EntriesService handles requests and Tools about Entries. It reads Meals too,
-// to log an Entry from one, and saves one for "save as Meal".
 type EntriesService struct {
-	entries model.EntriesRepository
-	meals   model.MealsRepository
-	// dailyLimits are read to tell a Connector how the Day it changed now
-	// stands.
-	dailyLimits model.DailyLimitsRepository
+	entries     model.EntriesRepository
+	meals       model.MealsRepository
+	dailyLimits model.DailyLimitsRepository // to answer how a changed Day now stands
 	core        coremodel.CoreService
 	now         func() time.Time
 }
 
-// NewEntries returns the EntriesService, with now as its clock.
 func NewEntries(entries model.EntriesRepository, meals model.MealsRepository, dailyLimits model.DailyLimitsRepository,
 	core coremodel.CoreService, now func() time.Time) *EntriesService {
 	return &EntriesService{entries: entries, meals: meals, dailyLimits: dailyLimits, core: core, now: now}
 }
 
-// Routes adds the Entry routes to mux, under /api/calories/.
 func (s *EntriesService) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/calories/days/{day}/entries", s.listEntries)
 }
 
-// fromEntryValues checks all three of v's values and returns an Entry with
-// them, or explains what's wrong.
-func fromEntryValues(v model.EntryValues) (model.Entry, error) {
-	name, err := utils.CheckName("name", v.Name)
-	if err != nil {
-		return model.Entry{}, err
+func fromEntryValues(v model.EntryValues) mo.Result[model.Entry] {
+	name := utils.CheckName("name", v.Name)
+	if name.IsError() {
+		return mo.Err[model.Entry](name.Error())
 	}
-	kcal, err := utils.CheckKcal("kcalPerServing", v.KcalPerServing)
-	if err != nil {
-		return model.Entry{}, err
+	kcal := utils.CheckKcal("kcalPerServing", v.KcalPerServing)
+	if kcal.IsError() {
+		return mo.Err[model.Entry](kcal.Error())
 	}
 	if err := utils.CheckServings(v.Servings); err != nil {
-		return model.Entry{}, err
+		return mo.Err[model.Entry](err)
 	}
-	return model.Entry{Name: name, KcalPerServing: kcal, Servings: v.Servings}, nil
+	return mo.Ok(model.Entry{Name: name.MustGet(), KcalPerServing: kcal.MustGet(), Servings: v.Servings})
 }
 
-// checkEditable refuses with 409 unless day is in the Editable Window, today
-// being the current Day in the Owner Time Zone.
+// checkEditable refuses a day outside the Editable Window.
 func (s *EntriesService) checkEditable(ctx context.Context, day coremodel.Day) error {
 	today, err := s.core.Today(ctx)
 	if err != nil {
@@ -66,111 +59,105 @@ func (s *EntriesService) checkEditable(ctx context.Context, day coremodel.Day) e
 	return nil
 }
 
-// listEntries lists a Day's Entries in the order they were logged.
 func (s *EntriesService) listEntries(w http.ResponseWriter, r *http.Request) {
 	day, ok := utils.PathDay(w, r)
 	if !ok {
 		return
 	}
-	entries, err := s.entries.ListOnDay(r.Context(), day)
-	if err != nil {
-		coreutils.ServerError(w, err)
+	entries := s.entries.ListOnDay(r.Context(), day)
+	if entries.IsError() {
+		coreutils.ServerError(w, entries.Error())
 		return
 	}
-	coreutils.WriteJSON(w, http.StatusOK, utils.ToEntryJSONs(entries))
+	coreutils.WriteJSON(w, http.StatusOK, utils.ToEntryJSONs(entries.MustGet()))
 }
 
-// logRequest is what logging an Entry is sent: a Meal and its Servings, or a
-// one-off's own values.
+// logRequest is a Meal and its Servings, or a one-off's own values.
 type logRequest struct {
-	MealID *string `json:"mealId"`
+	MealID mo.Option[string] `json:"mealId"`
 	model.EntryValues
-	// SaveAsMeal also saves a one-off Entry as a Meal, which it then
-	// belongs to.
-	SaveAsMeal bool `json:"saveAsMeal"`
+	SaveAsMeal bool `json:"saveAsMeal"` // also saves a one-off as a Meal, which the Entry then belongs to
 }
 
-// log logs the Entry req asks for on day, and returns it.
-func (s *EntriesService) log(ctx context.Context, day coremodel.Day, req logRequest) (model.Entry, error) {
+func (s *EntriesService) log(ctx context.Context, day coremodel.Day, req logRequest) mo.Result[model.Entry] {
 	if err := s.checkEditable(ctx, day); err != nil {
-		return model.Entry{}, err
+		return mo.Err[model.Entry](err)
 	}
-	var entry model.Entry
-	if req.MealID != nil {
-		if req.SaveAsMeal {
-			return model.Entry{}, utils.Invalid("saveAsMeal is only for a one-off Entry, not one logged from a Meal")
-		}
-		var err error
-		if entry, err = s.entryFromMeal(ctx, *req.MealID, req.Servings); err != nil {
-			return model.Entry{}, err
-		}
-	} else {
-		var err error
-		if entry, err = fromEntryValues(req.EntryValues); err != nil {
-			return model.Entry{}, utils.Invalid(err.Error())
-		}
-		if req.SaveAsMeal {
-			entry.MealID, err = s.meals.Insert(ctx, model.Meal{
-				Name:      entry.Name,
-				Kcal:      entry.KcalPerServing,
-				CreatedAt: s.now(),
-			})
-			if err != nil {
-				return model.Entry{}, err
-			}
-		}
+	entryRes := s.requestedEntry(ctx, req)
+	if entryRes.IsError() {
+		return entryRes
 	}
+	entry := entryRes.MustGet()
 	entry.Day, entry.LoggedAt = day, s.now()
-	id, err := s.entries.Insert(ctx, entry)
-	if err != nil {
-		return model.Entry{}, err
+	insertion := s.entries.Insert(ctx, entry)
+	if insertion.IsError() {
+		return mo.Err[model.Entry](insertion.Error())
 	}
-	entry.ID = id
-	return entry, nil
+	entry.ID = insertion.MustGet()
+	return mo.Ok(entry)
 }
 
-// entryFromMeal returns an Entry of servings of the Meal with mealID, with
-// the Meal's name and kcal, or refuses if the Meal can't be logged.
-func (s *EntriesService) entryFromMeal(ctx context.Context, mealID string, servings int) (model.Entry, error) {
+func (s *EntriesService) requestedEntry(ctx context.Context, req logRequest) mo.Result[model.Entry] {
+	if mealID, ok := req.MealID.Get(); ok {
+		if req.SaveAsMeal {
+			return mo.Err[model.Entry](utils.Invalid("saveAsMeal is only for a one-off Entry, not one logged from a Meal"))
+		}
+		return s.entryFromMeal(ctx, mealID, req.Servings)
+	}
+	entryRes := fromEntryValues(req.EntryValues)
+	if entryRes.IsError() {
+		return mo.Err[model.Entry](utils.Invalid(entryRes.Error().Error()))
+	}
+	if !req.SaveAsMeal {
+		return entryRes
+	}
+	entry := entryRes.MustGet()
+	mealID := s.meals.Insert(ctx, model.Meal{
+		Name:      entry.Name,
+		Kcal:      entry.KcalPerServing,
+		CreatedAt: s.now(),
+	})
+	if mealID.IsError() {
+		return mo.Err[model.Entry](mealID.Error())
+	}
+	entry.MealID = mealID.MustGet()
+	return mo.Ok(entry)
+}
+
+// entryFromMeal refuses an archived Meal.
+func (s *EntriesService) entryFromMeal(ctx context.Context, mealID string, servings int) mo.Result[model.Entry] {
 	if err := utils.CheckServings(servings); err != nil {
-		return model.Entry{}, utils.Invalid(err.Error())
+		return mo.Err[model.Entry](utils.Invalid(err.Error()))
 	}
-	meal, err := s.meals.Find(ctx, mealID)
-	if errors.Is(err, coreutils.ErrNotFound) {
-		return model.Entry{}, utils.Invalid("there's no such Meal")
-	} else if err != nil {
-		return model.Entry{}, err
+	mealRes := s.meals.Find(ctx, mealID)
+	if mealRes.IsError() {
+		if errors.Is(mealRes.Error(), coreutils.ErrNotFound) {
+			return mo.Err[model.Entry](utils.Invalid("there's no such Meal"))
+		}
+		return mo.Err[model.Entry](mealRes.Error())
 	}
-	if meal.ArchivedAt != nil {
-		return model.Entry{}, utils.Invalid("that Meal is archived; restore it to log it")
+	meal := mealRes.MustGet()
+	if meal.ArchivedAt.IsPresent() {
+		return mo.Err[model.Entry](utils.Invalid("that Meal is archived; restore it to log it"))
 	}
-	return model.Entry{MealID: meal.ID, Name: meal.Name, KcalPerServing: meal.Kcal, Servings: servings}, nil
+	return mo.Ok(model.Entry{MealID: meal.ID, Name: meal.Name, KcalPerServing: meal.Kcal, Servings: servings})
 }
 
-// editableEntry returns the Entry with id if its Day is in the Editable
-// Window. It refuses with 404 if there's no such Entry, and 409 outside the
-// window.
-func (s *EntriesService) editableEntry(ctx context.Context, id string) (model.Entry, error) {
-	entry, err := s.entries.Find(ctx, id)
-	if errors.Is(err, coreutils.ErrNotFound) {
-		return model.Entry{}, utils.Refusal{Message: "there's no such Entry"}
-	} else if err != nil {
-		return model.Entry{}, err
+// editableEntry refuses an Entry on a Day outside the Editable Window.
+func (s *EntriesService) editableEntry(ctx context.Context, id string) mo.Result[model.Entry] {
+	entryRes := s.entries.Find(ctx, id)
+	if entryRes.IsError() {
+		if errors.Is(entryRes.Error(), coreutils.ErrNotFound) {
+			return mo.Err[model.Entry](utils.Refusal{Message: "there's no such Entry"})
+		}
+		return entryRes
 	}
-	return entry, s.checkEditable(ctx, entry.Day)
+	if err := s.checkEditable(ctx, entryRes.MustGet().Day); err != nil {
+		return mo.Err[model.Entry](err)
+	}
+	return entryRes
 }
 
-// edit gives entry, found with editableEntry, edited's name, kcal per
-// serving and Servings, and returns it.
-func (s *EntriesService) edit(ctx context.Context, entry, edited model.Entry) (model.Entry, error) {
-	entry.Name, entry.KcalPerServing, entry.Servings = edited.Name, edited.KcalPerServing, edited.Servings
-	if err := s.entries.Update(ctx, entry); err != nil {
-		return model.Entry{}, err
-	}
-	return entry, nil
-}
-
-// Tools are what the EntriesService offers Connectors.
 func (s *EntriesService) Tools() []coremodel.Tool {
 	return []coremodel.Tool{{
 		Name: "calories_log_entry",
@@ -215,54 +202,54 @@ func (s *EntriesService) deleteEntryTool(ctx context.Context, arguments json.Raw
 	if err := json.Unmarshal(arguments, &args); err != nil {
 		return nil, err
 	}
-	entry, err := s.editableEntry(ctx, args.ID)
-	if err != nil {
-		return nil, err
+	entryRes := s.editableEntry(ctx, args.ID)
+	if entryRes.IsError() {
+		return nil, entryRes.Error()
 	}
-	if err := s.entries.Delete(ctx, entry.ID); err != nil {
-		return nil, err
+	entry := entryRes.MustGet()
+	deletion := s.entries.Delete(ctx, entry.ID)
+	if deletion.IsError() {
+		return nil, deletion.Error()
 	}
-	calories, _, err := dayCalories(ctx, s.entries, s.dailyLimits, entry.Day)
-	if err != nil {
-		return nil, err
+	eaten := dayCalories(ctx, s.entries, s.dailyLimits, entry.Day)
+	if eaten.IsError() {
+		return nil, eaten.Error()
 	}
 	return struct {
 		Day model.CaloriesJSON `json:"day"`
-	}{toCaloriesJSON(calories)}, nil
+	}{toCaloriesJSON(eaten.MustGet().calories)}, nil
 }
 
 func (s *EntriesService) updateEntryTool(ctx context.Context, arguments json.RawMessage) (any, error) {
 	var args struct {
-		ID             string  `json:"id"`
-		Name           *string `json:"name"`
-		KcalPerServing *int    `json:"kcalPerServing"`
-		Servings       *int    `json:"servings"`
+		ID             string            `json:"id"`
+		Name           mo.Option[string] `json:"name"`
+		KcalPerServing mo.Option[int]    `json:"kcalPerServing"`
+		Servings       mo.Option[int]    `json:"servings"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
 		return nil, err
 	}
-	entry, err := s.editableEntry(ctx, args.ID)
-	if err != nil {
-		return nil, err
+	entryRes := s.editableEntry(ctx, args.ID)
+	if entryRes.IsError() {
+		return nil, entryRes.Error()
 	}
-	values := model.EntryValues{Name: entry.Name, KcalPerServing: &entry.KcalPerServing, Servings: entry.Servings}
-	if args.Name != nil {
-		values.Name = *args.Name
+	entry := entryRes.MustGet()
+	editedRes := fromEntryValues(model.EntryValues{
+		Name:           args.Name.OrElse(entry.Name),
+		KcalPerServing: mo.Some(args.KcalPerServing.OrElse(entry.KcalPerServing)),
+		Servings:       args.Servings.OrElse(entry.Servings),
+	})
+	if editedRes.IsError() {
+		return nil, utils.Invalid(editedRes.Error().Error())
 	}
-	if args.KcalPerServing != nil {
-		values.KcalPerServing = args.KcalPerServing
+	edited := editedRes.MustGet()
+	entry.Name, entry.KcalPerServing, entry.Servings = edited.Name, edited.KcalPerServing, edited.Servings
+	updateRes := s.entries.Update(ctx, entry)
+	if updateRes.IsError() {
+		return nil, updateRes.Error()
 	}
-	if args.Servings != nil {
-		values.Servings = *args.Servings
-	}
-	edited, err := fromEntryValues(values)
-	if err != nil {
-		return nil, utils.Invalid(err.Error())
-	}
-	if entry, err = s.edit(ctx, entry, edited); err != nil {
-		return nil, err
-	}
-	return s.changed(ctx, entry)
+	return s.changed(ctx, entry).Get()
 }
 
 func (s *EntriesService) logEntryTool(ctx context.Context, arguments json.RawMessage) (any, error) {
@@ -273,40 +260,39 @@ func (s *EntriesService) logEntryTool(ctx context.Context, arguments json.RawMes
 	if err := json.Unmarshal(arguments, &args); err != nil {
 		return nil, err
 	}
-	day, err := toolDay(ctx, s.core, args.Day)
-	if err != nil {
-		return nil, err
+	day := toolDay(ctx, s.core, args.Day)
+	if day.IsError() {
+		return nil, day.Error()
 	}
-	entry, err := s.log(ctx, day, args.logRequest)
-	if err != nil {
-		return nil, err
+	entry := s.log(ctx, day.MustGet(), args.logRequest)
+	if entry.IsError() {
+		return nil, entry.Error()
 	}
-	return s.changed(ctx, entry)
+	return s.changed(ctx, entry.MustGet()).Get()
 }
 
 // toolDay is the Day a Tool was sent, or today if it was sent none.
-func toolDay(ctx context.Context, core coremodel.CoreService, day string) (coremodel.Day, error) {
+func toolDay(ctx context.Context, core coremodel.CoreService, day string) mo.Result[coremodel.Day] {
 	if day == "" {
-		return core.Today(ctx)
+		return mo.TupleToResult(core.Today(ctx))
 	}
 	parsed, err := coremodel.ParseDay(day)
 	if err != nil {
-		return "", utils.Invalid("the Day must be YYYY-MM-DD")
+		return mo.Err[coremodel.Day](utils.Invalid("the Day must be YYYY-MM-DD"))
 	}
-	return parsed, nil
+	return mo.Ok(parsed)
 }
 
-// changedJSON is what a Tool that changed an Entry answers.
+// changedJSON has how the Entry's Day stands with the change.
 type changedJSON struct {
 	Entry model.EntryJSON    `json:"entry"`
 	Day   model.CaloriesJSON `json:"day"`
 }
 
-// changed answers entry, and how its Day now stands against its Daily Limit.
-func (s *EntriesService) changed(ctx context.Context, entry model.Entry) (changedJSON, error) {
-	calories, _, err := dayCalories(ctx, s.entries, s.dailyLimits, entry.Day)
-	if err != nil {
-		return changedJSON{}, err
+func (s *EntriesService) changed(ctx context.Context, entry model.Entry) mo.Result[changedJSON] {
+	eaten := dayCalories(ctx, s.entries, s.dailyLimits, entry.Day)
+	if eaten.IsError() {
+		return mo.Err[changedJSON](eaten.Error())
 	}
-	return changedJSON{Entry: utils.ToEntryJSONs([]model.Entry{entry})[0], Day: toCaloriesJSON(calories)}, nil
+	return mo.Ok(changedJSON{Entry: utils.ToEntryJSONs([]model.Entry{entry})[0], Day: toCaloriesJSON(eaten.MustGet().calories)})
 }

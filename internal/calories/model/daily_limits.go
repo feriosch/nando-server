@@ -3,14 +3,13 @@ package model
 import (
 	"context"
 
+	"github.com/samber/mo"
+
 	coremodel "github.com/feriosch/nando-server/internal/core/model"
 )
 
-// DailyLimit is the most kcal the Owner intends to consume in a Day, in force
-// from EffectiveFrom until the next change. There is at most one per Day; a
-// later change on the same Day replaces it.
+// DailyLimit is in force from the Day it was set until the next change.
 type DailyLimit struct {
-	// EffectiveFrom is the Day the change was made.
 	EffectiveFrom coremodel.Day `bson:"_id"`
 	Kcal          int           `bson:"kcal"`
 }
@@ -18,12 +17,10 @@ type DailyLimit struct {
 // DailyLimits are every Daily Limit the Owner has set, oldest first.
 type DailyLimits []DailyLimit
 
-// On returns the kcal of the Daily Limit day had: the newest one in force
-// from day or before, or the very first if day came before it. It returns nil
-// if no Daily Limit was ever set.
-func (limits DailyLimits) On(day coremodel.Day) *int {
+// On returns the kcal of the Daily Limit day had. The very first one also covers the Days before it.
+func (limits DailyLimits) On(day coremodel.Day) mo.Option[int] {
 	if len(limits) == 0 {
-		return nil
+		return mo.None[int]()
 	}
 	kcal := limits[0].Kcal
 	for _, limit := range limits[1:] {
@@ -32,65 +29,55 @@ func (limits DailyLimits) On(day coremodel.Day) *int {
 		}
 		kcal = limit.Kcal
 	}
-	return &kcal
+	return mo.Some(kcal)
 }
 
-// Latest returns the Daily Limit in force now: the newest. It returns false
-// if none was ever set.
-func (limits DailyLimits) Latest() (DailyLimit, bool) {
+// Latest is the Daily Limit in force now.
+func (limits DailyLimits) Latest() mo.Option[DailyLimit] {
 	if len(limits) == 0 {
-		return DailyLimit{}, false
+		return mo.None[DailyLimit]()
 	}
-	return limits[len(limits)-1], true
+	return mo.Some(limits[len(limits)-1])
 }
 
-// Calories returns day's Consumed Calories (nil for an Unlogged Day) against
-// the Daily Limit it had.
-func (limits DailyLimits) Calories(day coremodel.Day, consumed *int) DayCalories {
+func (limits DailyLimits) Calories(day coremodel.Day, consumed mo.Option[int]) DayCalories {
 	return DayCalories{Day: day, ConsumedCalories: consumed, DailyLimit: limits.On(day)}
 }
 
 // DayCalories is a Day's Consumed Calories against the Daily Limit it had.
 type DayCalories struct {
-	Day coremodel.Day
-	// ConsumedCalories is nil for an Unlogged Day, which isn't 0 kcal.
-	ConsumedCalories *int
-	// DailyLimit is nil if none was ever set.
-	DailyLimit *int
+	Day              coremodel.Day
+	ConsumedCalories mo.Option[int] // None for an Unlogged Day, which isn't 0 kcal
+	DailyLimit       mo.Option[int] // None if none was ever set
 }
 
-// Remaining is what's left of the Daily Limit, negative once over. It is nil
-// for an Unlogged Day or without a Daily Limit.
-func (d DayCalories) Remaining() *int {
-	if d.ConsumedCalories == nil || d.DailyLimit == nil {
-		return nil
+// Remaining is negative once over the Daily Limit.
+func (d DayCalories) Remaining() mo.Option[int] {
+	consumed, logged := d.ConsumedCalories.Get()
+	limit, limited := d.DailyLimit.Get()
+	if !logged || !limited {
+		return mo.None[int]()
 	}
-	remaining := *d.DailyLimit - *d.ConsumedCalories
-	return &remaining
+	return mo.Some(limit - consumed)
 }
 
-// OverLimit reports whether the Day went over its Daily Limit; reaching it
-// isn't over. It is false without a Daily Limit, and nil for an Unlogged Day,
-// which is never over or under it.
-func (d DayCalories) OverLimit() *bool {
-	if d.ConsumedCalories == nil {
-		return nil
+// OverLimit is None for an Unlogged Day, which is never over or under. Reaching the Daily Limit isn't over.
+func (d DayCalories) OverLimit() mo.Option[bool] {
+	consumed, logged := d.ConsumedCalories.Get()
+	if !logged {
+		return mo.None[bool]()
 	}
-	over := d.DailyLimit != nil && *d.ConsumedCalories > *d.DailyLimit
-	return &over
+	limit, limited := d.DailyLimit.Get()
+	return mo.Some(limited && consumed > limit)
 }
 
-// DailyLimitsRepository reads and writes the daily_limits collection.
 type DailyLimitsRepository interface {
-	// Save stores limit, replacing any made the same Day.
-	Save(ctx context.Context, limit DailyLimit) error
-	// List returns every Daily Limit, oldest first.
-	List(ctx context.Context) (DailyLimits, error)
+	// Save replaces any set the same Day.
+	Save(ctx context.Context, limit DailyLimit) mo.Result[bool]
+	// List is oldest first.
+	List(ctx context.Context) mo.Result[DailyLimits]
 }
 
-// The JSON shapes below are what the API answers with.
-
-// DailyLimitJSON is a Daily Limit as the API answers it.
 type DailyLimitJSON struct {
 	Kcal          int           `json:"kcal"`
 	EffectiveFrom coremodel.Day `json:"effectiveFrom"`
