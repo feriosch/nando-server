@@ -9,11 +9,11 @@ import (
 
 // SyncKey lets one of the Owner's automations call a few routes (ADR 0015).
 type SyncKey struct {
-	ID         string     `bson:"_id"`
-	Name       string     `bson:"name"`
-	KeyHash    []byte     `bson:"keyHash"`
-	CreatedAt  time.Time  `bson:"createdAt"`
-	LastUsedAt *time.Time `bson:"lastUsedAt,omitempty"` // nil if never
+	ID         string               `bson:"_id"`
+	Name       string               `bson:"name"`
+	KeyHash    []byte               `bson:"keyHash"`
+	CreatedAt  time.Time            `bson:"createdAt"`
+	LastUsedAt mo.Option[time.Time] `bson:"lastUsedAt,omitempty"` // None if never
 }
 
 type SyncKeysRepository interface {
@@ -27,11 +27,11 @@ type SyncKeysRepository interface {
 }
 
 type SyncKeyJSON struct {
-	ID         string     `json:"id"`
-	Name       string     `json:"name"`
-	CreatedAt  time.Time  `json:"createdAt"`
-	LastUsedAt *time.Time `json:"lastUsedAt"`    // null if never
-	Key        string     `json:"key,omitempty"` // only in the answer that creates it
+	ID         string               `json:"id"`
+	Name       string               `json:"name"`
+	CreatedAt  time.Time            `json:"createdAt"`
+	LastUsedAt mo.Option[time.Time] `json:"lastUsedAt"`    // null if never
+	Key        string               `json:"key,omitempty"` // only in the answer that creates it
 }
 
 type SyncKeyNameJSON struct {

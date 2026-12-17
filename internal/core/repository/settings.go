@@ -26,7 +26,7 @@ type settings struct {
 // stored also reads the Gmail Digest under its first name, mailDigest (#150, #157).
 type stored struct {
 	model.Settings `bson:",inline"`
-	MailDigest     *model.GmailDigest `bson:"mailDigest,omitempty"`
+	MailDigest     mo.Option[model.GmailDigest] `bson:"mailDigest,omitempty"`
 }
 
 func (r settings) Find(ctx context.Context) mo.Result[model.Settings] {
@@ -38,9 +38,9 @@ func (r settings) Find(ctx context.Context) mo.Result[model.Settings] {
 	if err != nil {
 		return mo.Err[model.Settings](err)
 	}
-	if s.GmailDigest.Time == "" && s.MailDigest != nil {
+	if digest, ok := s.MailDigest.Get(); ok && s.GmailDigest.Time == "" {
 		// The next save stores it under the new name.
-		s.GmailDigest = *s.MailDigest
+		s.GmailDigest = digest
 	}
 	return mo.Ok(s.Settings)
 }

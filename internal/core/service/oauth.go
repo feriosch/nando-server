@@ -155,13 +155,12 @@ func (s *OAuthService) register(w http.ResponseWriter, r *http.Request) {
 	}
 	metadata.TokenEndpointAuthMethod = "none"
 	now := s.now()
-	expiresAt := now.Add(unapprovedClientLifetime)
 	client := model.OAuthClient{
 		ID:           rand.Text(),
 		Name:         metadata.ClientName,
 		RedirectURIs: metadata.RedirectURIs,
 		CreatedAt:    now,
-		ExpiresAt:    &expiresAt,
+		ExpiresAt:    mo.Some(now.Add(unapprovedClientLifetime)),
 	}
 	insertion := s.clients.Insert(r.Context(), client)
 	if insertion.IsError() {
@@ -370,7 +369,7 @@ func (s *OAuthService) exchangeCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	code := codeUse.MustGet()
-	if code.UsedAt != nil {
+	if code.UsedAt.IsPresent() {
 		log.Printf("Connector %s removed: its authorization code was exchanged twice", code.ConnectorID)
 		connectorRemoval := removeConnector(r.Context(), s.connectors, s.clients, code.ConnectorID, now)
 		if connectorRemoval.IsError() {
@@ -467,7 +466,8 @@ func lostRefreshAnswer(connector model.Connector, hash []byte, now time.Time) bo
 		return false
 	}
 	issuedAt := connector.Tokens.AccessExpiresAt.Add(-accessTokenLifetime)
-	return connector.LastUsedAt == nil || connector.LastUsedAt.Before(issuedAt)
+	lastUsedAt, used := connector.LastUsedAt.Get()
+	return !used || lastUsedAt.Before(issuedAt)
 }
 
 func (s *OAuthService) removeReusedConnector(ctx context.Context, connector model.Connector) error {

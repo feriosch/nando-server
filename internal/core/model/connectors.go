@@ -9,13 +9,13 @@ import (
 
 // Connector is an outside app the Owner approved to use Nando's Tools.
 type Connector struct {
-	ID                        string          `bson:"_id"`
-	ClientID                  string          `bson:"clientId"`
-	Name                      string          `bson:"name"` // the OAuth client's, when approved
-	ApprovedAt                time.Time       `bson:"approvedAt"`
-	LastUsedAt                *time.Time      `bson:"lastUsedAt,omitempty"` // nil if never
-	Tokens                    ConnectorTokens `bson:",inline"`
-	RetiredRefreshTokenHashes [][]byte        `bson:"retiredRefreshTokenHashes,omitempty"` // using one again usually removes the Connector
+	ID                        string               `bson:"_id"`
+	ClientID                  string               `bson:"clientId"`
+	Name                      string               `bson:"name"` // the OAuth client's, when approved
+	ApprovedAt                time.Time            `bson:"approvedAt"`
+	LastUsedAt                mo.Option[time.Time] `bson:"lastUsedAt,omitempty"` // None if never
+	Tokens                    ConnectorTokens      `bson:",inline"`
+	RetiredRefreshTokenHashes [][]byte             `bson:"retiredRefreshTokenHashes,omitempty"` // using one again usually removes the Connector
 }
 
 type ConnectorTokens struct {
@@ -44,10 +44,10 @@ type ConnectorsRepository interface {
 }
 
 type ConnectorJSON struct {
-	ID         string     `json:"id"`
-	Name       string     `json:"name"`
-	ApprovedAt time.Time  `json:"approvedAt"`
-	LastUsedAt *time.Time `json:"lastUsedAt"` // null if never
+	ID         string               `json:"id"`
+	Name       string               `json:"name"`
+	ApprovedAt time.Time            `json:"approvedAt"`
+	LastUsedAt mo.Option[time.Time] `json:"lastUsedAt"` // null if never
 }
 
 // TokenJSON is the token endpoint's answer (RFC 6749 section 5.1).

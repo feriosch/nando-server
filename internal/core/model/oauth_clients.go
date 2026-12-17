@@ -9,11 +9,11 @@ import (
 
 // OAuthClient is an app registered to ask to become a Connector.
 type OAuthClient struct {
-	ID           string     `bson:"_id"`
-	Name         string     `bson:"name"`
-	RedirectURIs []string   `bson:"redirectUris"`
-	CreatedAt    time.Time  `bson:"createdAt"`
-	ExpiresAt    *time.Time `bson:"expiresAt,omitempty"` // nil once approved
+	ID           string               `bson:"_id"`
+	Name         string               `bson:"name"`
+	RedirectURIs []string             `bson:"redirectUris"`
+	CreatedAt    time.Time            `bson:"createdAt"`
+	ExpiresAt    mo.Option[time.Time] `bson:"expiresAt,omitempty"` // None once approved
 }
 
 type OAuthClientsRepository interface {

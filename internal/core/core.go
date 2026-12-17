@@ -68,6 +68,7 @@ type Core struct {
 
 // New returns Core over db, Core's own database.
 func New(ctx context.Context, db *mongo.Database, cfg Config) (*Core, error) {
+	db = utils.WithOptions(db)
 	now := cfg.Now
 	if now == nil {
 		now = time.Now

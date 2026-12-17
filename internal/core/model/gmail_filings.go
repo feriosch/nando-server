@@ -9,17 +9,17 @@ import (
 
 // GmailFiling is what a Gmail Filing changed on one thread (ADR 0011).
 type GmailFiling struct {
-	ID       string       `bson:"_id"`
-	Day      Day          `bson:"day"`
-	At       time.Time    `bson:"at"` // retention counts from it
-	ThreadID string       `bson:"threadId"`
-	Subject  string       `bson:"subject"`
-	From     string       `bson:"from"`
-	Added    []GmailLabel `bson:"added"`
-	Removed  []GmailLabel `bson:"removed"` // INBOX here means archived
-	Starred  bool         `bson:"starred"`
-	Reason   string       `bson:"reason"`
-	UndoneAt *time.Time   `bson:"undoneAt,omitempty"` // nil if not undone
+	ID       string               `bson:"_id"`
+	Day      Day                  `bson:"day"`
+	At       time.Time            `bson:"at"` // retention counts from it
+	ThreadID string               `bson:"threadId"`
+	Subject  string               `bson:"subject"`
+	From     string               `bson:"from"`
+	Added    []GmailLabel         `bson:"added"`
+	Removed  []GmailLabel         `bson:"removed"` // INBOX here means archived
+	Starred  bool                 `bson:"starred"`
+	Reason   string               `bson:"reason"`
+	UndoneAt mo.Option[time.Time] `bson:"undoneAt,omitempty"` // None if not undone
 }
 
 type GmailLabel struct {
@@ -63,6 +63,6 @@ type GmailFilingJSON struct {
 func (f GmailFiling) JSON() GmailFilingJSON {
 	return GmailFilingJSON{
 		ID: f.ID, Day: f.Day, ThreadID: f.ThreadID, Subject: f.Subject, From: f.From,
-		Added: f.Added, Removed: f.Removed, Starred: f.Starred, Reason: f.Reason, Undone: f.UndoneAt != nil,
+		Added: f.Added, Removed: f.Removed, Starred: f.Starred, Reason: f.Reason, Undone: f.UndoneAt.IsPresent(),
 	}
 }

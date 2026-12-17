@@ -29,6 +29,12 @@ Poppler's programs read them: `pdfinfo` counts the pages, `pdftotext` reads the 
 
 Japanese banks write their CSVs in Shift_JIS, and other apps in UTF-8 or UTF-16. The text is always answered in UTF-8. One answer has at most 300 lines, about a month of a bank's movements, and 100,000 bytes, so that long lines don't make it too large. The rest is read in further calls.
 
+## Optional values in MongoDB
+
+A model field that may be missing is a `mo.Option`. The MongoDB driver doesn't know that type: it would store every one as `{}`, losing its value without an error. `WithOptions` gives a database that stores it as a pointer is stored, so older data reads the same. Core's `New` uses it for all of Core's collections. A Module needs it too before its model has a stored `mo.Option`.
+
+With `omitempty`, a `mo.Option` holding a zero value, such as `0`, is left out like None. A pointer to `0` is stored. So leave `omitempty` out where zero means something.
+
 ## Errors
 
 A repository answers `ErrNotFound` for what doesn't exist or has expired.

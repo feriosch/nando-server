@@ -31,9 +31,9 @@ type SettingsRepository interface {
 }
 
 type SettingsJSON struct {
-	TimeZone    string           `json:"timeZone"`
-	HeightCm    *int             `json:"heightCm"`
-	GmailDigest *GmailDigestJSON `json:"gmailDigest,omitempty"`
+	TimeZone    string                     `json:"timeZone"`
+	HeightCm    mo.Option[int]             `json:"heightCm"`
+	GmailDigest mo.Option[GmailDigestJSON] `json:"gmailDigest,omitzero"`
 }
 
 type GmailDigestJSON struct {

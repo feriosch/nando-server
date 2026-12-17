@@ -48,17 +48,13 @@ func (s *SettingsService) Settings(ctx context.Context) mo.Result[model.Settings
 }
 
 func toSettingsJSON(settings model.Settings) model.SettingsJSON {
-	var height *int
-	if settings.HeightCm != 0 {
-		height = &settings.HeightCm
-	}
 	return model.SettingsJSON{
 		TimeZone: settings.TimeZone,
-		HeightCm: height,
-		GmailDigest: &model.GmailDigestJSON{
+		HeightCm: mo.EmptyableToOption(settings.HeightCm),
+		GmailDigest: mo.Some(model.GmailDigestJSON{
 			Enabled: settings.GmailDigest.Enabled,
 			Time:    settings.GmailDigest.Time,
-		},
+		}),
 	}
 }
 
@@ -77,24 +73,21 @@ func fromSettingsJSON(j model.SettingsJSON, saved model.Settings) mo.Result[mode
 	if _, err := time.LoadLocation(j.TimeZone); err != nil || j.TimeZone == "" || j.TimeZone == "Local" {
 		return mo.Errf[model.Settings]("timeZone must be an IANA time zone such as Asia/Tokyo")
 	}
-	if j.HeightCm != nil && (*j.HeightCm < 1 || *j.HeightCm > 300) {
+	if height, ok := j.HeightCm.Get(); ok && (height < 1 || height > 300) {
 		return mo.Errf[model.Settings]("heightCm must be a whole number of cm from 1 to 300, or null")
 	}
 	digest := saved.GmailDigest
-	if j.GmailDigest != nil {
-		if !utils.IsHalfHour(j.GmailDigest.Time) {
+	if sent, ok := j.GmailDigest.Get(); ok {
+		if !utils.IsHalfHour(sent.Time) {
 			return mo.Errf[model.Settings]("gmailDigest.time must be HH:MM on the hour or half hour")
 		}
-		digest = model.GmailDigest{Enabled: j.GmailDigest.Enabled, Time: j.GmailDigest.Time}
+		digest = model.GmailDigest{Enabled: sent.Enabled, Time: sent.Time}
 	}
-	settings := model.Settings{
+	return mo.Ok(model.Settings{
 		TimeZone:    j.TimeZone,
+		HeightCm:    j.HeightCm.OrEmpty(),
 		GmailDigest: digest,
-	}
-	if j.HeightCm != nil {
-		settings.HeightCm = *j.HeightCm
-	}
-	return mo.Ok(settings)
+	})
 }
 
 func (s *SettingsService) putSettings(w http.ResponseWriter, r *http.Request) {
