@@ -35,7 +35,7 @@ func loadAppConfig() mo.Result[AppConfig] {
 	cfg := AppConfig{
 		mongoURI: os.Getenv("MONGO_URI"),
 		domain:   os.Getenv("DOMAIN"),
-		port:     mo.Some(os.Getenv("PORT")).OrElse("8080"),
+		port:     optionalEnv("PORT").OrElse("8080"),
 
 		tickAudience:             os.Getenv("TICK_AUDIENCE"),
 		schedulerServiceAccount:  os.Getenv("SCHEDULER_SERVICE_ACCOUNT"),
