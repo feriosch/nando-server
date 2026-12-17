@@ -90,7 +90,7 @@ func newNandoWith(t *testing.T, configure func(*core.Config)) *nando {
 // issueEnrollmentCode does what `nando-server enroll` does.
 func (n *nando) issueEnrollmentCode() string {
 	n.t.Helper()
-	code, err := n.core.IssueEnrollmentCode(context.Background())
+	code, err := n.core.IssueEnrollmentCode(context.Background()).Get()
 	if err != nil {
 		n.t.Fatalf("IssueEnrollmentCode: %v", err)
 	}

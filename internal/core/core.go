@@ -1,10 +1,4 @@
 // Package core is the shared foundation every Module relies on.
-//
-// Core is split like a Module: model declares its data and one repository
-// interface per collection, service handles requests and validation in one
-// service per collection it serves, and repository holds all database code.
-// Unlike a Module, Core also hands every Module's service model.CoreService,
-// answered by its Settings and Weigh-ins services.
 package core
 
 import (
@@ -13,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/samber/mo"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"google.golang.org/api/idtoken"
 
@@ -22,31 +17,24 @@ import (
 	"github.com/feriosch/nando-server/internal/core/utils"
 )
 
-// Config is what Core needs to know about where Nando is served.
 type Config struct {
-	// Domain is the parent domain of the web app and the API, such as
-	// "nanders.app": the Passkeys' relying-party ID and the Session cookie's domain.
+	// Domain is the parent domain, such as "nanders.app": also the Passkeys'
+	// relying-party ID and the Session cookie's domain.
 	Domain string
 	// Origins are the web app origins Passkeys are used from.
 	Origins []string
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
-	// VerifySchedulerToken checks the bearer token of a call to
-	// /internal/tick, returning an error unless it is a Google-signed OIDC
-	// token from the scheduler's service account. In production it is
-	// VerifyGoogleSchedulerToken.
+	// VerifySchedulerToken returns an error unless token is the scheduler's.
+	// In production it is VerifyGoogleSchedulerToken.
 	VerifySchedulerToken func(ctx context.Context, token string) error
-	// Messenger is how Nando reaches the Owner in Telegram (ADR 0008).
-	Messenger MessengerConfig
+	Messenger            MessengerConfig
 }
 
-// MessengerConfig is how Nando reaches the Owner in Telegram: the Owner's
-// Telegram user ID, the webhook secret and each Assistant's bot token.
 type MessengerConfig = service.MessengerConfig
 
-// VerifyGoogleSchedulerToken returns the production VerifySchedulerToken: it
-// accepts only a Google-signed OIDC token issued for audience (as the Cloud
-// Scheduler job sets it) to the scheduler's service account.
+// VerifyGoogleSchedulerToken accepts only a Google-signed token issued to
+// serviceAccount for audience.
 func VerifyGoogleSchedulerToken(audience, serviceAccount string) func(ctx context.Context, token string) error {
 	return func(ctx context.Context, token string) error {
 		payload, err := idtoken.Validate(ctx, token, audience)
@@ -62,7 +50,7 @@ func VerifyGoogleSchedulerToken(audience, serviceAccount string) func(ctx contex
 	}
 }
 
-// Core is Nando's Core. Its only access to data is its own database.
+// Core Add methods, OpenToSyncKeys and RegisterWebhooks are for startup only, before serving.
 type Core struct {
 	identity      *service.IdentityService
 	sessions      *service.SessionsService
@@ -75,93 +63,89 @@ type Core struct {
 	messenger     *service.MessengerService
 	gmailFilings  *service.GmailFilingsService
 	syncKeys      *service.SyncKeysService
-	// coreService is what Modules' services are handed.
-	coreService coreService
+	coreService   coreService
 }
 
-// New returns Core reading and writing through db, Core's own database.
+// New returns Core over db, Core's own database.
 func New(ctx context.Context, db *mongo.Database, cfg Config) (*Core, error) {
 	now := cfg.Now
 	if now == nil {
 		now = time.Now
 	}
-	enrollmentCodes, err := repository.NewEnrollmentCodes(ctx, db)
-	if err != nil {
-		return nil, err
+	enrollmentCodes := repository.NewEnrollmentCodes(ctx, db)
+	if enrollmentCodes.IsError() {
+		return nil, enrollmentCodes.Error()
 	}
-	ceremonies, err := repository.NewCeremonies(ctx, db)
-	if err != nil {
-		return nil, err
+	ceremonies := repository.NewCeremonies(ctx, db)
+	if ceremonies.IsError() {
+		return nil, ceremonies.Error()
 	}
-	sessionsRepo, err := repository.NewSessions(ctx, db)
-	if err != nil {
-		return nil, err
+	sessionsRepo := repository.NewSessions(ctx, db)
+	if sessionsRepo.IsError() {
+		return nil, sessionsRepo.Error()
 	}
-	sentNotifications, err := repository.NewSentNotifications(ctx, db)
-	if err != nil {
-		return nil, err
+	sentNotifications := repository.NewSentNotifications(ctx, db)
+	if sentNotifications.IsError() {
+		return nil, sentNotifications.Error()
 	}
-	oauthClients, err := repository.NewOAuthClients(ctx, db)
-	if err != nil {
-		return nil, err
+	oauthClients := repository.NewOAuthClients(ctx, db)
+	if oauthClients.IsError() {
+		return nil, oauthClients.Error()
 	}
-	authorizationRequests, err := repository.NewAuthorizationRequests(ctx, db)
-	if err != nil {
-		return nil, err
+	authorizationRequests := repository.NewAuthorizationRequests(ctx, db)
+	if authorizationRequests.IsError() {
+		return nil, authorizationRequests.Error()
 	}
-	authorizationCodes, err := repository.NewAuthorizationCodes(ctx, db)
-	if err != nil {
-		return nil, err
+	authorizationCodes := repository.NewAuthorizationCodes(ctx, db)
+	if authorizationCodes.IsError() {
+		return nil, authorizationCodes.Error()
 	}
-	connectors, err := repository.NewConnectors(ctx, db)
-	if err != nil {
-		return nil, err
+	connectors := repository.NewConnectors(ctx, db)
+	if connectors.IsError() {
+		return nil, connectors.Error()
 	}
-	talks, err := repository.NewTalks(ctx, db)
-	if err != nil {
-		return nil, err
+	talks := repository.NewTalks(ctx, db)
+	if talks.IsError() {
+		return nil, talks.Error()
 	}
-	gmailFilings, err := repository.NewGmailFilings(ctx, db)
-	if err != nil {
-		return nil, err
+	gmailFilings := repository.NewGmailFilings(ctx, db)
+	if gmailFilings.IsError() {
+		return nil, gmailFilings.Error()
 	}
-	syncKeys, err := repository.NewSyncKeys(ctx, db)
-	if err != nil {
-		return nil, err
+	syncKeys := repository.NewSyncKeys(ctx, db)
+	if syncKeys.IsError() {
+		return nil, syncKeys.Error()
 	}
 	passkeys := repository.NewPasskeys(db)
 
-	// apiURL is the API's own URL, which Connectors reach it at, and webURL
-	// the web app's.
 	apiURL, webURL := "https://api."+cfg.Domain, "https://web."+cfg.Domain
-	mcp := service.NewMCP(connectors, apiURL, now)
+	mcp := service.NewMCP(connectors.MustGet(), apiURL, now)
 	c := &Core{
-		sessions:   service.NewSessions(sessionsRepo, cfg.Domain, now),
+		sessions:   service.NewSessions(sessionsRepo.MustGet(), cfg.Domain, now),
 		passkeys:   service.NewPasskeys(passkeys),
 		settings:   service.NewSettings(repository.NewSettings(db), now),
 		mcp:        mcp,
-		connectors: service.NewConnectors(connectors, oauthClients, now),
-		syncKeys:   service.NewSyncKeys(syncKeys, now),
-		messenger: service.NewMessenger(talks, func(assistant string) utils.FireRecord {
+		connectors: service.NewConnectors(connectors.MustGet(), oauthClients.MustGet(), now),
+		syncKeys:   service.NewSyncKeys(syncKeys.MustGet(), now),
+		messenger: service.NewMessenger(talks.MustGet(), func(assistant string) utils.FireRecord {
 			return repository.NewMessengerFires(db, assistant)
 		}, cfg.Messenger, apiURL, now),
-		oauth: service.NewOAuth(oauthClients, authorizationRequests, connectors, authorizationCodes, apiURL, webURL, mcp.ToolsDescriptions, now),
+		oauth: service.NewOAuth(oauthClients.MustGet(), authorizationRequests.MustGet(), connectors.MustGet(),
+			authorizationCodes.MustGet(), apiURL, webURL, mcp.ToolsDescriptions, now),
 	}
-	// Without a bot, no Assistant can be answered, so no Connector is
-	// offered the Messenger's Tools or told of them.
-	// The Filing Record serves the Core Assistant's run alone, so it goes
-	// with the Messenger.
-	c.gmailFilings = service.NewGmailFilings(gmailFilings, c.settings, now)
+	c.gmailFilings = service.NewGmailFilings(gmailFilings.MustGet(), c.settings, now)
+	// Only Assistants use these Tools, and they need a bot.
 	if len(cfg.Messenger.BotTokens) > 0 {
 		mcp.AddToolProvider(c.messenger)
 		mcp.AddToolProvider(c.gmailFilings)
 	}
 	c.coreService = coreService{settings: c.settings, messenger: c.messenger, now: now}
-	c.identity, err = service.NewIdentity(enrollmentCodes, ceremonies, passkeys, c.sessions, c.oauth, c.syncKeys, cfg.Domain, cfg.Origins, now)
+	var err error
+	c.identity, err = service.NewIdentity(enrollmentCodes.MustGet(), ceremonies.MustGet(), passkeys, c.sessions, c.oauth, c.syncKeys, cfg.Domain, cfg.Origins, now)
 	if err != nil {
 		return nil, err
 	}
-	c.notifications, err = service.NewNotifications(sentNotifications, c.settings, cfg.VerifySchedulerToken, now)
+	c.notifications, err = service.NewNotifications(sentNotifications.MustGet(), c.settings, cfg.VerifySchedulerToken, now)
 	if err != nil {
 		return nil, err
 	}
@@ -171,16 +155,13 @@ func New(ctx context.Context, db *mongo.Database, cfg Config) (*Core, error) {
 	return c, nil
 }
 
-// IssueEnrollmentCode stores and returns a new Enrollment Code, valid once
-// within the next 15 minutes. It is what `nando-server enroll` prints.
-func (c *Core) IssueEnrollmentCode(ctx context.Context) (string, error) {
+// IssueEnrollmentCode returns a code that works once, within 15 minutes.
+func (c *Core) IssueEnrollmentCode(ctx context.Context) mo.Result[string] {
 	return c.identity.IssueEnrollmentCode(ctx)
 }
 
-// Routes adds Core's routes to mux: signing in under /auth/, the tick under
-// /internal/, the Tools for Connectors at /mcp with OAuth under /oauth/ and
-// /.well-known/, and everything else under /api/, which must be served
-// behind RequireSession.
+// Routes adds Core's routes to mux. Those under /api/ must be served behind
+// RequireSession.
 func (c *Core) Routes(mux *http.ServeMux) {
 	c.identity.Routes(mux)
 	c.sessions.Routes(mux)
@@ -194,13 +175,11 @@ func (c *Core) Routes(mux *http.ServeMux) {
 	c.syncKeys.Routes(mux)
 }
 
-// Service is Core's service, which Modules' services call for Core's data.
 func (c *Core) Service() model.CoreService {
 	return c.coreService
 }
 
-// coreService is model.CoreService: what Modules may ask of Core, answered by
-// the services whose data it is.
+// coreService is the model.CoreService that Modules' services call.
 type coreService struct {
 	settings  *service.SettingsService
 	messenger *service.MessengerService
@@ -212,79 +191,62 @@ func (s coreService) Now() time.Time {
 }
 
 func (s coreService) OwnerTimeZone(ctx context.Context) (*time.Location, error) {
-	return s.settings.OwnerTimeZone(ctx)
+	return s.settings.OwnerTimeZone(ctx).Get()
 }
 
 func (s coreService) Today(ctx context.Context) (model.Day, error) {
-	return s.settings.Today(ctx)
+	return s.settings.Today(ctx).Get()
 }
 
 func (s coreService) MessengerFile(ctx context.Context, assistant, id string) ([]byte, error) {
-	return s.messenger.Download(ctx, assistant, id)
+	return s.messenger.Download(ctx, assistant, id).Get()
 }
 
 func (s coreService) ReadFile(ctx context.Context, data []byte, pages, lines string) (any, error) {
-	return s.messenger.ReadFile(ctx, data, pages, lines)
+	return s.messenger.ReadFile(ctx, data, pages, lines).Get()
 }
 
 func (s coreService) HeightCm(ctx context.Context) (int, error) {
-	settings, err := s.settings.Settings(ctx)
+	settings, err := s.settings.Settings(ctx).Get()
 	return settings.HeightCm, err
 }
 
-// AddNotificationProvider has Core ask p for its due Notifications at every
-// tick. Each Module with Notifications adds its provider once, at startup,
-// before serving.
 func (c *Core) AddNotificationProvider(p model.NotificationProvider) {
 	c.notifications.AddNotificationProvider(p)
 }
 
-// AddTickJob has Core run j at every tick, after sending the due
-// Notifications. Each Module with work to do at every tick adds its job
-// once, at startup, before serving.
+// AddTickJob runs j at every tick, after the due Notifications are sent.
 func (c *Core) AddTickJob(j model.TickJob) {
 	c.notifications.AddTickJob(j)
 }
 
-// AddToolProvider has Core serve p's Tools to every Connector at /mcp, and
-// tell the consent page what p says they let a Connector do. Each Module with
-// Tools adds its provider once, at startup, before serving. It panics if p
-// has Tools but no description of them, or if a Tool can't be served: one
-// without a name, a handler or an object schema, or whose name another Tool
-// already has.
+// AddToolProvider panics if p doesn't describe its Tools, or if one of them
+// can't be served.
 func (c *Core) AddToolProvider(p model.ToolProvider) {
 	c.mcp.AddToolProvider(p)
 }
 
-// AddAssistant has Core receive the Owner's messages to a, in a's own chat
-// in the Messenger. Each Module with an Assistant adds it once, at startup,
-// before serving. Core adds the Core Assistant itself.
+// AddAssistant is for Modules: Core adds the Core Assistant itself.
 func (c *Core) AddAssistant(a model.Assistant) {
 	c.messenger.AddAssistant(a)
 }
 
-// RegisterWebhooks points every Assistant's bot at its webhook. main calls
-// it once, after every Module has added its Assistant.
+// RegisterWebhooks must run after every Module has added its Assistant.
 func (c *Core) RegisterWebhooks(ctx context.Context) error {
 	return c.messenger.RegisterWebhooks(ctx)
 }
 
-// Talk is assistant's open Talk: an empty one if it has none yet.
+// Talk returns an empty Talk if assistant has none.
 func (c *Core) Talk(ctx context.Context, assistant string) (model.Talk, error) {
-	return c.messenger.Talk(ctx, assistant)
+	return c.messenger.Talk(ctx, assistant).Get()
 }
 
-// RequireSession lets a request through to next only if it carries a valid
-// Session, or, on a route opened with OpenToSyncKeys, a Sync Key; otherwise
-// it answers 401.
+// RequireSession also lets a Sync Key through, on routes opened to them.
 func (c *Core) RequireSession(next http.Handler) http.Handler {
 	return c.syncKeys.Guard(c.sessions.RequireSession(next), next)
 }
 
-// OpenToSyncKeys lets a Sync Key call route, written "METHOD /path" with no
-// wildcards, such as "POST /api/calories/health-sync" (ADR 0015). Each
-// Module opens its routes once, at startup, before serving. A Sync Key
-// reaches no other route.
+// OpenToSyncKeys takes route as "METHOD /path", with no wildcards (ADR 0015).
 func (c *Core) OpenToSyncKeys(route string) {
 	c.syncKeys.Open(route)
 }

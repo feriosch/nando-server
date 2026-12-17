@@ -11,9 +11,10 @@ import (
 
 	"github.com/feriosch/nando-server/internal/core/model"
 	"github.com/feriosch/nando-server/internal/core/utils"
+	"github.com/samber/mo"
 )
 
-// sentNotificationTTL is how long a sent Notification's ID is remembered: far
+// sentNotificationTTL is how long an already sent Notification's ID is remembered: far
 // longer than any tick is retried, and longer than a provider could still be
 // returning it.
 const sentNotificationTTL = 30 * 24 * time.Hour
@@ -120,34 +121,34 @@ func (s *NotificationsService) tick(w http.ResponseWriter, r *http.Request) {
 // so the scheduler retries the tick. With no Assistant's bot to send them,
 // nothing is sent or recorded, and the tick says so.
 func (s *NotificationsService) sendDueNotifications(ctx context.Context) error {
-	slot, err := s.currentSlot(ctx)
-	if err != nil {
+	slot := s.currentSlot(ctx)
+	if slot.IsError() {
 		logTick(nil, 1)
-		return err
+		return slot.Error()
 	}
 	on := s.messenger != nil && s.messenger.On()
 	var errs []error
 	var sent []sentNotification
 	unsent := 0
 	for _, p := range s.providers {
-		due, err := p.DueNotifications(ctx, slot)
-		if err != nil {
-			errs = append(errs, err)
+		dueNotifications := mo.TupleToResult(p.DueNotifications(ctx, slot.MustGet()))
+		if dueNotifications.IsError() {
+			errs = append(errs, dueNotifications.Error())
 			continue
 		}
 		if !on {
-			unsent += len(due)
+			unsent += len(dueNotifications.MustGet())
 			continue
 		}
-		for _, n := range due {
+		for _, n := range dueNotifications.MustGet() {
 			// Claimed before sending: a Notification Telegram failed to take
 			// is lost rather than possibly sent twice.
-			claimed, err := s.sentNotifications.Claim(ctx, n.ID, s.now(), s.now().Add(sentNotificationTTL))
-			if err != nil {
-				errs = append(errs, fmt.Errorf("record Notification %.80s as sent: %w", n.ID, err))
+			claimed := s.sentNotifications.Claim(ctx, n.ID, s.now(), s.now().Add(sentNotificationTTL))
+			if claimed.IsError() {
+				errs = append(errs, fmt.Errorf("record Notification %.80s as sent: %w", n.ID, claimed.Error()))
 				continue
 			}
-			if !claimed {
+			if !claimed.MustGet() {
 				continue
 			}
 			refused := false
@@ -161,9 +162,9 @@ func (s *NotificationsService) sendDueNotifications(ctx context.Context) error {
 	if unsent > 0 {
 		// Not recorded as sent: once a bot has a token, a Notification that is
 		// still due goes out.
-		line := "tick: " + counted(unsent, "Notification") + " due, but no Assistant has a bot to send them"
+		line := "tick: " + utils.Counted(unsent, "Notification") + " due, but no Assistant has a bot to send them"
 		if len(errs) > 0 {
-			line += ", " + counted(len(errs), "error")
+			line += ", " + utils.Counted(len(errs), "error")
 		}
 		log.Print(line)
 		return errors.Join(errs...)
@@ -180,11 +181,11 @@ func logTick(sent []sentNotification, errs int) {
 	case len(sent) == 0 && errs == 0:
 		log.Print("tick: no Notifications due")
 	case len(sent) == 0:
-		log.Printf("tick: no Notifications sent, %s", counted(errs, "error"))
+		log.Printf("tick: no Notifications sent, %s", utils.Counted(errs, "error"))
 	default:
-		head := "tick: sent " + counted(len(sent), "Notification") + " in Telegram"
+		head := "tick: sent " + utils.Counted(len(sent), "Notification") + " in Telegram"
 		if errs > 0 {
-			head += ", " + counted(errs, "error")
+			head += ", " + utils.Counted(errs, "error")
 		}
 		reports := make([]string, len(sent))
 		for i, n := range sent {
@@ -213,19 +214,11 @@ func (n sentNotification) String() string {
 // currentSlot is the start of the half hour it is now in the Owner Time
 // Zone, such as 08:00 or 08:30 there. It is worked out on the Owner's clock,
 // not UTC's, so it lands on :00 or :30 even where the UTC offset is, say, +5:45.
-func (s *NotificationsService) currentSlot(ctx context.Context) (time.Time, error) {
-	loc, err := s.settings.OwnerTimeZone(ctx)
-	if err != nil {
-		return time.Time{}, err
+func (s *NotificationsService) currentSlot(ctx context.Context) mo.Result[time.Time] {
+	timezone := s.settings.OwnerTimeZone(ctx)
+	if timezone.IsError() {
+		return mo.Err[time.Time](timezone.Error())
 	}
-	now := s.now().In(loc)
-	return time.Date(now.Year(), now.Month(), now.Day(), now.Hour(), now.Minute()/30*30, 0, 0, loc), nil
-}
-
-// counted is n of thing, such as "1 Notification" or "2 Notifications".
-func counted(n int, thing string) string {
-	if n == 1 {
-		return "1 " + thing
-	}
-	return fmt.Sprintf("%d %ss", n, thing)
+	now := s.now().In(timezone.MustGet())
+	return mo.Ok(time.Date(now.Year(), now.Month(), now.Day(), now.Hour(), now.Minute()/30*30, 0, 0, timezone.MustGet()))
 }

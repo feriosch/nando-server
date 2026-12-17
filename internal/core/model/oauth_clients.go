@@ -3,37 +3,28 @@ package model
 import (
 	"context"
 	"time"
+
+	"github.com/samber/mo"
 )
 
-// OAuthClient is a Connector's registration as an OAuth client: the app
-// asking to become a Connector, before and after the Owner approves it.
+// OAuthClient is an app registered to ask to become a Connector.
 type OAuthClient struct {
-	ID string `bson:"_id"`
-	// Name is the client_name it registered with, which its Connector is
-	// called by.
-	Name         string    `bson:"name"`
-	RedirectURIs []string  `bson:"redirectUris"`
-	CreatedAt    time.Time `bson:"createdAt"`
-	// ExpiresAt is when an unapproved registration is deleted. Approving a
-	// Connector for it removes it, so the registration is kept.
-	ExpiresAt *time.Time `bson:"expiresAt,omitempty"`
+	ID           string     `bson:"_id"`
+	Name         string     `bson:"name"`
+	RedirectURIs []string   `bson:"redirectUris"`
+	CreatedAt    time.Time  `bson:"createdAt"`
+	ExpiresAt    *time.Time `bson:"expiresAt,omitempty"` // nil once approved
 }
 
-// OAuthClientsRepository reads and writes the oauth_clients collection.
 type OAuthClientsRepository interface {
-	Insert(ctx context.Context, client OAuthClient) error
-	// Find returns the client with id, unless its registration has expired
-	// at now.
-	Find(ctx context.Context, id string, now time.Time) (OAuthClient, error)
-	// Approve keeps the client with id from expiring.
-	Approve(ctx context.Context, id string) error
-	// Expire has the client with id expire at, as one never approved does.
-	Expire(ctx context.Context, id string, at time.Time) error
+	Insert(ctx context.Context, client OAuthClient) mo.Result[bool]
+	FindByID(ctx context.Context, id string, now time.Time) mo.Result[OAuthClient]
+	// Approve keeps the client from expiring.
+	Approve(ctx context.Context, id string) mo.Result[bool]
+	Expire(ctx context.Context, id string, at time.Time) mo.Result[bool]
 }
 
-// The JSON shapes below are what the API answers with and is sent.
-
-// ClientMetadataJSON is what a Connector sends to register (RFC 7591).
+// ClientMetadataJSON is what a Connector registers with (RFC 7591).
 type ClientMetadataJSON struct {
 	ClientName              string   `json:"client_name"`
 	RedirectURIs            []string `json:"redirect_uris"`
@@ -42,9 +33,7 @@ type ClientMetadataJSON struct {
 	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method"`
 }
 
-// ClientJSON is a Connector's registration as the API answers it: its
-// client_id and the metadata as registered, which may differ from what was
-// sent (always a public client, with defaults filled in).
+// ClientJSON is the registration as stored, which may differ from what was sent.
 type ClientJSON struct {
 	ClientID         string `json:"client_id"`
 	ClientIDIssuedAt int64  `json:"client_id_issued_at"`

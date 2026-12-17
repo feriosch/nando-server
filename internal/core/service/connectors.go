@@ -8,6 +8,7 @@ import (
 
 	"github.com/feriosch/nando-server/internal/core/model"
 	"github.com/feriosch/nando-server/internal/core/utils"
+	"github.com/samber/mo"
 )
 
 // ConnectorsService lets the Owner see and remove Connectors, under
@@ -32,11 +33,12 @@ func (s *ConnectorsService) Routes(mux *http.ServeMux) {
 
 // listConnectors answers every Connector, oldest approved first.
 func (s *ConnectorsService) listConnectors(w http.ResponseWriter, r *http.Request) {
-	connectors, err := s.connectors.List(r.Context())
-	if err != nil {
-		utils.ServerError(w, err)
+	connectorsRes := s.connectors.List(r.Context())
+	if connectorsRes.IsError() {
+		utils.ServerError(w, connectorsRes.Error())
 		return
 	}
+	connectors := connectorsRes.MustGet()
 	list := make([]model.ConnectorJSON, len(connectors))
 	for i, c := range connectors {
 		list[i] = model.ConnectorJSON{ID: c.ID, Name: c.Name, ApprovedAt: c.ApprovedAt, LastUsedAt: c.LastUsedAt}
@@ -47,37 +49,41 @@ func (s *ConnectorsService) listConnectors(w http.ResponseWriter, r *http.Reques
 // deleteConnector removes a Connector and its tokens, so its next call to
 // /mcp is unauthorized. Deleting one that doesn't exist also succeeds.
 func (s *ConnectorsService) deleteConnector(w http.ResponseWriter, r *http.Request) {
-	if err := removeConnector(r.Context(), s.connectors, s.clients, r.PathValue("id"), s.now()); err != nil {
-		utils.ServerError(w, err)
+	removeRes := removeConnector(r.Context(), s.connectors, s.clients, r.PathValue("id"), s.now())
+	if removeRes.IsError() {
+		utils.ServerError(w, removeRes.Error())
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// removeConnector removes the Connector with id and so its tokens. If no
-// other Connector was approved for its registration, the registration
-// expires a day from now, like one never approved. Removing a Connector that
-// doesn't exist does nothing.
+// removeConnector removes the Connector with id and so its tokens. If no other Connector
+// was approved for its registration, the registration expires a day from now, like one
+// never approved. Removing a non-existent Connector does nothing.
 func removeConnector(
 	ctx context.Context,
 	connectors model.ConnectorsRepository,
 	clients model.OAuthClientsRepository,
 	id string,
 	now time.Time,
-) error {
-	connector, err := connectors.Find(ctx, id)
-	if errors.Is(err, utils.ErrNotFound) {
-		return nil
+) mo.Result[bool] {
+	connector := connectors.FindByID(ctx, id)
+	if errors.Is(connector.Error(), utils.ErrNotFound) {
+		return mo.Ok(true)
 	}
-	if err != nil {
-		return err
+	if connector.IsError() {
+		return mo.Err[bool](connector.Error())
 	}
-	if err := connectors.Delete(ctx, id); err != nil {
-		return err
+	deletionRes := connectors.Delete(ctx, id)
+	if deletionRes.IsError() {
+		return mo.Err[bool](deletionRes.Error())
 	}
-	others, err := connectors.CountForClient(ctx, connector.ClientID)
-	if err != nil || others > 0 {
-		return err
+	others := connectors.CountForClient(ctx, connector.MustGet().ClientID)
+	if others.IsError() {
+		return mo.Err[bool](others.Error())
 	}
-	return clients.Expire(ctx, connector.ClientID, now.Add(unapprovedClientLifetime))
+	if others.MustGet() > 0 {
+		return mo.Ok(true)
+	}
+	return clients.Expire(ctx, connector.MustGet().ClientID, now.Add(unapprovedClientLifetime))
 }

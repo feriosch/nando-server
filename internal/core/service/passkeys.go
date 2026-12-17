@@ -27,13 +27,13 @@ func (s *PasskeysService) Routes(mux *http.ServeMux) {
 
 // listPasskeys lists the Owner's Passkeys.
 func (s *PasskeysService) listPasskeys(w http.ResponseWriter, r *http.Request) {
-	passkeys, err := s.passkeys.List(r.Context())
-	if err != nil {
-		utils.ServerError(w, err)
+	passkeys := s.passkeys.List(r.Context())
+	if passkeys.IsError() {
+		utils.ServerError(w, passkeys.Error())
 		return
 	}
-	list := make([]model.PasskeyJSON, len(passkeys))
-	for i, passkey := range passkeys {
+	list := make([]model.PasskeyJSON, len(passkeys.MustGet()))
+	for i, passkey := range passkeys.MustGet() {
 		list[i] = model.PasskeyJSON{ID: base64.RawURLEncoding.EncodeToString(passkey.ID), CreatedAt: passkey.CreatedAt}
 	}
 	utils.WriteJSON(w, http.StatusOK, list)
@@ -47,8 +47,9 @@ func (s *PasskeysService) deletePasskey(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "that is not a passkey id", http.StatusBadRequest)
 		return
 	}
-	if err := s.passkeys.Delete(r.Context(), id); err != nil {
-		utils.ServerError(w, err)
+	deletion := s.passkeys.Delete(r.Context(), id)
+	if deletion.IsError() {
+		utils.ServerError(w, deletion.Error())
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

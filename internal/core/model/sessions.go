@@ -3,39 +3,33 @@ package model
 import (
 	"context"
 	"time"
+
+	"github.com/samber/mo"
 )
 
-// Session is one signed-in browser or Home Screen app. Only the hash of the
-// token in its cookie is stored.
+// Session is one signed-in browser or Home Screen app.
 type Session struct {
-	ID        string `bson:"_id"`
-	TokenHash []byte `bson:"tokenHash"`
-	// UserAgent is the browser's, from when it signed in, so the Owner can tell
-	// Sessions apart.
+	ID        string    `bson:"_id"`
+	TokenHash []byte    `bson:"tokenHash"`
 	UserAgent string    `bson:"userAgent"`
 	CreatedAt time.Time `bson:"createdAt"`
-	// RenewedAt is when ExpiresAt was last pushed back.
-	RenewedAt time.Time `bson:"renewedAt"`
+	RenewedAt time.Time `bson:"renewedAt"` // when ExpiresAt was last pushed back
 	ExpiresAt time.Time `bson:"expiresAt"`
 }
 
-// SessionsRepository reads and writes the sessions collection.
 type SessionsRepository interface {
-	Insert(ctx context.Context, session Session) error
-	// Find returns the Session with this token hash that is unexpired at now.
-	Find(ctx context.Context, tokenHash []byte, now time.Time) (Session, error)
-	// List returns the Sessions unexpired at now, oldest first.
-	List(ctx context.Context, now time.Time) ([]Session, error)
-	Renew(ctx context.Context, id string, renewedAt, expiresAt time.Time) error
-	Delete(ctx context.Context, id string) error
+	Insert(ctx context.Context, session Session) mo.Result[bool]
+	Find(ctx context.Context, tokenHash []byte, now time.Time) mo.Result[Session]
+	// List is oldest first, without expired ones.
+	List(ctx context.Context, now time.Time) mo.Result[[]Session]
+	Renew(ctx context.Context, id string, renewedAt, expiresAt time.Time) mo.Result[bool]
+	Delete(ctx context.Context, id string) mo.Result[bool]
 }
 
-// SessionJSON is a Session as the API lists it. Current marks the Session
-// asking.
 type SessionJSON struct {
 	ID        string    `json:"id"`
 	UserAgent string    `json:"userAgent"`
 	CreatedAt time.Time `json:"createdAt"`
 	ExpiresAt time.Time `json:"expiresAt"`
-	Current   bool      `json:"current"`
+	Current   bool      `json:"current"` // the Session asking
 }

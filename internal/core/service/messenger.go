@@ -16,6 +16,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/samber/mo"
+
 	"github.com/feriosch/nando-server/internal/core/model"
 	"github.com/feriosch/nando-server/internal/core/utils"
 )
@@ -111,12 +113,12 @@ type talkQueue struct {
 }
 
 func (q talkQueue) AnyClaimable(ctx context.Context, now time.Time) (bool, error) {
-	talk, err := q.talks.Open(ctx, q.assistant)
+	talk, err := q.talks.Open(ctx, q.assistant).Get()
 	return err == nil && talk.Claimable(now), err
 }
 
 func (q talkQueue) AnyClaimed(ctx context.Context, now time.Time) (bool, error) {
-	talk, err := q.talks.Open(ctx, q.assistant)
+	talk, err := q.talks.Open(ctx, q.assistant).Get()
 	return err == nil && talk.ClaimedUntil.After(now), err
 }
 
@@ -151,7 +153,7 @@ func (s *MessengerService) RegisterWebhooks(ctx context.Context) error {
 }
 
 // Talk is assistant's open Talk.
-func (s *MessengerService) Talk(ctx context.Context, assistant string) (model.Talk, error) {
+func (s *MessengerService) Talk(ctx context.Context, assistant string) mo.Result[model.Talk] {
 	return s.talks.Open(ctx, assistant)
 }
 
@@ -286,12 +288,12 @@ func (s *MessengerService) postUpdate(w http.ResponseWriter, r *http.Request) {
 	// Telegram may give up on the request midway: once an update is marked,
 	// it must be kept or unmarked, or its re-delivery would be dropped.
 	ctx := context.WithoutCancel(r.Context())
-	isNew, err := s.talks.MarkUpdate(ctx, assistant, u.UpdateID, s.now().Add(updateMemory))
-	if err != nil {
-		utils.ServerError(w, err)
+	isNewRes := s.talks.MarkUpdate(ctx, assistant, u.UpdateID, s.now().Add(updateMemory))
+	if isNewRes.IsError() {
+		utils.ServerError(w, isNewRes.Error())
 		return
 	}
-	if !isNew {
+	if !isNewRes.MustGet() {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
@@ -306,7 +308,7 @@ func (s *MessengerService) postUpdate(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	if err := s.talks.AddMessage(ctx, assistant, model.TalkMessage{
+	addRes := s.talks.AddMessage(ctx, assistant, model.TalkMessage{
 		From:              model.FromOwner,
 		At:                s.now(),
 		Text:              text,
@@ -314,12 +316,14 @@ func (s *MessengerService) postUpdate(w http.ResponseWriter, r *http.Request) {
 		Files:             files,
 		TelegramMessageID: m.MessageID,
 		State:             model.MessageWaiting,
-	}); err != nil {
+	})
+	if addRes.IsError() {
 		// Forget the update, so that Telegram's re-delivery is kept.
-		if err := s.talks.UnmarkUpdate(ctx, assistant, u.UpdateID); err != nil {
-			log.Printf("messenger: forget update %d to %s: %v", u.UpdateID, assistant, err)
+		unmarkRes := s.talks.UnmarkUpdate(ctx, assistant, u.UpdateID)
+		if unmarkRes.IsError() {
+			log.Printf("messenger: forget update %d to %s: %v", u.UpdateID, assistant, unmarkRes.Error())
 		}
-		utils.ServerError(w, err)
+		utils.ServerError(w, addRes.Error())
 		return
 	}
 	s.received(ctx, token, m.Chat.ID, m.MessageID)
@@ -371,40 +375,40 @@ var errFileGone = model.ErrFileGone
 
 // download downloads the file with fileID as the bot with token. The bot
 // token never appears in an error.
-func (c telegramClient) download(ctx context.Context, token, fileID string) ([]byte, error) {
+func (c telegramClient) download(ctx context.Context, token, fileID string) mo.Result[[]byte] {
 	var file struct {
 		FilePath string `json:"file_path"`
 	}
 	if err := c.callFor(ctx, token, "getFile", map[string]any{"file_id": fileID}, &file); err != nil {
-		return nil, err
+		return mo.Err[[]byte](err)
 	}
 	if file.FilePath == "" {
-		return nil, errors.New("getFile: Telegram gave no file path")
+		return mo.Errf[[]byte]("getFile: Telegram gave no file path")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/file/bot"+token+"/"+file.FilePath, nil)
 	if err != nil {
-		return nil, errors.New("download: the bot token or the API URL isn't usable")
+		return mo.Errf[[]byte]("download: the bot token or the API URL isn't usable")
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		// The URL holds the bot's token, and *url.Error repeats it.
-		return nil, errors.New("download: request failed")
+		return mo.Errf[[]byte]("download: request failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("%w: download: %s", errFileGone, resp.Status)
+		return mo.Errf[[]byte]("%w: download: %s", errFileGone, resp.Status)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("download: %s", resp.Status)
+		return mo.Errf[[]byte]("download: %s", resp.Status)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxFileBytes+1))
 	if err != nil {
-		return nil, errors.New("download: reading the file failed")
+		return mo.Errf[[]byte]("download: reading the file failed")
 	}
 	if len(data) > maxFileBytes {
-		return nil, errors.New("download: the file is too large")
+		return mo.Errf[[]byte]("download: the file is too large")
 	}
-	return data, nil
+	return mo.Ok(data)
 }
 
 // call calls method as the bot with token, with params as its JSON body.

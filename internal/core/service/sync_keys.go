@@ -13,6 +13,7 @@ import (
 
 	"github.com/feriosch/nando-server/internal/core/model"
 	"github.com/feriosch/nando-server/internal/core/utils"
+	"github.com/samber/mo"
 )
 
 // SyncKeysService lets the Owner see and remove Sync Keys, under /api/sync-keys. The
@@ -64,19 +65,21 @@ func (s *SyncKeysService) Guard(sessionGuarded, next http.Handler) http.Handler 
 			sessionGuarded.ServeHTTP(w, r)
 			return
 		}
-		found, err := s.keys.FindByKey(r.Context(), sha256Of(key))
-		if errors.Is(err, utils.ErrNotFound) {
-			http.Error(w, "that Sync Key is unknown or was removed", http.StatusUnauthorized)
+		foundRes := s.keys.FindByKey(r.Context(), utils.Sha256Of(key))
+		if foundRes.IsError() {
+			if errors.Is(foundRes.Error(), utils.ErrNotFound) {
+				http.Error(w, "that Sync Key is unknown or was removed", http.StatusUnauthorized)
+				return
+			}
+			utils.ServerError(w, foundRes.Error())
 			return
 		}
-		if err != nil {
-			utils.ServerError(w, err)
-			return
-		}
+		found := foundRes.MustGet()
 		// Recording when it was last used is bookkeeping, as for a
 		// Connector: failing at it doesn't refuse a Sync Key that is let in.
-		if err := s.keys.MarkUsed(r.Context(), found.ID, s.now()); err != nil {
-			log.Printf("record Sync Key %s as used: %v", found.ID, err)
+		usedMarking := s.keys.MarkUsed(r.Context(), found.ID, s.now())
+		if usedMarking.IsError() {
+			log.Printf("record Sync Key %s as used: %v", found.ID, usedMarking.Error())
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -97,34 +100,36 @@ func bearerToken(r *http.Request) (string, bool) {
 const maxSyncKeyName = 50
 
 // syncKeyName is name trimmed, or an error unless it is 1 to 50 characters.
-func syncKeyName(name string) (string, error) {
+func syncKeyName(name string) mo.Result[string] {
 	name = strings.TrimSpace(name)
 	if name == "" || utf8.RuneCountInString(name) > maxSyncKeyName {
-		return "", fmt.Errorf("a Sync Key's name must be 1 to %d characters", maxSyncKeyName)
+		return mo.Errf[string]("a Sync Key's name must be 1 to %d characters", maxSyncKeyName)
 	}
-	return name, nil
+	return mo.Ok(name)
 }
 
 // create stores a new Sync Key named name and answers it with its key, the
 // only time the key is ever answered.
-func (s *SyncKeysService) create(ctx context.Context, name string) (model.SyncKeyJSON, error) {
+func (s *SyncKeysService) create(ctx context.Context, name string) mo.Result[model.SyncKeyJSON] {
 	secret := rand.Text() + rand.Text()
-	key := model.SyncKey{ID: rand.Text(), Name: name, KeyHash: sha256Of(secret), CreatedAt: s.now()}
-	if err := s.keys.Insert(ctx, key); err != nil {
-		return model.SyncKeyJSON{}, err
+	key := model.SyncKey{ID: rand.Text(), Name: name, KeyHash: utils.Sha256Of(secret), CreatedAt: s.now()}
+	insertion := s.keys.Insert(ctx, key)
+	if insertion.IsError() {
+		return mo.Err[model.SyncKeyJSON](insertion.Error())
 	}
 	created := syncKeyJSON(key)
 	created.Key = secret
-	return created, nil
+	return mo.Ok(created)
 }
 
 // listSyncKeys answers every Sync Key, oldest first, without their keys.
 func (s *SyncKeysService) listSyncKeys(w http.ResponseWriter, r *http.Request) {
-	keys, err := s.keys.List(r.Context())
-	if err != nil {
-		utils.ServerError(w, err)
+	keysRes := s.keys.List(r.Context())
+	if keysRes.IsError() {
+		utils.ServerError(w, keysRes.Error())
 		return
 	}
+	keys := keysRes.MustGet()
 	list := make([]model.SyncKeyJSON, len(keys))
 	for i, key := range keys {
 		list[i] = syncKeyJSON(key)
@@ -139,8 +144,9 @@ func syncKeyJSON(key model.SyncKey) model.SyncKeyJSON {
 // deleteSyncKey removes a Sync Key, so its next call is unauthorized.
 // Deleting one that doesn't exist also succeeds.
 func (s *SyncKeysService) deleteSyncKey(w http.ResponseWriter, r *http.Request) {
-	if err := s.keys.Delete(r.Context(), r.PathValue("id")); err != nil {
-		utils.ServerError(w, err)
+	deletion := s.keys.Delete(r.Context(), r.PathValue("id"))
+	if deletion.IsError() {
+		utils.ServerError(w, deletion.Error())
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

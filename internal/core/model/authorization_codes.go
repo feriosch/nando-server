@@ -3,29 +3,23 @@ package model
 import (
 	"context"
 	"time"
+
+	"github.com/samber/mo"
 )
 
-// AuthorizationCode is the single-use code an approved Connector exchanges
-// for its first tokens, stored only as a hash.
+// AuthorizationCode is exchanged once for a Connector's first tokens.
 type AuthorizationCode struct {
-	Hash        []byte `bson:"_id"`
-	ConnectorID string `bson:"connectorId"`
-	// ClientID and RedirectURI are what the exchange must repeat.
-	ClientID    string `bson:"clientId"`
-	RedirectURI string `bson:"redirectUri"`
-	// CodeChallenge is the S256 PKCE challenge the exchange's verifier must match.
-	CodeChallenge string `bson:"codeChallenge"`
-	// UsedAt is when it was first exchanged. A used code is kept until it
-	// expires, so one exchanged again is recognised.
-	UsedAt    *time.Time `bson:"usedAt,omitempty"`
-	ExpiresAt time.Time  `bson:"expiresAt"`
+	Hash          []byte     `bson:"_id"`
+	ConnectorID   string     `bson:"connectorId"`
+	ClientID      string     `bson:"clientId"`
+	RedirectURI   string     `bson:"redirectUri"`
+	CodeChallenge string     `bson:"codeChallenge"`    // S256 PKCE
+	UsedAt        *time.Time `bson:"usedAt,omitempty"` // a used code is kept until it expires
+	ExpiresAt     time.Time  `bson:"expiresAt"`
 }
 
-// AuthorizationCodesRepository reads and writes the authorization_codes
-// collection.
 type AuthorizationCodesRepository interface {
-	Insert(ctx context.Context, code AuthorizationCode) error
-	// Use marks the code with hash used at now, if it is unexpired, and
-	// returns it as it was: with UsedAt set if it had been used before.
-	Use(ctx context.Context, hash []byte, now time.Time) (AuthorizationCode, error)
+	Insert(ctx context.Context, code AuthorizationCode) mo.Result[bool]
+	// Use marks an unexpired code used, and returns it as it was before.
+	Use(ctx context.Context, hash []byte, now time.Time) mo.Result[AuthorizationCode]
 }

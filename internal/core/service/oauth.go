@@ -20,6 +20,7 @@ import (
 
 	"github.com/feriosch/nando-server/internal/core/model"
 	"github.com/feriosch/nando-server/internal/core/utils"
+	"github.com/samber/mo"
 )
 
 // OAuthService is Nando's own OAuth 2.1 authorization server, which lets a
@@ -105,7 +106,7 @@ func (s *OAuthService) Routes(mux *http.ServeMux) {
 }
 
 // protectedResourceMetadata answers that /mcp takes tokens from this server.
-func (s *OAuthService) protectedResourceMetadata(w http.ResponseWriter, r *http.Request) {
+func (s *OAuthService) protectedResourceMetadata(w http.ResponseWriter, _ *http.Request) {
 	utils.WriteJSON(w, http.StatusOK, model.ProtectedResourceMetadataJSON{
 		Resource:             s.apiURL + "/mcp",
 		AuthorizationServers: []string{s.apiURL},
@@ -114,7 +115,7 @@ func (s *OAuthService) protectedResourceMetadata(w http.ResponseWriter, r *http.
 
 // authorizationServerMetadata answers with this server's endpoints: public
 // clients only, authorization codes with S256 PKCE, and refresh tokens.
-func (s *OAuthService) authorizationServerMetadata(w http.ResponseWriter, r *http.Request) {
+func (s *OAuthService) authorizationServerMetadata(w http.ResponseWriter, _ *http.Request) {
 	utils.WriteJSON(w, http.StatusOK, model.AuthorizationServerMetadataJSON{
 		Issuer:                            s.apiURL,
 		AuthorizationEndpoint:             s.apiURL + "/oauth/authorize",
@@ -189,8 +190,9 @@ func (s *OAuthService) register(w http.ResponseWriter, r *http.Request) {
 		CreatedAt:    now,
 		ExpiresAt:    &expiresAt,
 	}
-	if err := s.clients.Insert(r.Context(), client); err != nil {
-		utils.ServerError(w, err)
+	insertion := s.clients.Insert(r.Context(), client)
+	if insertion.IsError() {
+		utils.ServerError(w, insertion.Error())
 		return
 	}
 	utils.WriteJSON(w, http.StatusCreated, model.ClientJSON{
@@ -207,15 +209,16 @@ func (s *OAuthService) register(w http.ResponseWriter, r *http.Request) {
 // other error is sent back to the Connector at its redirect URI.
 func (s *OAuthService) authorize(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	client, err := s.clients.Find(r.Context(), q.Get("client_id"), s.now())
-	if errors.Is(err, utils.ErrNotFound) {
-		http.Error(w, "this app isn't registered, or its registration has expired; connect it again", http.StatusBadRequest)
+	clientRes := s.clients.FindByID(r.Context(), q.Get("client_id"), s.now())
+	if clientRes.IsError() {
+		if errors.Is(clientRes.Error(), utils.ErrNotFound) {
+			http.Error(w, "this app isn't registered, or its registration has expired; connect it again", http.StatusBadRequest)
+			return
+		}
+		utils.ServerError(w, clientRes.Error())
 		return
 	}
-	if err != nil {
-		utils.ServerError(w, err)
-		return
-	}
+	client := clientRes.MustGet()
 	redirectURI := q.Get("redirect_uri")
 	if !isRegisteredRedirect(client.RedirectURIs, redirectURI) {
 		http.Error(w, "redirect_uri isn't one this app registered", http.StatusBadRequest)
@@ -248,19 +251,17 @@ func (s *OAuthService) authorize(w http.ResponseWriter, r *http.Request) {
 		State:         state,
 		ExpiresAt:     s.now().Add(authorizationRequestLifetime),
 	}
-	if err := s.requests.Insert(r.Context(), request); err != nil {
-		utils.ServerError(w, err)
+	insertion := s.requests.Insert(r.Context(), request)
+	if insertion.IsError() {
+		utils.ServerError(w, insertion.Error())
 		return
 	}
 	http.Redirect(w, r, s.consentURL+"?"+url.Values{"request": {request.ID}}.Encode(), http.StatusFound)
 }
 
-// errNoRequest means a pending request is unknown, already answered or expired.
-var errNoRequest = errors.New("no pending request")
-
 // requestError answers a consent page call for a request that isn't pending.
 func requestError(w http.ResponseWriter, err error) {
-	if errors.Is(err, errNoRequest) || errors.Is(err, utils.ErrNotFound) {
+	if errors.Is(err, utils.ErrNoRequest) || errors.Is(err, utils.ErrNotFound) {
 		http.Error(w, "that request is unknown, already answered or expired; connect the app again", http.StatusNotFound)
 		return
 	}
@@ -270,46 +271,52 @@ func requestError(w http.ResponseWriter, err error) {
 // pendingRequest answers which app asks to become a Connector, for the
 // consent page to show before the Owner approves it.
 func (s *OAuthService) pendingRequest(w http.ResponseWriter, r *http.Request) {
-	request, err := s.requests.Find(r.Context(), r.PathValue("request"), s.now())
-	if err != nil {
-		requestError(w, err)
+	request := s.requests.FindByID(r.Context(), r.PathValue("request"), s.now())
+	if request.IsError() {
+		requestError(w, request.Error())
 		return
 	}
-	client, err := s.clients.Find(r.Context(), request.ClientID, s.now())
-	if err != nil {
-		requestError(w, err)
+	client := s.clients.FindByID(r.Context(), request.MustGet().ClientID, s.now())
+	if client.IsError() {
+		requestError(w, client.Error())
 		return
 	}
-	redirect, err := url.Parse(request.RedirectURI)
+	redirect, err := url.Parse(request.MustGet().RedirectURI)
 	if err != nil {
 		utils.ServerError(w, err)
 		return
 	}
 	utils.WriteJSON(w, http.StatusOK, model.AuthorizationRequestJSON{
-		ClientName:        client.Name,
+		ClientName:        client.MustGet().Name,
 		RedirectHost:      redirect.Hostname(),
 		ToolsDescriptions: s.toolsDescriptions(),
 	})
 }
 
-// findRequest returns the pending request with id, or errNoRequest.
-func (s *OAuthService) findRequest(ctx context.Context, id string) (model.AuthorizationRequest, error) {
-	request, err := s.requests.Find(ctx, id, s.now())
-	if errors.Is(err, utils.ErrNotFound) {
-		return request, errNoRequest
+// findRequest returns the pending request with id, or utils.ErrNoRequest.
+func (s *OAuthService) findRequest(ctx context.Context, id string) mo.Result[model.AuthorizationRequest] {
+	request := s.requests.FindByID(ctx, id, s.now())
+	if request.IsError() {
+		if errors.Is(request.Error(), utils.ErrNotFound) {
+			return mo.Err[model.AuthorizationRequest](utils.ErrNoRequest)
+		}
+		return mo.Err[model.AuthorizationRequest](request.Error())
 	}
-	return request, err
+	return mo.Ok(request.MustGet())
 }
 
 // deny answers a request the Owner refused: the browser goes back to the
 // Connector with access_denied.
 func (s *OAuthService) deny(w http.ResponseWriter, r *http.Request) {
-	request, err := s.requests.Take(r.Context(), r.PathValue("request"), s.now())
-	if err != nil {
-		requestError(w, err)
+	request := s.requests.Take(r.Context(), r.PathValue("request"), s.now())
+	if request.IsError() {
+		requestError(w, request.Error())
 		return
 	}
-	redirect, err := withQuery(request.RedirectURI, url.Values{"error": {"access_denied"}, "state": {request.State}})
+	redirect, err := withQuery(
+		request.MustGet().RedirectURI,
+		url.Values{"error": {"access_denied"}, "state": {request.MustGet().State}},
+	)
 	if err != nil {
 		utils.ServerError(w, err)
 		return
@@ -320,43 +327,47 @@ func (s *OAuthService) deny(w http.ResponseWriter, r *http.Request) {
 // approve answers a request the Owner approved with a Passkey: it creates the
 // Connector, keeps its registration, and returns where to send the browser,
 // the redirect URI with a single-use authorization code. It returns
-// errNoRequest if the request was answered or expired meanwhile.
-func (s *OAuthService) approve(ctx context.Context, requestID string) (redirect string, err error) {
+// utils.ErrNoRequest if the request was answered or expired meanwhile.
+func (s *OAuthService) approve(ctx context.Context, requestID string) mo.Result[string] {
 	now := s.now()
-	request, err := s.requests.Take(ctx, requestID, now)
-	if errors.Is(err, utils.ErrNotFound) {
-		return "", errNoRequest
+	requestRes := s.requests.Take(ctx, requestID, now)
+	if errors.Is(requestRes.Error(), utils.ErrNotFound) {
+		return mo.Err[string](utils.ErrNoRequest)
 	}
-	if err != nil {
-		return "", err
+	if requestRes.IsError() {
+		return mo.Err[string](requestRes.Error())
 	}
-	client, err := s.clients.Find(ctx, request.ClientID, now)
-	if errors.Is(err, utils.ErrNotFound) {
-		return "", errNoRequest
+	request := requestRes.MustGet()
+	clientRes := s.clients.FindByID(ctx, request.ClientID, now)
+	if errors.Is(clientRes.Error(), utils.ErrNotFound) {
+		return mo.Err[string](utils.ErrNoRequest)
 	}
-	if err != nil {
-		return "", err
+	if clientRes.IsError() {
+		return mo.Err[string](clientRes.Error())
 	}
+	client := clientRes.MustGet()
 	connector := model.Connector{ID: rand.Text(), ClientID: client.ID, Name: client.Name, ApprovedAt: now}
-	if err := s.connectors.Insert(ctx, connector); err != nil {
-		return "", err
+	connectorRes := s.connectors.Insert(ctx, connector)
+	if connectorRes.IsError() {
+		return mo.Err[string](connectorRes.Error())
 	}
-	if err := s.clients.Approve(ctx, client.ID); err != nil {
-		return "", err
+	approveRes := s.clients.Approve(ctx, client.ID)
+	if approveRes.IsError() {
+		return mo.Err[string](approveRes.Error())
 	}
 	code := rand.Text()
-	err = s.codes.Insert(ctx, model.AuthorizationCode{
-		Hash:          sha256Of(code),
+	codeRes := s.codes.Insert(ctx, model.AuthorizationCode{
+		Hash:          utils.Sha256Of(code),
 		ConnectorID:   connector.ID,
 		ClientID:      client.ID,
 		RedirectURI:   request.RedirectURI,
 		CodeChallenge: request.CodeChallenge,
 		ExpiresAt:     now.Add(authorizationCodeLifetime),
 	})
-	if err != nil {
-		return "", err
+	if codeRes.IsError() {
+		return mo.Err[string](codeRes.Error())
 	}
-	return withQuery(request.RedirectURI, url.Values{"code": {code}, "state": {request.State}})
+	return mo.TupleToResult(withQuery(request.RedirectURI, url.Values{"code": {code}, "state": {request.State}}))
 }
 
 // token answers a Connector's token request (RFC 6749 section 3.2), never
@@ -387,19 +398,21 @@ func (s *OAuthService) token(w http.ResponseWriter, r *http.Request) {
 func (s *OAuthService) exchangeCode(w http.ResponseWriter, r *http.Request) {
 	form := r.PostForm
 	now := s.now()
-	code, err := s.codes.Use(r.Context(), sha256Of(form.Get("code")), now)
-	if errors.Is(err, utils.ErrNotFound) {
-		oauthError(w, http.StatusBadRequest, "invalid_grant", "the code is unknown or expired")
+	codeUse := s.codes.Use(r.Context(), utils.Sha256Of(form.Get("code")), now)
+	if codeUse.IsError() {
+		if errors.Is(codeUse.Error(), utils.ErrNotFound) {
+			oauthError(w, http.StatusBadRequest, "invalid_grant", "the code is unknown or expired")
+			return
+		}
+		utils.ServerError(w, codeUse.Error())
 		return
 	}
-	if err != nil {
-		utils.ServerError(w, err)
-		return
-	}
+	code := codeUse.MustGet()
 	if code.UsedAt != nil {
 		log.Printf("Connector %s removed: its authorization code was exchanged twice", code.ConnectorID)
-		if err := removeConnector(r.Context(), s.connectors, s.clients, code.ConnectorID, now); err != nil {
-			utils.ServerError(w, err)
+		connectorRemoval := removeConnector(r.Context(), s.connectors, s.clients, code.ConnectorID, now)
+		if connectorRemoval.IsError() {
+			utils.ServerError(w, connectorRemoval.Error())
 			return
 		}
 		oauthError(w, http.StatusBadRequest, "invalid_grant", "the code was already used, so the Connector is removed; connect the app again")
@@ -414,7 +427,7 @@ func (s *OAuthService) exchangeCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.issueTokens(w, now, func(tokens model.ConnectorTokens) error {
-		return s.connectors.SetTokens(r.Context(), code.ConnectorID, tokens)
+		return s.connectors.SetTokens(r.Context(), code.ConnectorID, tokens).Error()
 	})
 }
 
@@ -426,16 +439,17 @@ func (s *OAuthService) exchangeCode(w http.ResponseWriter, r *http.Request) {
 func (s *OAuthService) refreshTokens(w http.ResponseWriter, r *http.Request) {
 	form := r.PostForm
 	now := s.now()
-	hash := sha256Of(form.Get("refresh_token"))
-	connector, err := s.connectors.FindByRefreshToken(r.Context(), hash)
-	if errors.Is(err, utils.ErrNotFound) {
-		s.refuseRefreshToken(w, r, hash)
+	hash := utils.Sha256Of(form.Get("refresh_token"))
+	connectorRes := s.connectors.FindByRefreshToken(r.Context(), hash)
+	if connectorRes.IsError() {
+		if errors.Is(connectorRes.Error(), utils.ErrNotFound) {
+			s.refuseRefreshToken(w, r, hash)
+			return
+		}
+		utils.ServerError(w, connectorRes.Error())
 		return
 	}
-	if err != nil {
-		utils.ServerError(w, err)
-		return
-	}
+	connector := connectorRes.MustGet()
 	if form.Get("client_id") != connector.ClientID {
 		oauthError(w, http.StatusBadRequest, "invalid_grant", "the refresh token was issued to another client")
 		return
@@ -445,13 +459,15 @@ func (s *OAuthService) refreshTokens(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.issueTokens(w, now, func(tokens model.ConnectorTokens) error {
-		err := s.connectors.Rotate(r.Context(), connector.ID, hash, tokens)
-		if errors.Is(err, utils.ErrNotFound) {
-			if removeErr := s.removeReusedConnector(r.Context(), connector); removeErr != nil {
-				return removeErr
+		rotateRes := s.connectors.Rotate(r.Context(), connector.ID, hash, tokens)
+		if rotateRes.IsError() {
+			if errors.Is(rotateRes.Error(), utils.ErrNotFound) {
+				if removeErr := s.removeReusedConnector(r.Context(), connector); removeErr != nil {
+					return removeErr
+				}
 			}
 		}
-		return err
+		return rotateRes.Error()
 	})
 }
 
@@ -460,22 +476,25 @@ func (s *OAuthService) refreshTokens(w http.ResponseWriter, r *http.Request) {
 // answer to its refresh was lost (lostRefreshAnswer): then the Connector
 // gets new tokens once more.
 func (s *OAuthService) refuseRefreshToken(w http.ResponseWriter, r *http.Request, hash []byte) {
-	connector, err := s.connectors.FindByRetiredRefreshToken(r.Context(), hash)
-	if errors.Is(err, utils.ErrNotFound) {
-		oauthError(w, http.StatusBadRequest, "invalid_grant", "the refresh token is unknown")
+	connectorRes := s.connectors.FindByRetiredRefreshToken(r.Context(), hash)
+	if connectorRes.IsError() {
+		if errors.Is(connectorRes.Error(), utils.ErrNotFound) {
+			oauthError(w, http.StatusBadRequest, "invalid_grant", "the refresh token is unknown")
+			return
+		}
+		utils.ServerError(w, connectorRes.Error())
 		return
 	}
-	if err == nil && r.PostForm.Get("client_id") == connector.ClientID && lostRefreshAnswer(connector, hash, s.now()) {
+	connector := connectorRes.MustGet()
+
+	if r.PostForm.Get("client_id") == connector.ClientID && lostRefreshAnswer(connector, hash, s.now()) {
 		log.Printf("Connector %s (%s) refreshed again: the answer to its last refresh was never used", connector.ID, connector.Name)
 		s.issueTokens(w, s.now(), func(tokens model.ConnectorTokens) error {
-			return s.connectors.Rotate(r.Context(), connector.ID, connector.Tokens.RefreshTokenHash, tokens)
+			return s.connectors.Rotate(r.Context(), connector.ID, connector.Tokens.RefreshTokenHash, tokens).Error()
 		})
 		return
 	}
-	if err == nil {
-		err = s.removeReusedConnector(r.Context(), connector)
-	}
-	if err != nil {
+	if err := s.removeReusedConnector(r.Context(), connector); err != nil {
 		utils.ServerError(w, err)
 		return
 	}
@@ -501,7 +520,7 @@ func lostRefreshAnswer(connector model.Connector, hash []byte, now time.Time) bo
 // removeReusedConnector removes connector, whose refresh token was used twice.
 func (s *OAuthService) removeReusedConnector(ctx context.Context, connector model.Connector) error {
 	log.Printf("Connector %s (%s) removed: a refresh token was used twice", connector.ID, connector.Name)
-	return removeConnector(ctx, s.connectors, s.clients, connector.ID, s.now())
+	return removeConnector(ctx, s.connectors, s.clients, connector.ID, s.now()).Error()
 }
 
 // pkceMatches reports whether verifier is the one the S256 challenge was
@@ -520,9 +539,9 @@ func pkceMatches(verifier, challenge string) bool {
 func (s *OAuthService) issueTokens(w http.ResponseWriter, now time.Time, save func(model.ConnectorTokens) error) {
 	access, refresh := rand.Text(), rand.Text()
 	err := save(model.ConnectorTokens{
-		AccessTokenHash:  sha256Of(access),
+		AccessTokenHash:  utils.Sha256Of(access),
 		AccessExpiresAt:  now.Add(accessTokenLifetime),
-		RefreshTokenHash: sha256Of(refresh),
+		RefreshTokenHash: utils.Sha256Of(refresh),
 		RefreshExpiresAt: now.Add(refreshTokenLifetime),
 	})
 	if errors.Is(err, utils.ErrNotFound) {
@@ -601,7 +620,7 @@ func isLoopback(host string) bool {
 	return host == "localhost" || host == "127.0.0.1"
 }
 
-// checkRedirectURI accepts an https: URL, or plain http: to localhost or
+// checkRedirectURI accepts a https: URL, or plain http: to localhost or
 // 127.0.0.1 on any port, where a local app such as Claude Code listens. It
 // refuses a fragment or user info, as an authorization code must reach only
 // the registered page.

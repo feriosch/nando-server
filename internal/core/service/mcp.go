@@ -94,9 +94,9 @@ func checkTool(t model.Tool) error {
 	case t.Name == "":
 		return errors.New("a Tool has no name")
 	case t.Handle == nil:
-		return fmt.Errorf("Tool %q has no handler", t.Name)
+		return fmt.Errorf("tool %q has no handler", t.Name)
 	case json.Unmarshal(t.InputSchema, &schema) != nil || schema.Type != "object":
-		return fmt.Errorf(`Tool %q's input schema must be a JSON Schema of type "object"`, t.Name)
+		return fmt.Errorf(`tool %q's input schema must be a JSON Schema of type "object"`, t.Name)
 	}
 	return nil
 }
@@ -117,19 +117,20 @@ func (s *MCPService) serveMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := s.now()
-	connector, err := s.connectors.FindByAccessToken(r.Context(), sha256Of(token), now)
-	if errors.Is(err, utils.ErrNotFound) {
-		s.unauthorized(w)
-		return
-	}
-	if err != nil {
-		utils.ServerError(w, err)
+	connector := s.connectors.FindByAccessToken(r.Context(), utils.Sha256Of(token), now)
+	if connector.IsError() {
+		if errors.Is(connector.Error(), utils.ErrNotFound) {
+			s.unauthorized(w)
+			return
+		}
+		utils.ServerError(w, connector.Error())
 		return
 	}
 	// Recording when it was last used is bookkeeping: failing at it doesn't
 	// refuse a Connector that is let in.
-	if err := s.connectors.MarkUsed(r.Context(), connector.ID, now); err != nil {
-		log.Printf("record Connector %s as used: %v", connector.ID, err)
+	usedMarking := s.connectors.MarkUsed(r.Context(), connector.MustGet().ID, now)
+	if usedMarking.IsError() {
+		log.Printf("record Connector %s as used: %v", connector.MustGet().ID, usedMarking.Error())
 	}
 	s.handler.ServeHTTP(w, r)
 }

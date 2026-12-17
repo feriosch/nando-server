@@ -1,7 +1,6 @@
 package model
 
-// CreatedJSON is what the API answers a POST that created something with: the
-// new thing's ID.
+// CreatedJSON answers a POST that created something.
 type CreatedJSON struct {
 	ID string `json:"id"`
 }

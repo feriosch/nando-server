@@ -3,16 +3,15 @@ package service
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log"
 	"net/http"
 	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
+	"github.com/samber/mo"
 
 	"github.com/feriosch/nando-server/internal/core/model"
 	"github.com/feriosch/nando-server/internal/core/utils"
@@ -99,21 +98,21 @@ func (s *IdentityService) Routes(mux *http.ServeMux) {
 }
 
 // IssueEnrollmentCode stores and returns a new Enrollment Code.
-func (s *IdentityService) IssueEnrollmentCode(ctx context.Context) (string, error) {
+func (s *IdentityService) IssueEnrollmentCode(ctx context.Context) mo.Result[string] {
 	b := make([]byte, 10)
 	_, _ = rand.Read(b)
 	for i := range b {
 		b[i] = enrollmentCodeAlphabet[int(b[i])%len(enrollmentCodeAlphabet)]
 	}
 	code := string(b[:5]) + "-" + string(b[5:])
-	err := s.enrollmentCodes.Insert(ctx, model.EnrollmentCode{
-		Hash:      sha256Of(code),
+	insertionRes := s.enrollmentCodes.Insert(ctx, model.EnrollmentCode{
+		Hash:      utils.Sha256Of(code),
 		ExpiresAt: s.now().Add(enrollmentCodeLifetime),
 	})
-	if err != nil {
-		return "", err
+	if insertionRes.IsError() {
+		return mo.Err[string](insertionRes.Error())
 	}
-	return code, nil
+	return mo.Ok(code)
 }
 
 // owner is the Owner as go-webauthn sees them. There is only one, so the user
@@ -137,27 +136,29 @@ func (s *IdentityService) beginRegistration(w http.ResponseWriter, r *http.Reque
 		http.Error(w, `body must be {"code": "..."}`, http.StatusBadRequest)
 		return
 	}
-	codeHash := sha256Of(req.Code)
-	if _, err := s.enrollmentCodes.Find(r.Context(), codeHash, s.now()); err != nil {
-		enrollmentCodeError(w, err)
+	codeHash := utils.Sha256Of(req.Code)
+	findRes := s.enrollmentCodes.Find(r.Context(), codeHash, s.now())
+	if findRes.IsError() {
+		enrollmentCodeError(w, findRes.Error())
 		return
 	}
 
 	// Excluding the Owner's Passkeys stops a device that already has one from
 	// silently replacing it, which would leave the old one listed but unusable.
-	o, err := s.loadOwner(r.Context())
+	o := s.loadOwner(r.Context())
+	if o.IsError() {
+		utils.ServerError(w, o.Error())
+		return
+	}
+	exclusions := webauthn.Credentials(o.MustGet().credentials).CredentialDescriptors()
+	creation, sessionData, err := s.webauthn.BeginRegistration(o.MustGet(), webauthn.WithExclusions(exclusions))
 	if err != nil {
 		utils.ServerError(w, err)
 		return
 	}
-	exclusions := webauthn.Credentials(o.credentials).CredentialDescriptors()
-	creation, sessionData, err := s.webauthn.BeginRegistration(o, webauthn.WithExclusions(exclusions))
-	if err != nil {
-		utils.ServerError(w, err)
-		return
-	}
-	if err := s.beginCeremony(r.Context(), sessionData, model.Ceremony{EnrollmentCodeHash: codeHash}); err != nil {
-		utils.ServerError(w, err)
+	ceremonyBeginning := s.beginCeremony(r.Context(), sessionData, model.Ceremony{EnrollmentCodeHash: codeHash})
+	if ceremonyBeginning.IsError() {
+		utils.ServerError(w, ceremonyBeginning.Error())
 		return
 	}
 	utils.WriteJSON(w, http.StatusOK, creation)
@@ -171,16 +172,17 @@ func (s *IdentityService) finishRegistration(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "body must be a PublicKeyCredential", http.StatusBadRequest)
 		return
 	}
-	ceremony, sessionData, err := s.takeCeremony(r.Context(), parsed.Response.CollectedClientData.Challenge)
-	if err != nil {
-		ceremonyError(w, err)
+	ceremonyRes := s.takeCeremony(r.Context(), parsed.Response.CollectedClientData.Challenge)
+	if ceremonyRes.IsError() {
+		ceremonyError(w, ceremonyRes.Error(), http.StatusUnauthorized)
 		return
 	}
+	ceremony := ceremonyRes.MustGet()
 	if ceremony.EnrollmentCodeHash == nil {
 		http.Error(w, "that challenge was not for a registration", http.StatusBadRequest)
 		return
 	}
-	credential, err := s.webauthn.CreateCredential(owner{}, sessionData, parsed)
+	credential, err := s.webauthn.CreateCredential(owner{}, ceremony.state, parsed)
 	if err != nil {
 		http.Error(w, "the passkey could not be verified", http.StatusUnauthorized)
 		return
@@ -191,24 +193,27 @@ func (s *IdentityService) finishRegistration(w http.ResponseWriter, r *http.Requ
 		utils.ServerError(w, err)
 		return
 	}
-	err = s.passkeys.Insert(r.Context(), model.Passkey{ID: credential.ID, Credential: stored, CreatedAt: s.now()})
-	if err != nil {
-		utils.ServerError(w, err)
+	insertion := s.passkeys.Insert(r.Context(), model.Passkey{ID: credential.ID, Credential: stored, CreatedAt: s.now()})
+	if insertion.IsError() {
+		utils.ServerError(w, insertion.Error())
 		return
 	}
-	// The code is used up only once the Passkey is stored, so a cancelled
+	// The code is used up only once the Passkey is stored, so a canceled
 	// Face ID prompt or a failed insert doesn't waste it. If another
 	// registration used it first, this Passkey is taken back out.
-	if err := s.enrollmentCodes.Use(r.Context(), ceremony.EnrollmentCodeHash, s.now()); err != nil {
-		if deleteErr := s.passkeys.Delete(r.Context(), credential.ID); deleteErr != nil {
-			utils.ServerError(w, errors.Join(err, deleteErr))
+	use := s.enrollmentCodes.Use(r.Context(), ceremony.EnrollmentCodeHash, s.now())
+	if use.IsError() {
+		deletion := s.passkeys.Delete(r.Context(), credential.ID)
+		if deletion.IsError() {
+			utils.ServerError(w, errors.Join(use.Error(), deletion.Error()))
 			return
 		}
-		enrollmentCodeError(w, err)
+		enrollmentCodeError(w, use.Error())
 		return
 	}
-	if err := s.sessions.startSession(w, r); err != nil {
-		utils.ServerError(w, err)
+	sessionStart := s.sessions.startSession(w, r)
+	if sessionStart.IsError() {
+		utils.ServerError(w, sessionStart.Error())
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -222,8 +227,9 @@ func (s *IdentityService) beginSignIn(w http.ResponseWriter, r *http.Request) {
 		utils.ServerError(w, err)
 		return
 	}
-	if err := s.beginCeremony(r.Context(), sessionData, model.Ceremony{}); err != nil {
-		utils.ServerError(w, err)
+	ceremonyBeginning := s.beginCeremony(r.Context(), sessionData, model.Ceremony{})
+	if ceremonyBeginning.IsError() {
+		utils.ServerError(w, ceremonyBeginning.Error())
 		return
 	}
 	utils.WriteJSON(w, http.StatusOK, assertion)
@@ -237,20 +243,22 @@ func (s *IdentityService) finishSignIn(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "body must be a PublicKeyCredential", http.StatusBadRequest)
 		return
 	}
-	ceremony, sessionData, err := s.takeCeremony(r.Context(), parsed.Response.CollectedClientData.Challenge)
-	if err != nil {
-		ceremonyError(w, err)
+	ceremonyRes := s.takeCeremony(r.Context(), parsed.Response.CollectedClientData.Challenge)
+	if ceremonyRes.IsError() {
+		ceremonyError(w, ceremonyRes.Error(), http.StatusUnauthorized)
 		return
 	}
+	ceremony := ceremonyRes.MustGet()
 	if ceremony.EnrollmentCodeHash != nil || ceremony.AuthorizationRequestID != "" || ceremony.SyncKeyName != "" {
 		http.Error(w, "that challenge was not for a sign-in", http.StatusBadRequest)
 		return
 	}
-	if !s.checkPasskey(w, r, parsed, sessionData) {
+	if !s.checkPasskey(w, r, parsed, ceremony.state) {
 		return
 	}
-	if err := s.sessions.startSession(w, r); err != nil {
-		utils.ServerError(w, err)
+	sessionStart := s.sessions.startSession(w, r)
+	if sessionStart.IsError() {
+		utils.ServerError(w, sessionStart.Error())
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -261,8 +269,9 @@ func (s *IdentityService) finishSignIn(w http.ResponseWriter, r *http.Request) {
 // Passkeys. A Session is never enough to approve a Connector.
 func (s *IdentityService) beginApproval(w http.ResponseWriter, r *http.Request) {
 	requestID := r.PathValue("request")
-	if _, err := s.oauth.findRequest(r.Context(), requestID); err != nil {
-		requestError(w, err)
+	requestRes := s.oauth.findRequest(r.Context(), requestID)
+	if requestRes.IsError() {
+		requestError(w, requestRes.Error())
 		return
 	}
 	assertion, sessionData, err := s.webauthn.BeginDiscoverableLogin()
@@ -270,8 +279,9 @@ func (s *IdentityService) beginApproval(w http.ResponseWriter, r *http.Request) 
 		utils.ServerError(w, err)
 		return
 	}
-	if err := s.beginCeremony(r.Context(), sessionData, model.Ceremony{AuthorizationRequestID: requestID}); err != nil {
-		utils.ServerError(w, err)
+	ceremonyBeginning := s.beginCeremony(r.Context(), sessionData, model.Ceremony{AuthorizationRequestID: requestID})
+	if ceremonyBeginning.IsError() {
+		utils.ServerError(w, ceremonyBeginning.Error())
 		return
 	}
 	utils.WriteJSON(w, http.StatusOK, assertion)
@@ -287,24 +297,25 @@ func (s *IdentityService) finishApproval(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "body must be a PublicKeyCredential", http.StatusBadRequest)
 		return
 	}
-	ceremony, sessionData, err := s.takeCeremony(r.Context(), parsed.Response.CollectedClientData.Challenge)
-	if err != nil {
-		ceremonyError(w, err)
+	ceremonyRes := s.takeCeremony(r.Context(), parsed.Response.CollectedClientData.Challenge)
+	if ceremonyRes.IsError() {
+		ceremonyError(w, ceremonyRes.Error(), http.StatusUnauthorized)
 		return
 	}
+	ceremony := ceremonyRes.MustGet()
 	if ceremony.AuthorizationRequestID != requestID {
 		http.Error(w, "that challenge was not for approving this Connector", http.StatusBadRequest)
 		return
 	}
-	if !s.checkPasskey(w, r, parsed, sessionData) {
+	if !s.checkPasskey(w, r, parsed, ceremony.state) {
 		return
 	}
-	redirect, err := s.oauth.approve(r.Context(), requestID)
-	if err != nil {
-		requestError(w, err)
+	redirectRes := s.oauth.approve(r.Context(), requestID)
+	if redirectRes.IsError() {
+		requestError(w, redirectRes.Error())
 		return
 	}
-	utils.WriteJSON(w, http.StatusOK, model.RedirectJSON{Redirect: redirect})
+	utils.WriteJSON(w, http.StatusOK, model.RedirectJSON{Redirect: redirectRes.MustGet()})
 }
 
 // beginSyncKey answers with the options for navigator.credentials.get, for
@@ -316,9 +327,9 @@ func (s *IdentityService) beginSyncKey(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "body must be {\"name\": ...}", http.StatusBadRequest)
 		return
 	}
-	name, err := syncKeyName(body.Name)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	nameRes := syncKeyName(body.Name)
+	if nameRes.IsError() {
+		http.Error(w, nameRes.Error().Error(), http.StatusBadRequest)
 		return
 	}
 	assertion, sessionData, err := s.webauthn.BeginDiscoverableLogin()
@@ -326,8 +337,9 @@ func (s *IdentityService) beginSyncKey(w http.ResponseWriter, r *http.Request) {
 		utils.ServerError(w, err)
 		return
 	}
-	if err := s.beginCeremony(r.Context(), sessionData, model.Ceremony{SyncKeyName: name}); err != nil {
-		utils.ServerError(w, err)
+	ceremonyBeginning := s.beginCeremony(r.Context(), sessionData, model.Ceremony{SyncKeyName: nameRes.MustGet()})
+	if ceremonyBeginning.IsError() {
+		utils.ServerError(w, ceremonyBeginning.Error())
 		return
 	}
 	utils.WriteJSON(w, http.StatusOK, assertion)
@@ -342,26 +354,27 @@ func (s *IdentityService) finishSyncKey(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "body must be a PublicKeyCredential", http.StatusBadRequest)
 		return
 	}
-	ceremony, sessionData, err := s.takeCeremony(r.Context(), parsed.Response.CollectedClientData.Challenge)
-	if err != nil {
-		ceremonyErrorAs(w, err, http.StatusForbidden)
+	ceremonyRes := s.takeCeremony(r.Context(), parsed.Response.CollectedClientData.Challenge)
+	if ceremonyRes.IsError() {
+		ceremonyError(w, ceremonyRes.Error(), http.StatusForbidden)
 		return
 	}
+	ceremony := ceremonyRes.MustGet()
 	if ceremony.SyncKeyName == "" {
 		http.Error(w, "that challenge was not for creating a Sync Key", http.StatusBadRequest)
 		return
 	}
 	// 403, not 401: this is under /api/, where the web app takes a 401 for a
 	// lost Session and signs the Owner out.
-	if !s.checkPasskeyAs(w, r, parsed, sessionData, http.StatusForbidden) {
+	if !s.checkPasskeyAs(w, r, parsed, ceremony.state, http.StatusForbidden) {
 		return
 	}
-	created, err := s.syncKeys.create(r.Context(), ceremony.SyncKeyName)
-	if err != nil {
-		utils.ServerError(w, err)
+	creation := s.syncKeys.create(r.Context(), ceremony.SyncKeyName)
+	if creation.IsError() {
+		utils.ServerError(w, creation.Error())
 		return
 	}
-	utils.WriteJSON(w, http.StatusCreated, created)
+	utils.WriteJSON(w, http.StatusCreated, creation.MustGet())
 }
 
 // checkPasskey checks the Passkey's answer to a sign-in or approval ceremony
@@ -409,14 +422,14 @@ func (s *IdentityService) checkPasskeyAs(
 	// Saved only if unchanged since it was read: of two sign-ins checked
 	// against the same sign count, only the first counts, and a Passkey
 	// deleted meanwhile can't sign in.
-	err = s.passkeys.Update(r.Context(), passkey.ID, passkey.Credential, stored)
-	if errors.Is(err, utils.ErrNotFound) {
-		log.Printf("passkey refused: passkey %x was deleted or used again meanwhile", passkey.ID)
-		http.Error(w, signInRefused, refused)
-		return false
-	}
-	if err != nil {
-		utils.ServerError(w, err)
+	updateRes := s.passkeys.Update(r.Context(), passkey.ID, passkey.Credential, stored)
+	if updateRes.IsError() {
+		if errors.Is(updateRes.Error(), utils.ErrNotFound) {
+			log.Printf("passkey refused: passkey %x was deleted or used again meanwhile", passkey.ID)
+			http.Error(w, signInRefused, refused)
+		} else {
+			utils.ServerError(w, updateRes.Error())
+		}
 		return false
 	}
 	return true
@@ -426,42 +439,42 @@ func (s *IdentityService) checkPasskeyAs(
 // Passkey as it was stored in found.
 func (s *IdentityService) findOwner(ctx context.Context, found *model.Passkey) webauthn.DiscoverableUserHandler {
 	return func(rawID, userHandle []byte) (webauthn.User, error) {
-		passkey, err := s.passkeys.Find(ctx, rawID)
-		if err != nil {
-			return nil, err
+		passkey := s.passkeys.FindByID(ctx, rawID)
+		if passkey.IsError() {
+			return nil, passkey.Error()
 		}
-		*found = passkey
-		credential, err := credentialOf(passkey)
-		if err != nil {
-			return nil, err
+		*found = passkey.MustGet()
+		credential := credentialOf(passkey.MustGet())
+		if credential.IsError() {
+			return nil, credential.Error()
 		}
-		return owner{credentials: []webauthn.Credential{credential}}, nil
+		return owner{credentials: []webauthn.Credential{credential.MustGet()}}, nil
 	}
 }
 
 // loadOwner returns the Owner with all their Passkeys.
-func (s *IdentityService) loadOwner(ctx context.Context) (owner, error) {
-	passkeys, err := s.passkeys.List(ctx)
-	if err != nil {
-		return owner{}, err
+func (s *IdentityService) loadOwner(ctx context.Context) mo.Result[owner] {
+	passkeys := s.passkeys.List(ctx)
+	if passkeys.IsError() {
+		return mo.Err[owner](passkeys.Error())
 	}
 	var o owner
-	for _, passkey := range passkeys {
-		credential, err := credentialOf(passkey)
-		if err != nil {
-			return owner{}, err
+	for _, passkey := range passkeys.MustGet() {
+		credential := credentialOf(passkey)
+		if credential.IsError() {
+			return mo.Err[owner](credential.Error())
 		}
-		o.credentials = append(o.credentials, credential)
+		o.credentials = append(o.credentials, credential.MustGet())
 	}
-	return o, nil
+	return mo.Ok(o)
 }
 
-func credentialOf(passkey model.Passkey) (webauthn.Credential, error) {
+func credentialOf(passkey model.Passkey) mo.Result[webauthn.Credential] {
 	var credential webauthn.Credential
 	if err := json.Unmarshal(passkey.Credential, &credential); err != nil {
-		return credential, fmt.Errorf("passkey %x: %w", passkey.ID, err)
+		return mo.Errf[webauthn.Credential]("passkey %x: %w", passkey.ID, err)
 	}
-	return credential, nil
+	return mo.Ok(credential)
 }
 
 func enrollmentCodeError(w http.ResponseWriter, err error) {
@@ -476,10 +489,10 @@ func enrollmentCodeError(w http.ResponseWriter, err error) {
 // finish request, with what the ceremony is for set in purpose: the
 // Enrollment Code of a registration, the pending request of an approval, the
 // name of a Sync Key creation, or none of them for a sign-in.
-func (s *IdentityService) beginCeremony(ctx context.Context, sessionData *webauthn.SessionData, purpose model.Ceremony) error {
+func (s *IdentityService) beginCeremony(ctx context.Context, sessionData *webauthn.SessionData, purpose model.Ceremony) mo.Result[bool] {
 	stored, err := json.Marshal(sessionData)
 	if err != nil {
-		return err
+		return mo.Err[bool](err)
 	}
 	purpose.Challenge = sessionData.Challenge
 	purpose.SessionData = stored
@@ -487,41 +500,33 @@ func (s *IdentityService) beginCeremony(ctx context.Context, sessionData *webaut
 	return s.ceremonies.Insert(ctx, purpose)
 }
 
-// errNoCeremony means a finish request has no begun, unfinished ceremony.
-var errNoCeremony = errors.New("no ceremony")
+// begunCeremony is a ceremony with go-webauthn's state decoded.
+type begunCeremony struct {
+	model.Ceremony
+	state webauthn.SessionData
+}
 
 // takeCeremony ends the ceremony with this challenge, so it can finish only once.
-func (s *IdentityService) takeCeremony(ctx context.Context, challenge string) (model.Ceremony, webauthn.SessionData, error) {
-	var sessionData webauthn.SessionData
-	ceremony, err := s.ceremonies.Take(ctx, challenge, s.now())
-	if errors.Is(err, utils.ErrNotFound) {
-		return ceremony, sessionData, errNoCeremony
+func (s *IdentityService) takeCeremony(ctx context.Context, challenge string) mo.Result[begunCeremony] {
+	ceremony := s.ceremonies.Take(ctx, challenge, s.now())
+	if errors.Is(ceremony.Error(), utils.ErrNotFound) {
+		return mo.Err[begunCeremony](utils.ErrNoCeremony)
 	}
-	if err != nil {
-		return ceremony, sessionData, err
+	if ceremony.IsError() {
+		return mo.Err[begunCeremony](ceremony.Error())
 	}
-	if err := json.Unmarshal(ceremony.SessionData, &sessionData); err != nil {
-		return ceremony, sessionData, fmt.Errorf("ceremony %s: %w", challenge, err)
+	begun := begunCeremony{Ceremony: ceremony.MustGet()}
+	if err := json.Unmarshal(begun.SessionData, &begun.state); err != nil {
+		return mo.Errf[begunCeremony]("ceremony %s: %w", challenge, err)
 	}
-	return ceremony, sessionData, nil
+	return mo.Ok(begun)
 }
 
-func ceremonyError(w http.ResponseWriter, err error) {
-	ceremonyErrorAs(w, err, http.StatusUnauthorized)
-}
-
-// ceremonyErrorAs is ceremonyError answering a missing ceremony with status.
-func ceremonyErrorAs(w http.ResponseWriter, err error, status int) {
-	if errors.Is(err, errNoCeremony) {
+// ceremonyError answers a missing ceremony with status.
+func ceremonyError(w http.ResponseWriter, err error, status int) {
+	if errors.Is(err, utils.ErrNoCeremony) {
 		http.Error(w, "that challenge is unknown, used or expired; start again", status)
 		return
 	}
 	utils.ServerError(w, err)
-}
-
-// sha256Of hashes a secret (an Enrollment Code, a Session token or a Sync Key)
-// for storing.
-func sha256Of(s string) []byte {
-	h := sha256.Sum256([]byte(s))
-	return h[:]
 }

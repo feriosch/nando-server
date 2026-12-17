@@ -7,11 +7,12 @@ import (
 	"net/http"
 	"time"
 
-	// The Owner Time Zone mustn't depend on the image having a zoneinfo database.
+	// The Owner Time Zone mustn't depend on the image having a zone info database.
 	_ "time/tzdata"
 
 	"github.com/feriosch/nando-server/internal/core/model"
 	"github.com/feriosch/nando-server/internal/core/utils"
+	"github.com/samber/mo"
 )
 
 // SettingsService handles requests about the Owner's settings, and answers
@@ -33,16 +34,20 @@ func (s *SettingsService) Routes(mux *http.ServeMux) {
 }
 
 // Settings returns the saved settings, or the defaults if none were saved.
-func (s *SettingsService) Settings(ctx context.Context) (model.Settings, error) {
-	settings, err := s.settings.Find(ctx)
-	if errors.Is(err, utils.ErrNotFound) {
-		return model.DefaultSettings, nil
+func (s *SettingsService) Settings(ctx context.Context) mo.Result[model.Settings] {
+	settingsRes := s.settings.Find(ctx)
+	if settingsRes.IsError() {
+		if errors.Is(settingsRes.Error(), utils.ErrNotFound) {
+			return mo.Ok(model.DefaultSettings)
+		}
+		return mo.Err[model.Settings](settingsRes.Error())
 	}
-	if err == nil && settings.GmailDigest.Time == "" {
+	settings := settingsRes.MustGet()
+	if settings.GmailDigest.Time == "" {
 		// Saved before the Gmail Digest existed: it is off, at its default time.
 		settings.GmailDigest = model.DefaultSettings.GmailDigest
 	}
-	return settings, err
+	return mo.Ok(settings)
 }
 
 func toSettingsJSON(settings model.Settings) model.SettingsJSON {
@@ -61,29 +66,29 @@ func toSettingsJSON(settings model.Settings) model.SettingsJSON {
 }
 
 func (s *SettingsService) getSettings(w http.ResponseWriter, r *http.Request) {
-	settings, err := s.Settings(r.Context())
-	if err != nil {
-		utils.ServerError(w, err)
+	settings := s.Settings(r.Context())
+	if settings.IsError() {
+		utils.ServerError(w, settings.Error())
 		return
 	}
-	utils.WriteJSON(w, http.StatusOK, toSettingsJSON(settings))
+	utils.WriteJSON(w, http.StatusOK, toSettingsJSON(settings.MustGet()))
 }
 
 // fromSettingsJSON turns the settings the API was sent into Settings, or
 // explains what's wrong with them. saved gives what j leaves out: the Gmail
 // Digest, which a web app that doesn't know it yet doesn't send.
-func fromSettingsJSON(j model.SettingsJSON, saved model.Settings) (model.Settings, error) {
+func fromSettingsJSON(j model.SettingsJSON, saved model.Settings) mo.Result[model.Settings] {
 	// "" and "Local" load too, as UTC and the server's own zone.
 	if _, err := time.LoadLocation(j.TimeZone); err != nil || j.TimeZone == "" || j.TimeZone == "Local" {
-		return model.Settings{}, errors.New("timeZone must be an IANA time zone such as Asia/Tokyo")
+		return mo.Errf[model.Settings]("timeZone must be an IANA time zone such as Asia/Tokyo")
 	}
 	if j.HeightCm != nil && (*j.HeightCm < 1 || *j.HeightCm > 300) {
-		return model.Settings{}, errors.New("heightCm must be a whole number of cm from 1 to 300, or null")
+		return mo.Errf[model.Settings]("heightCm must be a whole number of cm from 1 to 300, or null")
 	}
 	digest := saved.GmailDigest
 	if j.GmailDigest != nil {
 		if !utils.IsHalfHour(j.GmailDigest.Time) {
-			return model.Settings{}, errors.New("gmailDigest.time must be HH:MM on the hour or half hour")
+			return mo.Errf[model.Settings]("gmailDigest.time must be HH:MM on the hour or half hour")
 		}
 		digest = model.GmailDigest{Enabled: j.GmailDigest.Enabled, Time: j.GmailDigest.Time}
 	}
@@ -94,7 +99,7 @@ func fromSettingsJSON(j model.SettingsJSON, saved model.Settings) (model.Setting
 	if j.HeightCm != nil {
 		settings.HeightCm = *j.HeightCm
 	}
-	return settings, nil
+	return mo.Ok(settings)
 }
 
 // putSettings replaces all of the settings, keeping the saved Gmail Digest
@@ -105,37 +110,42 @@ func (s *SettingsService) putSettings(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "the body isn't settings", http.StatusBadRequest)
 		return
 	}
-	saved, err := s.Settings(r.Context())
-	if err != nil {
-		utils.ServerError(w, err)
+	savedRes := s.Settings(r.Context())
+	if savedRes.IsError() {
+		utils.ServerError(w, savedRes.Error())
 		return
 	}
-	settings, err := fromSettingsJSON(j, saved)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	settingsRes := fromSettingsJSON(j, savedRes.MustGet())
+	if settingsRes.IsError() {
+		http.Error(w, settingsRes.Error().Error(), http.StatusBadRequest)
 		return
 	}
-	if err := s.settings.Save(r.Context(), settings); err != nil {
-		utils.ServerError(w, err)
+	saveRes := s.settings.Save(r.Context(), settingsRes.MustGet())
+	if saveRes.IsError() {
+		utils.ServerError(w, saveRes.Error())
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // OwnerTimeZone is the time zone all of Nando's dates and clock times are in.
-func (s *SettingsService) OwnerTimeZone(ctx context.Context) (*time.Location, error) {
-	settings, err := s.Settings(ctx)
-	if err != nil {
-		return nil, err
+func (s *SettingsService) OwnerTimeZone(ctx context.Context) mo.Result[*time.Location] {
+	settings := s.Settings(ctx)
+	if settings.IsError() {
+		return mo.Err[*time.Location](settings.Error())
 	}
-	return time.LoadLocation(settings.TimeZone)
+	timezone, err := time.LoadLocation(settings.MustGet().TimeZone)
+	if err != nil {
+		return mo.Err[*time.Location](err)
+	}
+	return mo.Ok(timezone)
 }
 
 // Today is the current Day in the Owner Time Zone.
-func (s *SettingsService) Today(ctx context.Context) (model.Day, error) {
-	loc, err := s.OwnerTimeZone(ctx)
-	if err != nil {
-		return "", err
+func (s *SettingsService) Today(ctx context.Context) mo.Result[model.Day] {
+	timezone := s.OwnerTimeZone(ctx)
+	if timezone.IsError() {
+		return mo.Err[model.Day](timezone.Error())
 	}
-	return model.DayOf(s.now(), loc), nil
+	return mo.Ok(model.DayOf(s.now(), timezone.MustGet()))
 }

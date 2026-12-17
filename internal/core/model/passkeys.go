@@ -3,32 +3,27 @@ package model
 import (
 	"context"
 	"time"
+
+	"github.com/samber/mo"
 )
 
-// Passkey is one of the Owner's Passkeys. The server holds only its public key.
 type Passkey struct {
-	ID []byte `bson:"_id"`
-	// Credential is go-webauthn's Credential as JSON.
-	Credential []byte    `bson:"credential"`
+	ID         []byte    `bson:"_id"`
+	Credential []byte    `bson:"credential"` // go-webauthn's, as JSON
 	CreatedAt  time.Time `bson:"createdAt"`
 }
 
-// PasskeysRepository reads and writes the passkeys collection.
 type PasskeysRepository interface {
-	Insert(ctx context.Context, passkey Passkey) error
-	Find(ctx context.Context, id []byte) (Passkey, error)
-	// List returns every Passkey, oldest first.
-	List(ctx context.Context) ([]Passkey, error)
-	// Update replaces the Credential of the Passkey with this id, but only if
-	// it is still old. It returns utils.ErrNotFound if the Passkey is gone or
-	// its Credential changed since it was read.
-	Update(ctx context.Context, id []byte, old, credential []byte) error
-	Delete(ctx context.Context, id []byte) error
+	Insert(ctx context.Context, passkey Passkey) mo.Result[bool]
+	FindByID(ctx context.Context, id []byte) mo.Result[Passkey]
+	// List is oldest first.
+	List(ctx context.Context) mo.Result[[]Passkey]
+	// Update returns utils.ErrNotFound if the Credential isn't old anymore.
+	Update(ctx context.Context, id []byte, old, credential []byte) mo.Result[bool]
+	Delete(ctx context.Context, id []byte) mo.Result[bool]
 }
 
-// PasskeyJSON is a Passkey as the API lists it. ID is base64url, as the
-// Passkey's path takes it.
 type PasskeyJSON struct {
-	ID        string    `json:"id"`
+	ID        string    `json:"id"` // base64url
 	CreatedAt time.Time `json:"createdAt"`
 }

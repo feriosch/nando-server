@@ -11,6 +11,15 @@ import (
 // nothing to return, including when what was asked for has expired.
 var ErrNotFound = errors.New("not found")
 
+// ErrNoCeremony means a finish request has no begun, unfinished ceremony.
+var ErrNoCeremony = errors.New("no ceremony")
+
+// ErrNoRequest means a pending request is unknown, already answered or expired.
+var ErrNoRequest = errors.New("no pending request")
+
+// ErrUnreadablePDF is a PDF poppler can't read, such as a broken one.
+var ErrUnreadablePDF = errors.New("the PDF can't be read")
+
 // NotFound turns the driver's "no documents" into ErrNotFound, and returns
 // any other err as it is.
 func NotFound(err error) error {

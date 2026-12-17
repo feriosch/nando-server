@@ -1,12 +1,12 @@
-package service
+package utils
 
 import (
 	"bytes"
-	"fmt"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/samber/mo"
 	"golang.org/x/text/encoding/japanese"
 	"golang.org/x/text/encoding/unicode"
 )
@@ -20,12 +20,8 @@ const maxLinesRead = 300
 // line that would pass it, though it always answers at least one line.
 const maxCSVBytes = 100_000
 
-// pdfSignatureWithin is how far into a file a PDF's signature may start: the
-// PDF spec, and poppler, allow bytes before it.
-const pdfSignatureWithin = 1024
-
-// csvAnswerJSON is what messenger_get_file answers about a CSV.
-type csvAnswerJSON struct {
+// CSVAnswerJSON is what messenger_get_file answers about a CSV.
+type CSVAnswerJSON struct {
 	// Encoding is what the file was written in: utf-8, or shift_jis, as
 	// Japanese banks write their CSVs. The text is always UTF-8.
 	Encoding  string `json:"encoding"`
@@ -36,75 +32,81 @@ type csvAnswerJSON struct {
 	Text string `json:"text"`
 }
 
-// isPDF tells a PDF from the other files Nando keeps, which are CSVs, by the
-// signature a PDF starts with, within its first pdfSignatureWithin bytes.
-func isPDF(data []byte) bool {
-	return bytes.Contains(data[:min(len(data), pdfSignatureWithin)], []byte("%PDF-"))
-}
-
-// readCSV answers the lines of the CSV in data that lines asks for, such as
+// ReadCSV answers the lines of the CSV in data that lines asks for, such as
 // "301-600", or the first ones when it is empty.
-func readCSV(data []byte, lines string) (csvAnswerJSON, error) {
-	text, encoding, err := csvText(data)
-	if err != nil {
-		return csvAnswerJSON{}, err
+func ReadCSV(data []byte, lines string) mo.Result[CSVAnswerJSON] {
+	decodedRes := csvText(data)
+	if decodedRes.IsError() {
+		return mo.Err[CSVAnswerJSON](decodedRes.Error())
 	}
-	text = strings.TrimRight(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	decoded := decodedRes.MustGet()
+	text := strings.TrimRight(strings.ReplaceAll(decoded.text, "\r\n", "\n"), "\n")
 	all := strings.Split(text, "\n")
 	if text == "" {
 		all = nil
 	}
-	first, last, err := lineRange(lines, len(all))
-	if err != nil {
-		return csvAnswerJSON{}, err
+	spanRes := lineRange(lines, len(all))
+	if spanRes.IsError() {
+		return mo.Err[CSVAnswerJSON](spanRes.Error())
 	}
-	answer := csvAnswerJSON{Encoding: encoding, LineCount: len(all), FromLine: first, ToLine: last}
+	span := spanRes.MustGet()
+	answer := CSVAnswerJSON{Encoding: decoded.encoding, LineCount: len(all), FromLine: span.first, ToLine: span.last}
 	if len(all) == 0 {
-		return answer, nil
+		return mo.Ok(answer)
 	}
 	size := 0
-	for i := first; i <= last; i++ {
+	for i := span.first; i <= span.last; i++ {
 		size += len(all[i-1]) + 1
-		if size > maxCSVBytes && i > first {
+		if size > maxCSVBytes && i > span.first {
 			answer.ToLine = i - 1
 			break
 		}
 	}
-	answer.Text = strings.Join(all[first-1:answer.ToLine], "\n")
-	return answer, nil
+	answer.Text = strings.Join(all[span.first-1:answer.ToLine], "\n")
+	return mo.Ok(answer)
+}
+
+// decodedCSV is a CSV as UTF-8 text, and the encoding it was in.
+type decodedCSV struct {
+	text, encoding string
 }
 
 // csvText is data as UTF-8 text, without a BOM, and the encoding it was in:
 // UTF-16 when it starts with a UTF-16 BOM, as Excel's "Unicode text" does,
 // UTF-8 when it is valid UTF-8, else Shift_JIS (Windows-31J).
-func csvText(data []byte) (text, encoding string, err error) {
+func csvText(data []byte) mo.Result[decodedCSV] {
 	if bytes.HasPrefix(data, []byte{0xFF, 0xFE}) || bytes.HasPrefix(data, []byte{0xFE, 0xFF}) {
 		decoded, err := unicode.UTF16(unicode.LittleEndian, unicode.ExpectBOM).NewDecoder().Bytes(data)
 		if err != nil || bytes.ContainsRune(decoded, utf8.RuneError) {
-			return "", "", fmt.Errorf("the file can't be read: it isn't valid UTF-16 text")
+			return mo.Errf[decodedCSV]("the file can't be read: it isn't valid UTF-16 text")
 		}
-		return string(decoded), "utf-16", nil
+		return mo.Ok(decodedCSV{text: string(decoded), encoding: "utf-16"})
 	}
 	if bytes.IndexByte(data, 0) >= 0 {
-		return "", "", fmt.Errorf("the file can't be read: it isn't a CSV or a PDF")
+		return mo.Errf[decodedCSV]("the file can't be read: it isn't a CSV or a PDF")
 	}
 	if utf8.Valid(data) {
-		return strings.TrimPrefix(string(data), "\uFEFF"), "utf-8", nil
+		return mo.Ok(decodedCSV{text: strings.TrimPrefix(string(data), "\uFEFF"), encoding: "utf-8"})
 	}
 	decoded, err := japanese.ShiftJIS.NewDecoder().Bytes(data)
 	if err != nil || bytes.ContainsRune(decoded, utf8.RuneError) {
-		return "", "", fmt.Errorf("the file can't be read: it is neither UTF-8 nor Shift_JIS text")
+		return mo.Errf[decodedCSV]("the file can't be read: it is neither UTF-8 nor Shift_JIS text")
 	}
-	return string(decoded), "shift_jis", nil
+	return mo.Ok(decodedCSV{text: string(decoded), encoding: "shift_jis"})
+}
+
+// lineSpan is a range of lines, both included.
+type lineSpan struct {
+	first, last int
 }
 
 // lineRange is the lines of a CSV of count lines that lines asks for, such as
 // "301-600", or the first ones when it is empty: never more than
 // maxLinesRead, so a longer range is cut short. An empty CSV has no lines to
 // ask for, and answers none.
-func lineRange(lines string, count int) (first, last int, err error) {
+func lineRange(lines string, count int) mo.Result[lineSpan] {
 	lines = strings.TrimSpace(lines)
-	first, last = 1, count
+	first, last := 1, count
 	if lines != "" {
 		from, to, isRange := strings.Cut(lines, "-")
 		if !isRange {
@@ -114,14 +116,14 @@ func lineRange(lines string, count int) (first, last int, err error) {
 		first, errFrom = strconv.Atoi(strings.TrimSpace(from))
 		last, errTo = strconv.Atoi(strings.TrimSpace(to))
 		if errFrom != nil || errTo != nil {
-			return 0, 0, fmt.Errorf("lines %q isn't a line or a range of lines, such as 3 or 301-600", lines)
+			return mo.Errf[lineSpan]("lines %q isn't a line or a range of lines, such as 3 or 301-600", lines)
 		}
 		if first < 1 || first > last || last > count {
-			return 0, 0, fmt.Errorf("lines %q isn't in the CSV, which has %d lines", lines, count)
+			return mo.Errf[lineSpan]("lines %q isn't in the CSV, which has %d lines", lines, count)
 		}
 	}
 	if count == 0 {
-		return 0, 0, nil
+		return mo.Ok(lineSpan{})
 	}
-	return first, min(last, first+maxLinesRead-1), nil
+	return mo.Ok(lineSpan{first: first, last: min(last, first+maxLinesRead-1)})
 }

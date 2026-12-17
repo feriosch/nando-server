@@ -128,7 +128,7 @@ func signedInBrowserWith(t *testing.T, change func(*travel.Config)) (*nando, *br
 	t.Helper()
 	n := newNandoWith(t, change)
 	phone := &browser{nando: n, passkey: testpasskey.New()}
-	code, err := n.core.IssueEnrollmentCode(context.Background())
+	code, err := n.core.IssueEnrollmentCode(context.Background()).Get()
 	if err != nil {
 		t.Fatalf("IssueEnrollmentCode: %v", err)
 	}

@@ -133,7 +133,7 @@ func signedInBrowser(t *testing.T, now time.Time) (*nando, *browser) {
 	t.Helper()
 	n := newNando(t)
 	phone := &browser{nando: n}
-	code, err := n.core.IssueEnrollmentCode(context.Background())
+	code, err := n.core.IssueEnrollmentCode(context.Background()).Get()
 	if err != nil {
 		t.Fatalf("IssueEnrollmentCode: %v", err)
 	}
