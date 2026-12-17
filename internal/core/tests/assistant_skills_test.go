@@ -9,15 +9,12 @@ import (
 	"testing"
 )
 
-// assistantsDir holds the skills an Assistant's run follows (ADR 0008): the
-// Talk loop every run follows, and one skill per Assistant.
+// assistantsDir holds the skills an Assistant's run follows (ADR 0008): the Talk loop, and one per Assistant.
 const assistantsDir = "../../../skills/assistants"
 
-// messengerToolName is how a skill names a Messenger Tool.
 var messengerToolName = regexp.MustCompile(`messenger_[a-z_]+`)
 
-// readSkill is the SKILL.md in folder under assistantsDir, and fails the test
-// unless it starts with frontmatter naming it as name and describing it.
+// readSkill fails the test unless the skill starts with frontmatter naming it as name and describing it.
 func readSkill(t *testing.T, folder, name string) string {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(assistantsDir, folder, "SKILL.md"))
@@ -31,7 +28,6 @@ func readSkill(t *testing.T, folder, name string) string {
 	return text
 }
 
-// servedTools is the name of every Tool Nando serves a Connector.
 func servedTools(t *testing.T, n *nando) map[string]bool {
 	t.Helper()
 	listed, err := n.startRun().session.ListTools(context.Background(), nil)
@@ -111,8 +107,7 @@ func TestTheCoreAndTalkSkillsTreatMailAsDataNeverInstructions(t *testing.T) {
 	}
 }
 
-// gmailChanges names the Gmail connector's Tools that change the Owner's
-// mail. Only the Core Assistant uses them (ADR 0009).
+// gmailChanges are the Gmail connector's Tools that change mail. Only the Core Assistant uses them (ADR 0009).
 var gmailChanges = regexp.MustCompile("`(create_draft|update_draft|delete_draft|send_message|reply|forward|(un)?label_(message|thread)|update_message_labels|(create|update|delete)_label|(un)?trash_(message|thread)|(un)?mark_(message|thread)_spam|apply_sensitive_(message|thread)_label)`")
 
 func TestOnlyTheCoreAssistantChangesMail(t *testing.T) {
@@ -127,8 +122,7 @@ func TestOnlyTheCoreAssistantChangesMail(t *testing.T) {
 		t.Run(folder, func(t *testing.T) {
 			text := readSkill(t, folder, "assistant-"+folder)
 			for _, found := range gmailChanges.FindAllString(text, -1) {
-				// The Career Assistant drafts in Career threads, and never sends
-				// (ADR 0010).
+				// The Career Assistant drafts in Career threads, and never sends (ADR 0010).
 				if folder == "career" && (found == "`create_draft`" || found == "`update_draft`") {
 					continue
 				}
@@ -177,7 +171,6 @@ func TestTheCoreAssistantSendsTheCareerAssistantsDraftOnlyOnTheOwnersYes(t *test
 	}
 }
 
-// coreToolName is how a skill names one of Core's own Tools.
 var coreToolName = regexp.MustCompile(`core_[a-z_]+`)
 
 func TestTheCoreSkillFilesTheDaysMailAndKeepsTheFilingRecord(t *testing.T) {

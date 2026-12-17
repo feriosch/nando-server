@@ -16,7 +16,6 @@ import (
 	"github.com/feriosch/nando-server/internal/core/model"
 )
 
-// testTools is a Module's Tool provider, as a test Module supplies one.
 type testTools struct{}
 
 func (testTools) ToolsDescription() string {
@@ -52,23 +51,18 @@ func (testTools) Tools() []model.Tool {
 	}
 }
 
-// connectorTokens has the Owner approve claude with a Passkey and returns the
-// tokens it exchanges its code for.
 func connectorTokens(t *testing.T, n *nando) tokenJSON {
 	t.Helper()
 	_, tokens := connectorWithTokens(t, n)
 	return tokens
 }
 
-// connectorWithTokens has the Owner approve claude with a Passkey and returns
-// its registration and the tokens it exchanges its code for.
 func connectorWithTokens(t *testing.T, n *nando) (clientJSON, tokenJSON) {
 	t.Helper()
 	client, code := approvedConnector(t, n)
 	return client, tokensIn(t, n.token(codeExchange(client, code, verifier)))
 }
 
-// bearer sends every request with a Connector's access token.
 type bearer struct{ token string }
 
 func (b bearer) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -77,8 +71,7 @@ func (b bearer) RoundTrip(req *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(req)
 }
 
-// connectMCP connects to /mcp with accessToken over real HTTP, as the Claude
-// app does, using the official MCP client.
+// connectMCP uses the official MCP client over real HTTP, as the Claude app does.
 func (n *nando) connectMCP(accessToken string) (*mcp.ClientSession, error) {
 	n.t.Helper()
 	srv := httptest.NewServer(n.handler)
@@ -95,7 +88,6 @@ func (n *nando) connectMCP(accessToken string) (*mcp.ClientSession, error) {
 	return session, err
 }
 
-// mustConnectMCP connects to /mcp with accessToken, or fails the test.
 func (n *nando) mustConnectMCP(accessToken string) *mcp.ClientSession {
 	n.t.Helper()
 	session, err := n.connectMCP(accessToken)
@@ -105,8 +97,7 @@ func (n *nando) mustConnectMCP(accessToken string) *mcp.ClientSession {
 	return session
 }
 
-// mcpWithToken posts an MCP tools/list to /mcp with accessToken, returning the
-// raw response.
+// mcpWithToken posts a tools/list and returns the raw response.
 func (n *nando) mcpWithToken(accessToken string) *httptest.ResponseRecorder {
 	n.t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
@@ -224,10 +215,6 @@ func TestAnUnknownTokenIsUnauthorized(t *testing.T) {
 	}
 }
 
-// TestAConnectorGoesFromRegistrationToRemoval is the whole life of a
-// Connector: it registers, the Owner approves it with a Passkey, it
-// exchanges its code with PKCE, lists and calls a Tool, refreshes its
-// tokens, and is removed.
 func TestAConnectorGoesFromRegistrationToRemoval(t *testing.T) {
 	n := newNando(t)
 	n.core.AddToolProvider(testTools{})
@@ -317,14 +304,12 @@ func TestTheBearerSchemeIgnoresCase(t *testing.T) {
 	}
 }
 
-// toolsOf is a Tool provider of exactly tools.
 type toolsOf []model.Tool
 
 func (p toolsOf) Tools() []model.Tool { return p }
 
 func (p toolsOf) ToolsDescription() string { return "use a test's Tools" }
 
-// workoutTools is a second test Module's Tool provider, with one Tool.
 type workoutTools struct{}
 
 func (workoutTools) ToolsDescription() string { return "log your workouts" }
@@ -338,7 +323,7 @@ func (workoutTools) Tools() []model.Tool {
 	}}
 }
 
-// addingPanics reports whether adding p as a Tool provider panics, and with what.
+// addingPanics returns what adding p panics with, or nil.
 func addingPanics(n *nando, p model.ToolProvider) (panicked any) {
 	defer func() { panicked = recover() }()
 	n.core.AddToolProvider(p)
@@ -370,7 +355,6 @@ func TestAToolProviderWithABadToolIsRefusedAtStartup(t *testing.T) {
 	}
 }
 
-// describedAs is provider p with its Tools described as description.
 type describedAs struct {
 	model.ToolProvider
 	description string

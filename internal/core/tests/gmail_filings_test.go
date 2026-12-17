@@ -9,13 +9,11 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// labelJSON is a Gmail label as a Filing Record names it.
 type labelJSON struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 }
 
-// filingJSON is one entry of the Filing Record, as the Tools answer it.
 type filingJSON struct {
 	ID       string      `json:"id"`
 	Day      string      `json:"day"`
@@ -34,8 +32,7 @@ type filingsJSON struct {
 	More    bool         `json:"more"`
 }
 
-// filingNando is Nando with the Core Assistant's bot, at 09:00 on
-// 2026-11-22 in the Owner Time Zone (Asia/Tokyo).
+// filingNando has the Core Assistant's bot, at 09:00 on 2026-11-22 in Tokyo.
 func filingNando(t *testing.T) (*nando, *run) {
 	t.Helper()
 	n, _, _ := messengerNandoWithTrigger(t)
@@ -43,7 +40,7 @@ func filingNando(t *testing.T) (*nando, *run) {
 	return n, n.startRun()
 }
 
-// uberEats is a filing entry: an Uber Eats receipt, filed and archived.
+// uberEats is a receipt, filed and archived.
 func uberEats() map[string]any {
 	return map[string]any{
 		"threadId": "19a1",
@@ -55,7 +52,7 @@ func uberEats() map[string]any {
 	}
 }
 
-// landlord is a filing entry: the landlord's rent notice, starred.
+// landlord is a rent notice, starred.
 func landlord() map[string]any {
 	return map[string]any{
 		"threadId": "19b2",
@@ -77,7 +74,7 @@ func (r *run) listFilings(args map[string]any) filingsJSON {
 	return callAs[filingsJSON](r, "core_list_gmail_filings", args)
 }
 
-// withoutIDs is filings with their IDs blanked, which Nando chooses.
+// withoutIDs blanks the IDs, which Nando chooses.
 func withoutIDs(filings []filingJSON) []filingJSON {
 	out := []filingJSON{}
 	for _, f := range filings {
@@ -116,7 +113,6 @@ func TestARunRecordsWhatItFiledAndListsTheDay(t *testing.T) {
 	}
 }
 
-// threadsOf is the thread IDs of filings, in order.
 func threadsOf(filings []filingJSON) []string {
 	ids := []string{}
 	for _, f := range filings {

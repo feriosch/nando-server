@@ -2,7 +2,9 @@ package repository
 
 import (
 	"context"
+	"errors"
 
+	"github.com/samber/mo"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -11,40 +13,42 @@ import (
 	"github.com/feriosch/nando-server/internal/core/utils"
 )
 
-// settingsID is the _id of the only settings document.
 const settingsID = "settings"
 
-// NewSettings returns the SettingsRepository over the settings collection in db.
 func NewSettings(db *mongo.Database) model.SettingsRepository {
 	return settings{collection: db.Collection("settings")}
 }
 
-// settings is the settings collection.
 type settings struct {
 	collection *mongo.Collection
 }
 
-// stored is the settings document as it may be stored: the Gmail Digest was
-// first saved as mailDigest (#150), before it was renamed (#157).
+// stored also reads the Gmail Digest under its first name, mailDigest (#150, #157).
 type stored struct {
 	model.Settings `bson:",inline"`
-	MailDigest     *model.GmailDigest `bson:"mailDigest,omitempty"`
+	MailDigest     mo.Option[model.GmailDigest] `bson:"mailDigest,omitempty"`
 }
 
-func (r settings) Find(ctx context.Context) (model.Settings, error) {
+func (r settings) Find(ctx context.Context) mo.Result[model.Settings] {
 	var s stored
-	if err := r.collection.FindOne(ctx, bson.D{{Key: "_id", Value: settingsID}}).Decode(&s); err != nil {
-		return model.Settings{}, utils.NotFound(err)
+	err := r.collection.FindOne(ctx, bson.D{{Key: "_id", Value: settingsID}}).Decode(&s)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return mo.Err[model.Settings](utils.ErrNotFound)
 	}
-	if s.GmailDigest.Time == "" && s.MailDigest != nil {
-		// Saved under its old name; Save replaces the document, so the next
-		// save stores it under the new one.
-		s.GmailDigest = *s.MailDigest
+	if err != nil {
+		return mo.Err[model.Settings](err)
 	}
-	return s.Settings, nil
+	if digest, ok := s.MailDigest.Get(); ok && s.GmailDigest.Time == "" {
+		// The next save stores it under the new name.
+		s.GmailDigest = digest
+	}
+	return mo.Ok(s.Settings)
 }
 
-func (r settings) Save(ctx context.Context, s model.Settings) error {
-	_, err := r.collection.ReplaceOne(ctx, bson.D{{Key: "_id", Value: settingsID}}, s, options.Replace().SetUpsert(true))
-	return err
+func (r settings) Save(ctx context.Context, s model.Settings) mo.Result[bool] {
+	res, err := r.collection.ReplaceOne(ctx, bson.D{{Key: "_id", Value: settingsID}}, s, options.Replace().SetUpsert(true))
+	if err != nil {
+		return mo.Err[bool](err)
+	}
+	return mo.Ok(res.Acknowledged)
 }

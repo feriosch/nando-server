@@ -16,62 +16,42 @@ import (
 	"sync"
 	"time"
 
+	"github.com/samber/mo"
+
 	"github.com/feriosch/nando-server/internal/core/model"
 	"github.com/feriosch/nando-server/internal/core/utils"
 )
 
 // MessengerConfig is how Nando reaches the Owner in Telegram (ADR 0008).
 type MessengerConfig struct {
-	// TelegramURL is the Bot API's base URL; empty means
-	// https://api.telegram.org.
-	TelegramURL string
-	// OwnerID is the Owner's Telegram user ID. Every other sender is ignored.
-	OwnerID int64
-	// WebhookSecret is the secret_token every bot's webhook is set with, which
-	// Telegram sends back in each call.
-	WebhookSecret string
-	// BotTokens is each Assistant's bot token, by Assistant name. An Assistant
-	// without one is off.
-	BotTokens map[string]string
-	// TriggerURL and TriggerToken are the API trigger of the cloud scheduled
-	// task whose runs answer the Owner, and its bearer token. Without both,
-	// Claude is never woken.
-	TriggerURL, TriggerToken string
+	TelegramURL              string            // empty means https://api.telegram.org
+	OwnerID                  int64             // the Owner's Telegram user ID; every other sender is ignored
+	WebhookSecret            string            // Telegram sends it back in each call
+	BotTokens                map[string]string // by Assistant name; an Assistant without one is off
+	TriggerURL, TriggerToken string            // without both, Claude is never woken
 }
 
-// updateMemory is how long Nando remembers each update a bot had. Telegram
-// re-delivers an update for up to a day while it isn't answered 200.
+// updateMemory is longer than the day Telegram re-delivers an unanswered update for.
 const updateMemory = 7 * 24 * time.Hour
 
-// cantRead is what a bot answers a message it can't read: a sticker, a
-// voice note or a file other than a PDF, a CSV or an image. Its caption, if any,
-// is dropped with it.
+// cantRead answers a sticker, a voice note or another kind of file. Its caption is dropped with it.
 const cantRead = "I can read text, photos, PDFs and CSV files, but not other files, stickers or voice notes yet."
 
-// tooLarge is what a bot answers a PDF or CSV over maxFileBytes, or an
-// image file over maxImageBytes.
 const tooLarge = "That file is too large: I can read PDFs and CSV files of up to 10 MB, and images of up to 5 MB."
 
-// MessengerService receives the Owner's messages from Telegram and keeps them
-// in Talks.
+// MessengerService keeps the Owner's Telegram messages in Talks (ADR 0008).
 type MessengerService struct {
-	// assistants is every Assistant's name, the Core Assistant's included.
-	assistants map[string]bool
+	assistants map[string]bool // by name, the Core Assistant's included
 	talks      model.TalksRepository
-	// fires is the fire record of an Assistant's runs.
-	fires func(assistant string) utils.FireRecord
-	// tasks wakes each Assistant's runs.
-	tasks map[string]*utils.ScheduledTask
-	// apiURL is the API's own URL, which Telegram reaches the webhooks at.
-	apiURL   string
-	cfg      MessengerConfig
-	telegram telegramClient
-	now      func() time.Time
+	fires      func(assistant string) utils.FireRecord // an Assistant's fire record
+	tasks      map[string]*utils.ScheduledTask         // wakes each Assistant's runs
+	apiURL     string
+	cfg        MessengerConfig
+	telegram   telegramClient
+	now        func() time.Time
 }
 
-// NewMessenger returns the MessengerService, with now as its clock.
-// Telegram reaches the webhooks under apiURL, the API's own URL.
-// fires gives each Assistant's fire record.
+// NewMessenger takes the API's own URL, where Telegram reaches the webhooks.
 func NewMessenger(talks model.TalksRepository, fires func(assistant string) utils.FireRecord, cfg MessengerConfig, apiURL string, now func() time.Time) *MessengerService {
 	baseURL := cfg.TelegramURL
 	if baseURL == "" {
@@ -91,47 +71,41 @@ func NewMessenger(talks model.TalksRepository, fires func(assistant string) util
 	return s
 }
 
-// Routes adds each bot's webhook to mux, under /messenger/telegram/.
 func (s *MessengerService) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /messenger/telegram/{assistant}", s.postUpdate)
 }
 
-// AddAssistant has the Messenger receive the Owner's messages to a. Each
-// Module with an Assistant adds it once, at startup, before serving.
+// AddAssistant is for startup only, before serving.
 func (s *MessengerService) AddAssistant(a model.Assistant) {
 	s.assistants[a.Name] = true
 	s.tasks[a.Name] = utils.NewScheduledTask(s.fires(a.Name), talkQueue{talks: s.talks, assistant: a.Name},
 		utils.Trigger{URL: s.cfg.TriggerURL, Token: s.cfg.TriggerToken, Env: "MESSENGER_TRIGGER"}, s.now)
 }
 
-// talkQueue is one Assistant's waiting messages, as the work its runs do.
+// talkQueue is one Assistant's waiting messages.
 type talkQueue struct {
 	talks     model.TalksRepository
 	assistant string
 }
 
 func (q talkQueue) AnyClaimable(ctx context.Context, now time.Time) (bool, error) {
-	talk, err := q.talks.Open(ctx, q.assistant)
+	talk, err := q.talks.Open(ctx, q.assistant).Get()
 	return err == nil && talk.Claimable(now), err
 }
 
 func (q talkQueue) AnyClaimed(ctx context.Context, now time.Time) (bool, error) {
-	talk, err := q.talks.Open(ctx, q.assistant)
+	talk, err := q.talks.Open(ctx, q.assistant).Get()
 	return err == nil && talk.ClaimedUntil.After(now), err
 }
 
-// bot is the token of assistant's bot, and false if assistant has none, so
-// is off.
+// bot is false if assistant has no bot token, so is off.
 func (s *MessengerService) bot(assistant string) (string, bool) {
 	token := s.cfg.BotTokens[assistant]
 	return token, s.assistants[assistant] && token != ""
 }
 
-// RegisterWebhooks points every Assistant's bot at its webhook, with the
-// webhook secret, for messages only. Telegram keeps the updates still waiting
-// for the bot. It sets each one every time, since Telegram never says which
-// secret a webhook has. A bot Telegram refuses is reported, and the others are
-// still set.
+// RegisterWebhooks sets every webhook each time, as Telegram never says which secret one has. It reports a bot
+// Telegram refuses, and still sets the others.
 func (s *MessengerService) RegisterWebhooks(ctx context.Context) error {
 	var errs []error
 	for _, assistant := range slices.Sorted(maps.Keys(s.assistants)) {
@@ -150,8 +124,7 @@ func (s *MessengerService) RegisterWebhooks(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// Talk is assistant's open Talk.
-func (s *MessengerService) Talk(ctx context.Context, assistant string) (model.Talk, error) {
+func (s *MessengerService) Talk(ctx context.Context, assistant string) mo.Result[model.Talk] {
 	return s.talks.Open(ctx, assistant)
 }
 
@@ -168,28 +141,24 @@ type update struct {
 			ID int64 `json:"id"`
 		} `json:"from"`
 		Text string `json:"text"`
-		// Photo is one photo in the sizes Telegram made of it, smallest first.
+		// Photo is one photo's sizes, smallest first.
 		Photo []struct {
 			FileID string `json:"file_id"`
 			Width  int    `json:"width"`
 			Height int    `json:"height"`
 		} `json:"photo"`
-		// Document is a file sent as one, such as a PDF, or an image sent
-		// as a file rather than as a photo.
+		// Document is also an image sent as a file.
 		Document *struct {
 			FileID   string `json:"file_id"`
 			FileName string `json:"file_name"`
 			MIMEType string `json:"mime_type"`
 			FileSize int64  `json:"file_size"`
 		} `json:"document"`
-		// Caption is a photo's or a file's text.
-		Caption string `json:"caption"`
+		Caption string `json:"caption"` // of a photo or a file
 	} `json:"message"`
 }
 
-// content is what Nando keeps of u's message: its text, or a photo's or
-// file's caption, and its photos and files. refusal, when not empty, is what
-// the bot answers instead, keeping nothing.
+// content is what Nando keeps of u's message. refusal, if not empty, is what the bot answers instead.
 func (u update) content() (text string, photos []model.Photo, files []model.File, refusal string) {
 	m := u.Message
 	if p, ok := u.photo(); ok {
@@ -202,8 +171,7 @@ func (u update) content() (text string, photos []model.Photo, files []model.File
 		}
 		return m.Text, nil, nil, ""
 	}
-	// A PDF some apps send as application/octet-stream is known by its name:
-	// poppler then decides whether it really is one.
+	// Some apps send a PDF as application/octet-stream. Poppler decides whether it really is one.
 	isImage := seeableImages[d.MIMEType]
 	isPDF := d.MIMEType == "application/pdf" || strings.HasSuffix(strings.ToLower(d.FileName), ".pdf")
 	isCSV := csvTypes[d.MIMEType] || strings.HasSuffix(strings.ToLower(d.FileName), ".csv")
@@ -213,37 +181,29 @@ func (u update) content() (text string, photos []model.Photo, files []model.File
 	case isImage && d.FileSize > maxImageBytes, d.FileSize > maxFileBytes:
 		return "", nil, nil, tooLarge
 	case isImage:
-		// An image sent as a file is read like a photo, at its full size.
+		// Read like a photo, at its full size.
 		return m.Caption, []model.Photo{{ID: d.FileID}}, nil, ""
 	default:
 		return m.Caption, nil, []model.File{{ID: d.FileID, Name: d.FileName, Size: d.FileSize}}, ""
 	}
 }
 
-// maxFileBytes is the largest file the Owner can send an Assistant, as
-// Telegram reports its size.
 const maxFileBytes = 10 << 20
 
-// maxImageBytes is the largest image sent as a file that Nando keeps: about
-// the most Claude takes in one image.
+// maxImageBytes is about the most Claude takes in one image.
 const maxImageBytes = 5 << 20
 
-// seeableImages are the image types Claude can see. Others, such as the HEIC
-// of an iPhone photo shared as a file, are refused like any file.
+// seeableImages are the types Claude can see. An iPhone's HEIC isn't one.
 var seeableImages = map[string]bool{"image/jpeg": true, "image/png": true, "image/gif": true, "image/webp": true}
 
-// csvTypes are the types a CSV comes as. A CSV sent with another type, such
-// as application/octet-stream or the Excel type Windows gives it (which a
-// binary .xls has too), is known by its .csv name, as a PDF is.
+// csvTypes leaves out the Excel type Windows gives a CSV, as a binary .xls has it too. A CSV with any other type
+// is known by its name.
 var csvTypes = map[string]bool{"text/csv": true, "text/comma-separated-values": true}
 
-// maxPhotoSide is the longest side, in pixels, of the photo size Nando keeps:
-// enough to read a sign or a screenshot, at about 1,500 tokens.
+// maxPhotoSide is in pixels: enough to read a sign or a screenshot, at about 1,500 tokens.
 const maxPhotoSide = 1280
 
-// photo is the size of u's photo that Nando keeps: the largest no longer than
-// maxPhotoSide on its long side, or the smallest if all are longer. It is
-// false if u has no photo.
+// photo is the largest size within maxPhotoSide, or the smallest if none is. It is false if u has no photo.
 func (u update) photo() (model.Photo, bool) {
 	sizes := u.Message.Photo
 	if len(sizes) == 0 {
@@ -258,8 +218,7 @@ func (u update) photo() (model.Photo, bool) {
 	return model.Photo{ID: best.FileID, Width: best.Width, Height: best.Height}, true
 }
 
-// postUpdate takes one update from assistant's bot. It always answers 200
-// once the update is dealt with, since Telegram re-delivers anything else.
+// postUpdate answers 200 once the update is dealt with, as Telegram re-delivers anything else.
 func (s *MessengerService) postUpdate(w http.ResponseWriter, r *http.Request) {
 	// The secret first, so that no one without it learns which bots exist.
 	secret := r.Header.Get("X-Telegram-Bot-Api-Secret-Token")
@@ -283,15 +242,14 @@ func (s *MessengerService) postUpdate(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	// Telegram may give up on the request midway: once an update is marked,
-	// it must be kept or unmarked, or its re-delivery would be dropped.
+	// Telegram may give up midway: once marked, an update must be kept or unmarked, or its re-delivery is dropped.
 	ctx := context.WithoutCancel(r.Context())
-	isNew, err := s.talks.MarkUpdate(ctx, assistant, u.UpdateID, s.now().Add(updateMemory))
-	if err != nil {
-		utils.ServerError(w, err)
+	isNewRes := s.talks.MarkUpdate(ctx, assistant, u.UpdateID, s.now().Add(updateMemory))
+	if isNewRes.IsError() {
+		utils.ServerError(w, isNewRes.Error())
 		return
 	}
-	if !isNew {
+	if !isNewRes.MustGet() {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
@@ -306,7 +264,7 @@ func (s *MessengerService) postUpdate(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	if err := s.talks.AddMessage(ctx, assistant, model.TalkMessage{
+	addRes := s.talks.AddMessage(ctx, assistant, model.TalkMessage{
 		From:              model.FromOwner,
 		At:                s.now(),
 		Text:              text,
@@ -314,12 +272,14 @@ func (s *MessengerService) postUpdate(w http.ResponseWriter, r *http.Request) {
 		Files:             files,
 		TelegramMessageID: m.MessageID,
 		State:             model.MessageWaiting,
-	}); err != nil {
-		// Forget the update, so that Telegram's re-delivery is kept.
-		if err := s.talks.UnmarkUpdate(ctx, assistant, u.UpdateID); err != nil {
-			log.Printf("messenger: forget update %d to %s: %v", u.UpdateID, assistant, err)
+	})
+	if addRes.IsError() {
+		// So that Telegram's re-delivery is kept.
+		unmarkRes := s.talks.UnmarkUpdate(ctx, assistant, u.UpdateID)
+		if unmarkRes.IsError() {
+			log.Printf("messenger: forget update %d to %s: %v", u.UpdateID, assistant, unmarkRes.Error())
 		}
-		utils.ServerError(w, err)
+		utils.ServerError(w, addRes.Error())
 		return
 	}
 	s.received(ctx, token, m.Chat.ID, m.MessageID)
@@ -327,23 +287,19 @@ func (s *MessengerService) postUpdate(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-// fromOwner reports whether u is a message from the Owner, in their private
-// chat with the bot.
+// fromOwner is true only in their private chat with the bot.
 func (s *MessengerService) fromOwner(u update) bool {
 	m := u.Message
 	return m.Chat.Type == "private" && m.Chat.ID == s.cfg.OwnerID && m.From != nil && m.From.ID == s.cfg.OwnerID
 }
 
-// isStart reports whether text is Telegram's /start, which the Owner sends
-// once to open each bot's chat.
+// isStart is for Telegram's /start, which opens each bot's chat.
 func isStart(text string) bool {
 	return text == "/start" || strings.HasPrefix(text, "/start ")
 }
 
-// received shows the Owner that their message arrived: a 👀 reaction on it,
-// and the typing status. Neither is worth failing for.
-// Both are asked for at once, so a slow Telegram holds the webhook's answer
-// no longer than one call.
+// received shows a 👀 on the message and the typing status, at the same time, so a slow Telegram holds the webhook
+// no longer than one call. Neither is worth failing for.
 func (s *MessengerService) received(ctx context.Context, token string, chatID, messageID int64) {
 	var wg sync.WaitGroup
 	wg.Go(func() {
@@ -359,60 +315,55 @@ func (s *MessengerService) received(ctx context.Context, token string, chatID, m
 	wg.Wait()
 }
 
-// telegramClient calls the Telegram Bot API.
 type telegramClient struct {
 	baseURL string
 	http    *http.Client
 }
 
-// errFileGone is a file Telegram doesn't have for the bot: an unknown
-// file_id, or one it no longer keeps.
 var errFileGone = model.ErrFileGone
 
-// download downloads the file with fileID as the bot with token. The bot
-// token never appears in an error.
-func (c telegramClient) download(ctx context.Context, token, fileID string) ([]byte, error) {
+// download never puts the bot token in an error.
+func (c telegramClient) download(ctx context.Context, token, fileID string) mo.Result[[]byte] {
 	var file struct {
 		FilePath string `json:"file_path"`
 	}
 	if err := c.callFor(ctx, token, "getFile", map[string]any{"file_id": fileID}, &file); err != nil {
-		return nil, err
+		return mo.Err[[]byte](err)
 	}
 	if file.FilePath == "" {
-		return nil, errors.New("getFile: Telegram gave no file path")
+		return mo.Errf[[]byte]("getFile: Telegram gave no file path")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/file/bot"+token+"/"+file.FilePath, nil)
 	if err != nil {
-		return nil, errors.New("download: the bot token or the API URL isn't usable")
+		return mo.Errf[[]byte]("download: the bot token or the API URL isn't usable")
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		// The URL holds the bot's token, and *url.Error repeats it.
-		return nil, errors.New("download: request failed")
+		// *url.Error repeats the URL, which has the bot's token.
+		return mo.Errf[[]byte]("download: request failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("%w: download: %s", errFileGone, resp.Status)
+		return mo.Errf[[]byte]("%w: download: %s", errFileGone, resp.Status)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("download: %s", resp.Status)
+		return mo.Errf[[]byte]("download: %s", resp.Status)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxFileBytes+1))
 	if err != nil {
-		return nil, errors.New("download: reading the file failed")
+		return mo.Errf[[]byte]("download: reading the file failed")
 	}
 	if len(data) > maxFileBytes {
-		return nil, errors.New("download: the file is too large")
+		return mo.Errf[[]byte]("download: the file is too large")
 	}
-	return data, nil
+	return mo.Ok(data)
 }
 
-// call calls method as the bot with token, with params as its JSON body.
 func (c telegramClient) call(ctx context.Context, token, method string, params any) error {
 	return c.callFor(ctx, token, method, params, nil)
 }
 
-// callFor is call, decoding the call's result into result if it isn't nil.
+// callFor decodes the call's result into result, if it isn't nil.
 func (c telegramClient) callFor(ctx context.Context, token, method string, params, result any) error {
 	body, err := json.Marshal(params)
 	if err != nil {
@@ -420,13 +371,13 @@ func (c telegramClient) callFor(ctx context.Context, token, method string, param
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/bot"+token+"/"+method, bytes.NewReader(body))
 	if err != nil {
-		// As below: a URL error repeats the URL, token and all.
+		// This error repeats the URL too, token and all.
 		return fmt.Errorf("%s: the bot token or the API URL isn't usable", method)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		// The URL holds the bot's token, and *url.Error repeats it.
+		// *url.Error repeats the URL, which has the bot's token.
 		return fmt.Errorf("%s: request failed", method)
 	}
 	defer resp.Body.Close()

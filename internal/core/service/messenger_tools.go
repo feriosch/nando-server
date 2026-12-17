@@ -15,19 +15,19 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"github.com/samber/mo"
+
 	"github.com/feriosch/nando-server/internal/core/model"
+	"github.com/feriosch/nando-server/internal/core/utils"
 )
 
-// claimFor is how long a run's claim on a Talk holds before the Talk is
-// claimable again.
+// claimFor is how long a run's claim holds before the Talk is claimable again.
 const claimFor = 15 * time.Minute
 
-// ToolsDescription says what the Messenger's Tools let a Connector do.
 func (s *MessengerService) ToolsDescription() string {
 	return "read what you send your Assistants in Telegram, and answer you there as them"
 }
 
-// Tools are the Messenger's Tools, for an Assistant's run (ADR 0008).
 func (s *MessengerService) Tools() []model.Tool {
 	return []model.Tool{
 		{
@@ -44,7 +44,7 @@ func (s *MessengerService) Tools() []model.Tool {
 				if err := json.Unmarshal(arguments, &args); err != nil {
 					return nil, err
 				}
-				return s.claim(ctx, args.Assistant)
+				return s.claim(ctx, args.Assistant).Get()
 			},
 		},
 		{
@@ -69,7 +69,7 @@ func (s *MessengerService) Tools() []model.Tool {
 				if err := json.Unmarshal(arguments, &args); err != nil {
 					return nil, err
 				}
-				return s.reply(ctx, args.Assistant, args.Claim, args.Text, strings.TrimSpace(args.Note))
+				return s.reply(ctx, args.Assistant, args.Claim, args.Text, strings.TrimSpace(args.Note)).Get()
 			},
 		},
 		{
@@ -88,7 +88,7 @@ func (s *MessengerService) Tools() []model.Tool {
 				if err := json.Unmarshal(arguments, &args); err != nil {
 					return nil, err
 				}
-				return s.photo(ctx, args.Assistant, args.ID)
+				return s.photo(ctx, args.Assistant, args.ID).Get()
 			},
 		},
 		{
@@ -114,7 +114,7 @@ func (s *MessengerService) Tools() []model.Tool {
 				if err := json.Unmarshal(arguments, &args); err != nil {
 					return nil, err
 				}
-				return s.file(ctx, args.Assistant, args.ID, args.Pages, args.Lines)
+				return s.file(ctx, args.Assistant, args.ID, args.Pages, args.Lines).Get()
 			},
 		},
 		{
@@ -135,156 +135,154 @@ func (s *MessengerService) Tools() []model.Tool {
 				if err := json.Unmarshal(arguments, &args); err != nil {
 					return nil, err
 				}
-				return s.newTalk(ctx, args.Assistant, strings.TrimSpace(args.Summary))
+				return s.newTalk(ctx, args.Assistant, strings.TrimSpace(args.Summary)).Get()
 			},
 		},
 	}
 }
 
-// photo downloads the photo with id, which the Owner sent assistant, from
-// Telegram.
-func (s *MessengerService) photo(ctx context.Context, assistant, id string) (model.Image, error) {
+func (s *MessengerService) photo(ctx context.Context, assistant, id string) mo.Result[model.Image] {
 	token, ok := s.bot(assistant)
 	if !ok {
-		return model.Image{}, fmt.Errorf("there is no Assistant %q with a bot", assistant)
+		return mo.Errf[model.Image]("there is no Assistant %q with a bot", assistant)
 	}
 	if strings.TrimSpace(id) == "" {
-		return model.Image{}, errors.New("id is empty")
+		return mo.Errf[model.Image]("id is empty")
 	}
-	data, err := s.telegram.download(ctx, token, id)
-	if errors.Is(err, errFileGone) {
-		return model.Image{}, fmt.Errorf("Telegram has no such photo for this Assistant, or no longer keeps it: ask the Owner to send it again (%w)", err)
+	dataRes := s.telegram.download(ctx, token, id)
+	if errors.Is(dataRes.Error(), errFileGone) {
+		return mo.Errf[model.Image]("Telegram has no such photo for this Assistant, or no longer keeps it: ask the Owner to send it again (%w)", dataRes.Error())
 	}
-	if err != nil {
-		return model.Image{}, fmt.Errorf("couldn't get the photo from Telegram just now, try once more (%w)", err)
+	if dataRes.IsError() {
+		return mo.Errf[model.Image]("couldn't get the photo from Telegram just now, try once more (%w)", dataRes.Error())
 	}
 	// Telegram keeps photos as JPEGs; trust the bytes if they say otherwise.
+	data := dataRes.MustGet()
 	mimeType := http.DetectContentType(data)
 	if !strings.HasPrefix(mimeType, "image/") {
 		mimeType = "image/jpeg"
 	}
-	return model.Image{MIMEType: mimeType, Data: data}, nil
+	return mo.Ok(model.Image{MIMEType: mimeType, Data: data})
 }
 
-// maxPagesRead is the most pages of a PDF one messenger_get_file reads.
 const maxPagesRead = 10
 
-// fileAnswerJSON is what messenger_get_file answers about a PDF.
 type fileAnswerJSON struct {
 	PageCount int            `json:"pageCount"`
 	Pages     []pageTextJSON `json:"pages"`
-	// Scanned is true when none of the pages read has text, as in a scan:
-	// then all of them follow as images, in order.
-	Scanned bool `json:"scanned,omitempty"`
+	Scanned   bool           `json:"scanned,omitempty"` // no page read has text, so all follow as images, in order
 }
 
-// pageTextJSON is one page of a PDF, as text.
 type pageTextJSON struct {
-	Page int    `json:"page"`
-	Text string `json:"text"`
-	// Image is true for a page with no text, such as a scanned one: it
-	// follows the answer as an image, in page order.
-	Image bool `json:"image,omitempty"`
+	Page  int    `json:"page"`
+	Text  string `json:"text"`
+	Image bool   `json:"image,omitempty"` // it has no text, so it follows as an image, in order
 }
 
-// file reads the PDF or CSV with id, which the Owner sent assistant: the
-// pages of a PDF, or the lines of a CSV.
-func (s *MessengerService) file(ctx context.Context, assistant, id, pages, lines string) (any, error) {
+func (s *MessengerService) file(ctx context.Context, assistant, id, pages, lines string) mo.Result[any] {
 	token, ok := s.bot(assistant)
 	if !ok {
-		return nil, fmt.Errorf("there is no Assistant %q with a bot", assistant)
+		return mo.Errf[any]("there is no Assistant %q with a bot", assistant)
 	}
 	if strings.TrimSpace(id) == "" {
-		return nil, errors.New("id is empty")
+		return mo.Errf[any]("id is empty")
 	}
-	data, err := s.telegram.download(ctx, token, id)
-	if errors.Is(err, errFileGone) {
-		return nil, fmt.Errorf("Telegram has no such file for this Assistant, or no longer keeps it: ask the Owner to send it again (%w)", err)
+	dataRes := s.telegram.download(ctx, token, id)
+	if errors.Is(dataRes.Error(), errFileGone) {
+		return mo.Errf[any]("Telegram has no such file for this Assistant, or no longer keeps it: ask the Owner to send it again (%w)", dataRes.Error())
 	}
-	if err != nil {
-		return nil, fmt.Errorf("couldn't get the file from Telegram just now, try once more (%w)", err)
+	if dataRes.IsError() {
+		return mo.Errf[any]("couldn't get the file from Telegram just now, try once more (%w)", dataRes.Error())
 	}
-	return readFile(ctx, data, pages, lines)
+	return readFile(ctx, dataRes.MustGet(), pages, lines)
 }
 
-// Download downloads the file or photo with id that the Owner sent
-// assistant's bot, from Telegram, for a Module: model.ErrFileGone when
-// Telegram doesn't have it.
-func (s *MessengerService) Download(ctx context.Context, assistant, id string) ([]byte, error) {
+// Download is for Modules. It returns model.ErrFileGone if Telegram doesn't have the file.
+func (s *MessengerService) Download(ctx context.Context, assistant, id string) mo.Result[[]byte] {
 	token, ok := s.bot(assistant)
 	if !ok {
-		return nil, fmt.Errorf("there is no Assistant %q with a bot", assistant)
+		return mo.Errf[[]byte]("there is no Assistant %q with a bot", assistant)
 	}
 	if strings.TrimSpace(id) == "" {
-		return nil, errors.New("id is empty")
+		return mo.Errf[[]byte]("id is empty")
 	}
 	return s.telegram.download(ctx, token, id)
 }
 
-// ReadFile answers data as messenger_get_file does, for a Module: an image
-// for an image, else a PDF's pages or a CSV's lines.
-func (s *MessengerService) ReadFile(ctx context.Context, data []byte, pages, lines string) (any, error) {
+// ReadFile is for Modules. It answers as messenger_get_file does, and an image as an image.
+func (s *MessengerService) ReadFile(ctx context.Context, data []byte, pages, lines string) mo.Result[any] {
 	if mimeType := http.DetectContentType(data); strings.HasPrefix(mimeType, "image/") {
-		return model.Image{MIMEType: mimeType, Data: data}, nil
+		return mo.Ok[any](model.Image{MIMEType: mimeType, Data: data})
 	}
 	return readFile(ctx, data, pages, lines)
 }
 
-// readFile answers data, a PDF or a CSV, as messenger_get_file does: the
-// pages of a PDF, or the lines of a CSV.
-func readFile(ctx context.Context, data []byte, pages, lines string) (any, error) {
-	if !isPDF(data) {
-		return readCSV(data, lines)
+// readFile answers a PDF's pages or a CSV's lines.
+func readFile(ctx context.Context, data []byte, pages, lines string) mo.Result[any] {
+	if !utils.IsPDF(data) {
+		answerRes := utils.ReadCSV(data, lines)
+		if answerRes.IsError() {
+			return mo.Err[any](answerRes.Error())
+		}
+		return mo.Ok[any](answerRes.MustGet())
 	}
-	doc, err := openPDF(data)
-	if err != nil {
-		return nil, err
+	docRes := utils.OpenPDF(data)
+	if docRes.IsError() {
+		return mo.Err[any](docRes.Error())
 	}
-	defer doc.close()
-	count, err := doc.pageCount(ctx)
-	if err != nil {
-		return nil, err
+	doc := docRes.MustGet()
+	defer doc.Close()
+	countRes := doc.PageCount(ctx)
+	if countRes.IsError() {
+		return mo.Err[any](countRes.Error())
 	}
-	first, last, err := pageRange(pages, count)
-	if err != nil {
-		return nil, err
+	count := countRes.MustGet()
+	spanRes := pageRange(pages, count)
+	if spanRes.IsError() {
+		return mo.Err[any](spanRes.Error())
 	}
-	texts, err := doc.text(ctx, first, last)
-	if err != nil {
-		return nil, err
+	span := spanRes.MustGet()
+	textsRes := doc.Text(ctx, span.first, span.last)
+	if textsRes.IsError() {
+		return mo.Err[any](textsRes.Error())
 	}
+	texts := textsRes.MustGet()
 	answer := fileAnswerJSON{PageCount: count, Pages: []pageTextJSON{}, Scanned: true}
 	anyImage := false
 	for i, text := range texts {
-		page := pageTextJSON{Page: first + i, Text: text, Image: text == ""}
+		page := pageTextJSON{Page: span.first + i, Text: text, Image: text == ""}
 		answer.Pages = append(answer.Pages, page)
 		answer.Scanned = answer.Scanned && page.Image
 		anyImage = anyImage || page.Image
 	}
 	if !anyImage {
-		return answer, nil
+		return mo.Ok[any](answer)
 	}
-	// Pages without text, such as a scanned one among typed ones, are drawn,
-	// so that nothing on them is lost.
-	drawn, err := doc.images(ctx, first, last)
-	if err != nil {
-		return nil, err
+	// Pages without text, such as scans, are drawn, so that nothing on them is lost.
+	drawnRes := doc.Images(ctx, span.first, span.last)
+	if drawnRes.IsError() {
+		return mo.Err[any](drawnRes.Error())
 	}
+	drawn := drawnRes.MustGet()
 	with := model.WithImages{Result: answer}
 	for i, page := range answer.Pages {
 		if page.Image && i < len(drawn) {
 			with.Images = append(with.Images, model.Image{MIMEType: "image/jpeg", Data: drawn[i]})
 		}
 	}
-	return with, nil
+	return mo.Ok[any](with)
 }
 
-// pageRange is the pages of a PDF of count pages that pages asks for, such
-// as "3" or "11-20", or the first ones when it is empty: never more than
-// maxPagesRead, so a longer range is cut short.
-func pageRange(pages string, count int) (first, last int, err error) {
+// pageSpan includes both ends.
+type pageSpan struct {
+	first, last int
+}
+
+// pageRange takes pages such as "3" or "11-20", or the first ones if empty. It cuts a range longer than
+// maxPagesRead short.
+func pageRange(pages string, count int) mo.Result[pageSpan] {
 	pages = strings.TrimSpace(pages)
-	first, last = 1, count
+	first, last := 1, count
 	if pages != "" {
 		from, to, isRange := strings.Cut(pages, "-")
 		if !isRange {
@@ -294,34 +292,33 @@ func pageRange(pages string, count int) (first, last int, err error) {
 		first, errFrom = strconv.Atoi(strings.TrimSpace(from))
 		last, errTo = strconv.Atoi(strings.TrimSpace(to))
 		if errFrom != nil || errTo != nil {
-			return 0, 0, fmt.Errorf("pages %q isn't a page or a range of pages, such as 3 or 11-20", pages)
+			return mo.Errf[pageSpan]("pages %q isn't a page or a range of pages, such as 3 or 11-20", pages)
 		}
 	}
 	if first < 1 || first > last || last > count {
-		return 0, 0, fmt.Errorf("pages %q isn't in the PDF, which has %d pages", pages, count)
+		return mo.Errf[pageSpan]("pages %q isn't in the PDF, which has %d pages", pages, count)
 	}
-	return first, min(last, first+maxPagesRead-1), nil
+	return mo.Ok(pageSpan{first: first, last: min(last, first+maxPagesRead-1)})
 }
 
-// newTalkJSON is what messenger_new_talk answers.
 type newTalkJSON struct {
-	// Moved counts the waiting messages moved to the new Talk.
-	Moved int `json:"moved"`
+	Moved int `json:"moved"` // waiting messages moved to the new Talk
 }
 
-// newTalk closes assistant's open Talk and opens one starting from summary,
-// moving the waiting messages and the run's claim to it.
-func (s *MessengerService) newTalk(ctx context.Context, assistant, summary string) (newTalkJSON, error) {
+// newTalk replaces assistant's open Talk with one starting from summary, and moves the waiting messages and the
+// run's claim to it.
+func (s *MessengerService) newTalk(ctx context.Context, assistant, summary string) mo.Result[newTalkJSON] {
 	token, ok := s.bot(assistant)
 	if !ok {
-		return newTalkJSON{}, fmt.Errorf("there is no Assistant %q with a bot", assistant)
+		return mo.Errf[newTalkJSON]("there is no Assistant %q with a bot", assistant)
 	}
 	var next model.Talk
 	for {
-		old, err := s.talks.Open(ctx, assistant)
-		if err != nil {
-			return newTalkJSON{}, err
+		oldRes := s.talks.Open(ctx, assistant)
+		if oldRes.IsError() {
+			return mo.Err[newTalkJSON](oldRes.Error())
 		}
+		old := oldRes.MustGet()
 		next = model.Talk{
 			Assistant:    assistant,
 			Summary:      summary,
@@ -332,7 +329,7 @@ func (s *MessengerService) newTalk(ctx context.Context, assistant, summary strin
 			ClaimedUpTo:  old.ClaimedUpTo,
 		}
 		if !old.ID.IsZero() {
-			kept := []model.TalkMessage{}
+			var kept []model.TalkMessage
 			for _, m := range old.Messages {
 				if m.State == model.MessageWaiting {
 					next.Messages = append(next.Messages, m)
@@ -341,20 +338,22 @@ func (s *MessengerService) newTalk(ctx context.Context, assistant, summary strin
 				}
 			}
 			old.Messages, old.Open = kept, false
-			if err := s.talks.Save(ctx, old); errors.Is(err, model.ErrTalkChanged) {
+			saveRes := s.talks.Save(ctx, old)
+			if errors.Is(saveRes.Error(), model.ErrTalkChanged) {
 				continue
-			} else if err != nil {
-				return newTalkJSON{}, err
+			}
+			if saveRes.IsError() {
+				return mo.Err[newTalkJSON](saveRes.Error())
 			}
 		}
-		// A message arriving now would open a Talk of its own: then old's
-		// messages are lost to the run, so the new Talk takes them back.
-		if err := s.talks.Insert(ctx, next); errors.Is(err, model.ErrTalkChanged) {
+		// If a message arriving now opened a Talk of its own, next is merged into it, or the run would lose old's messages.
+		insertRes := s.talks.Insert(ctx, next)
+		if errors.Is(insertRes.Error(), model.ErrTalkChanged) {
 			if err := s.mergeInto(ctx, assistant, next); err != nil {
-				return newTalkJSON{}, err
+				return mo.Err[newTalkJSON](err)
 			}
-		} else if err != nil {
-			return newTalkJSON{}, err
+		} else if insertRes.IsError() {
+			return mo.Err[newTalkJSON](insertRes.Error())
 		}
 		break
 	}
@@ -369,16 +368,13 @@ func (s *MessengerService) newTalk(ctx context.Context, assistant, summary strin
 	if next.Waiting() {
 		s.showTyping(ctx, assistant)
 	}
-	return newTalkJSON{Moved: len(next.Messages)}, nil
+	return mo.Ok(newTalkJSON{Moved: len(next.Messages)})
 }
 
-// maxCarriedNotes is how many Notes a new Talk takes over: what still waits,
-// such as a draft for the Owner's yes, is among the latest.
+// maxCarriedNotes is enough: what still waits, such as a draft for the Owner's yes, is among the latest.
 const maxCarriedNotes = 10
 
-// carriedNotes are the Notes a new Talk takes over from old: the latest
-// maxCarriedNotes of those old took over itself and those of its replies,
-// oldest first.
+// carriedNotes are old's latest Notes, with those it took over itself, oldest first.
 func carriedNotes(old model.Talk) []string {
 	notes := slices.Clone(old.Notes)
 	for _, m := range old.Messages {
@@ -389,34 +385,32 @@ func carriedNotes(old model.Talk) []string {
 	return notes[max(0, len(notes)-maxCarriedNotes):]
 }
 
-// mergeInto puts next's summary, Notes, messages and claim into the Talk a message
-// opened for assistant while next replaced the old one.
+// mergeInto puts next into the Talk a message opened while next replaced the old one.
 func (s *MessengerService) mergeInto(ctx context.Context, assistant string, next model.Talk) error {
 	for {
-		opened, err := s.talks.Open(ctx, assistant)
-		if err != nil {
-			return err
+		openedRes := s.talks.Open(ctx, assistant)
+		if openedRes.IsError() {
+			return openedRes.Error()
 		}
+		opened := openedRes.MustGet()
 		opened.Summary, opened.Notes = next.Summary, next.Notes
 		opened.Messages = append(slices.Clone(next.Messages), opened.Messages...)
 		opened.ClaimedUntil, opened.Claims, opened.ClaimedUpTo = next.ClaimedUntil, next.Claims, next.ClaimedUpTo
-		if err := s.talks.Save(ctx, opened); !errors.Is(err, model.ErrTalkChanged) {
-			return err
+		saveRes := s.talks.Save(ctx, opened)
+		if !errors.Is(saveRes.Error(), model.ErrTalkChanged) {
+			return saveRes.Error()
 		}
 	}
 }
 
-// showTyping shows the typing status in assistant's chat, as the run works
-// on its waiting messages. It lasts about 5 seconds, and Nando has no CPU
-// between requests to keep it going, so each of the run's Tools shows it
-// again.
+// showTyping lasts about 5 seconds, and Nando has no CPU between requests to repeat it, so each of the run's Tools
+// calls it.
 func (s *MessengerService) showTyping(ctx context.Context, assistant string) {
 	token, _ := s.bot(assistant)
 	s.typing(ctx, token)
 }
 
-// typing shows the typing status in the Owner's chat with the bot with token.
-// A failure is only logged.
+// typing only logs a failure.
 func (s *MessengerService) typing(ctx context.Context, token string) {
 	if err := s.telegram.call(ctx, token, "sendChatAction", map[string]any{
 		"chat_id": s.cfg.OwnerID,
@@ -426,32 +420,27 @@ func (s *MessengerService) typing(ctx context.Context, token string) {
 	}
 }
 
-// replyJSON is what messenger_reply answers.
 type replyJSON struct {
-	// Answered counts the messages the reply answered: the Owner's, and
-	// Nando's that asked for work.
-	Answered int `json:"answered"`
+	Answered int `json:"answered"` // messages the reply answered: the Owner's, and Nando's asks
 }
 
-// maxNote is the longest Note a run may leave with a reply, in characters.
-const maxNote = 1000
+const maxNote = 1000 // characters
 
-// reply sends text to the Owner as assistant, keeps it in assistant's Talk
-// with note, which is never sent, and, if the Talk still holds claim, answers
-// the messages waiting when it was claimed.
-func (s *MessengerService) reply(ctx context.Context, assistant, claim, text, note string) (replyJSON, error) {
+// reply sends text to the Owner and keeps it in the Talk with note, which is never sent. If the Talk still holds
+// claim, the messages waiting when it was claimed are answered.
+func (s *MessengerService) reply(ctx context.Context, assistant, claim, text, note string) mo.Result[replyJSON] {
 	token, ok := s.bot(assistant)
 	if !ok {
-		return replyJSON{}, fmt.Errorf("there is no Assistant %q with a bot", assistant)
+		return mo.Errf[replyJSON]("there is no Assistant %q with a bot", assistant)
 	}
 	if claim == "" {
-		return replyJSON{}, errors.New("claim is required: pass the claim messenger_claim_talk returned")
+		return mo.Errf[replyJSON]("claim is required: pass the claim messenger_claim_talk returned")
 	}
 	if strings.TrimSpace(text) == "" {
-		return replyJSON{}, errors.New("text is empty")
+		return mo.Errf[replyJSON]("text is empty")
 	}
 	if n := utf8.RuneCountInString(note); n > maxNote {
-		return replyJSON{}, fmt.Errorf("note is %d characters; it may be at most %d", n, maxNote)
+		return mo.Errf[replyJSON]("note is %d characters; it may be at most %d", n, maxNote)
 	}
 	var replies []model.TalkMessage
 	for _, part := range splitMessage(text) {
@@ -463,7 +452,7 @@ func (s *MessengerService) reply(ctx context.Context, assistant, claim, text, no
 			"text":    part,
 		}, &sent); err != nil {
 			if len(replies) == 0 {
-				return replyJSON{}, err
+				return mo.Err[replyJSON](err)
 			}
 			// Part of the reply reached the Owner: keep what did.
 			log.Printf("messenger: send the rest of a reply: %v", err)
@@ -478,17 +467,17 @@ func (s *MessengerService) reply(ctx context.Context, assistant, claim, text, no
 		}
 		replies = append(replies, reply)
 	}
-	// Recorded before the claim is released, so that a message coming in
-	// between doesn't wake a second run while this one looks again.
+	// Before the claim is released, so that a message coming in between doesn't wake a second run.
 	s.tasks[assistant].RunWorking(ctx)
 	var answered, reacted []int64
 	for {
-		talk, err := s.talks.Open(ctx, assistant)
-		if err != nil {
-			return replyJSON{}, err
+		talkRes := s.talks.Open(ctx, assistant)
+		if talkRes.IsError() {
+			return mo.Err[replyJSON](talkRes.Error())
 		}
+		talk := talkRes.MustGet()
 		if talk.ID.IsZero() {
-			return replyJSON{}, fmt.Errorf("the %s Assistant has no Talk", assistant)
+			return mo.Errf[replyJSON]("the %s Assistant has no Talk", assistant)
 		}
 		answered, reacted = nil, nil
 		// Another run's claim, or none: its messages aren't this run's to answer.
@@ -503,15 +492,16 @@ func (s *MessengerService) reply(ctx context.Context, assistant, claim, text, no
 			}
 		}
 		talk.Messages = append(talk.Messages, replies...)
-		// The run has answered: release its claim, so that what came meanwhile
-		// is claimable, by it or, if it stops, by the next run.
+		// Released, so that what came meanwhile is claimable, by this run or the next.
 		if ours {
 			talk.ClaimedUntil, talk.Claims = time.Time{}, 0
 		}
-		if err := s.talks.Save(ctx, talk); errors.Is(err, model.ErrTalkChanged) {
+		saveRes := s.talks.Save(ctx, talk)
+		if errors.Is(saveRes.Error(), model.ErrTalkChanged) {
 			continue
-		} else if err != nil {
-			return replyJSON{}, err
+		}
+		if saveRes.IsError() {
+			return mo.Err[replyJSON](saveRes.Error())
 		}
 		if talk.Waiting() {
 			s.showTyping(ctx, assistant)
@@ -519,52 +509,40 @@ func (s *MessengerService) reply(ctx context.Context, assistant, claim, text, no
 		break
 	}
 	s.clearReactions(ctx, token, reacted)
-	return replyJSON{Answered: len(answered)}, nil
+	return mo.Ok(replyJSON{Answered: len(answered)})
 }
 
-// claimJSON is what messenger_claim_talk answers.
 type claimJSON struct {
-	// Claim is what the run's replies pass back, so that a late one never
-	// answers another run's claim.
-	Claim     string `json:"claim,omitempty"`
-	Assistant string `json:"assistant,omitempty"`
-	Skill     string `json:"skill,omitempty"`
-	Summary   string `json:"summary,omitempty"`
-	// Notes are those carried over from the Talk this one replaced.
-	Notes           []string      `json:"notes,omitempty"`
+	Claim           string        `json:"claim,omitempty"` // sent back in replies, so a late one can't answer another run's claim
+	Assistant       string        `json:"assistant,omitempty"`
+	Skill           string        `json:"skill,omitempty"`
+	Summary         string        `json:"summary,omitempty"`
+	Notes           []string      `json:"notes,omitempty"` // carried over from the Talk this one replaced
 	Messages        []messageJSON `json:"messages,omitempty"`
 	OtherAssistants []string      `json:"otherAssistants,omitempty"`
 }
 
-// messageJSON is one message in a Talk, for a run.
 type messageJSON struct {
 	From    model.MessageFrom `json:"from"`
 	At      time.Time         `json:"at"`
 	Text    string            `json:"text"`
 	Waiting bool              `json:"waiting,omitempty"`
-	// Note is what an earlier run left with its reply, for later runs.
-	Note string `json:"note,omitempty"`
-	// Failed marks a message no run answered, which the Owner was asked to
-	// send again.
-	Failed bool `json:"failed,omitempty"`
-	// Photos are the message's photos, for messenger_get_photo.
-	Photos []photoJSON `json:"photos,omitempty"`
-	// Files are the message's files, such as PDFs, for messenger_get_file.
-	Files []fileJSON `json:"files,omitempty"`
+	Note    string            `json:"note,omitempty"`   // an earlier run left it with its reply
+	Failed  bool              `json:"failed,omitempty"` // no run answered it, so the Owner was asked to send it again
+	Photos  []photoJSON       `json:"photos,omitempty"` // for messenger_get_photo
+	Files   []fileJSON        `json:"files,omitempty"`  // for messenger_get_file
 }
 
-// fileJSON is one file in a message, for a run.
 type fileJSON struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 }
 
-// photoJSON is one photo in a message, for a run.
 type photoJSON struct {
 	ID string `json:"id"`
 }
 
-// on is every Assistant with a bot, by name.
+// on is every Assistant with a bot.
 func (s *MessengerService) on() []string {
 	var names []string
 	for _, a := range slices.Sorted(maps.Keys(s.assistants)) {
@@ -575,67 +553,67 @@ func (s *MessengerService) on() []string {
 	return names
 }
 
-// claim claims assistant's Talk, or, if assistant is "", the Talk waiting
-// longest, and returns it for the run.
-func (s *MessengerService) claim(ctx context.Context, assistant string) (claimJSON, error) {
+// claim claims assistant's Talk, or the one waiting longest if assistant is empty.
+func (s *MessengerService) claim(ctx context.Context, assistant string) mo.Result[claimJSON] {
 	if assistant != "" {
 		if _, ok := s.bot(assistant); !ok {
-			return claimJSON{}, fmt.Errorf("there is no Assistant %q with a bot", assistant)
+			return mo.Errf[claimJSON]("there is no Assistant %q with a bot", assistant)
 		}
 	}
 	for {
 		now := s.now()
-		talk, ok, err := s.claimable(ctx, assistant, now)
-		if err != nil {
-			return claimJSON{}, err
+		claimableRes := s.claimable(ctx, assistant, now)
+		if claimableRes.IsError() {
+			return mo.Err[claimJSON](claimableRes.Error())
 		}
+		talk, ok := claimableRes.MustGet().Get()
 		if !ok {
 			if assistant != "" {
 				s.tasks[assistant].RunStopped(ctx)
 			}
-			return claimJSON{}, nil
+			return mo.Ok(claimJSON{})
 		}
 		talk.ClaimedUntil = now.Add(claimFor)
 		talk.Claims++
 		talk.ClaimedUpTo = talk.LastWaitableMessageID()
-		if err := s.talks.Save(ctx, talk); errors.Is(err, model.ErrTalkChanged) {
+		saveRes := s.talks.Save(ctx, talk)
+		if errors.Is(saveRes.Error(), model.ErrTalkChanged) {
 			continue
-		} else if err != nil {
-			return claimJSON{}, err
+		}
+		if saveRes.IsError() {
+			return mo.Err[claimJSON](saveRes.Error())
 		}
 		s.tasks[talk.Assistant].RunWorking(ctx)
 		s.showTyping(ctx, talk.Assistant)
-		return s.claimAnswer(talk), nil
+		return mo.Ok(s.claimAnswer(talk))
 	}
 }
 
-// claimable is the Talk a run may claim at now: assistant's, or the one whose
-// oldest waiting message is oldest.
-func (s *MessengerService) claimable(ctx context.Context, assistant string, now time.Time) (model.Talk, bool, error) {
+// claimable is assistant's Talk, or the one whose oldest waiting message is oldest, if a run may claim it at now.
+func (s *MessengerService) claimable(ctx context.Context, assistant string, now time.Time) mo.Result[mo.Option[model.Talk]] {
 	names := s.on()
 	if assistant != "" {
 		names = []string{assistant}
 	}
-	var best model.Talk
+	best := mo.None[model.Talk]()
 	var bestAt time.Time
-	found := false
 	for _, name := range names {
-		talk, err := s.talks.Open(ctx, name)
-		if err != nil {
-			return model.Talk{}, false, err
+		talkRes := s.talks.Open(ctx, name)
+		if talkRes.IsError() {
+			return mo.Err[mo.Option[model.Talk]](talkRes.Error())
 		}
+		talk := talkRes.MustGet()
 		if !talk.Claimable(now) {
 			continue
 		}
 		oldest, _ := talk.OldestWaiting()
-		if !found || oldest.At.Before(bestAt) {
-			best, bestAt, found = talk, oldest.At, true
+		if best.IsAbsent() || oldest.At.Before(bestAt) {
+			best, bestAt = mo.Some(talk), oldest.At
 		}
 	}
-	return best, found, nil
+	return mo.Ok(best)
 }
 
-// claimAnswer is talk as a run gets it.
 func (s *MessengerService) claimAnswer(talk model.Talk) claimJSON {
 	answer := claimJSON{
 		Claim:     claimOf(talk),
@@ -666,12 +644,10 @@ func (s *MessengerService) claimAnswer(talk model.Talk) claimJSON {
 	return answer
 }
 
-// maxMessage is the most a Telegram message holds, in UTF-16 code units, as
-// Telegram counts.
+// maxMessage is Telegram's limit, in UTF-16 code units.
 const maxMessage = 4096
 
-// splitMessage splits text into Telegram messages: each part ends at the
-// last line break that lets it fit, or, if there is none, where it fills up.
+// splitMessage ends each part at the last line break that fits, or where it fills up.
 func splitMessage(text string) []string {
 	var parts []string
 	runes := []rune(text)
@@ -705,9 +681,7 @@ func splitMessage(text string) []string {
 	return slices.DeleteFunc(parts, func(p string) bool { return strings.TrimSpace(p) == "" })
 }
 
-// RunAtTick is the Messenger's work at each tick: it wakes the runs of every
-// Assistant whose messages still wait, such as when a run stopped without
-// answering or the Owner's usage ran out.
+// RunAtTick also wakes runs for messages still waiting, such as when a run stopped or the Owner's usage ran out.
 func (s *MessengerService) RunAtTick(ctx context.Context) error {
 	var errs []error
 	for _, assistant := range s.on() {
@@ -725,37 +699,33 @@ func (s *MessengerService) RunAtTick(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// stuck is what a bot tells the Owner when their messages failed.
 const stuck = "Sorry, something went wrong and I couldn't answer that. Please send it again."
 
-// stuckAsk is what a bot tells the Owner when only Nando's ask for work, such
-// as the Gmail Digest, failed.
+// stuckAsk is for when only Nando's ask for work failed, such as the Gmail Digest.
 const stuckAsk = "Sorry, something went wrong and I couldn't do that. Ask me if you still want it."
 
-// claimOf names the Talk's claim for the run that holds it: when it lapses,
-// as MongoDB keeps it. Each claim lapses at its own time; a new Talk keeps it.
+// claimOf names a claim by when it lapses, as MongoDB keeps it. A new Talk keeps the claim.
 func claimOf(talk model.Talk) string {
 	return talk.ClaimedUntil.UTC().Truncate(time.Millisecond).Format(time.RFC3339Nano)
 }
 
-// claimed reports whether the Talk's last claim gave the run m: a message
-// Telegram numbered before the claim's last one can still be stored after the
-// claim, as Nando's ask is when its sending and keeping straddle the claim.
+// claimed reports whether the Talk's last claim gave the run m. A message with an earlier Telegram ID can still be
+// stored after the claim, as Nando's asks sometimes are.
 func claimed(talk model.Talk, m model.TalkMessage) bool {
 	return m.TelegramMessageID <= talk.ClaimedUpTo && !m.At.After(talk.ClaimedUntil.Add(-claimFor))
 }
 
-// failStuck fails assistant's waiting messages that MaxClaims runs claimed
-// with the last claim lapsed and no reply, and tells the Owner. Messages that
-// came after the last claim stay waiting, for the next run.
+// failStuck fails the messages MaxClaims runs claimed without a reply, and tells the Owner. Those that came after
+// the last claim still wait.
 func (s *MessengerService) failStuck(ctx context.Context, assistant string) error {
 	var failed []int64
 	var anyFailed bool
 	for {
-		talk, err := s.talks.Open(ctx, assistant)
-		if err != nil {
-			return err
+		talkRes := s.talks.Open(ctx, assistant)
+		if talkRes.IsError() {
+			return talkRes.Error()
 		}
+		talk := talkRes.MustGet()
 		if !talk.Waiting() || talk.Claims < model.MaxClaims || talk.ClaimedUntil.After(s.now()) {
 			return nil
 		}
@@ -770,10 +740,12 @@ func (s *MessengerService) failStuck(ctx context.Context, assistant string) erro
 			}
 		}
 		talk.ClaimedUntil, talk.Claims = time.Time{}, 0
-		if err := s.talks.Save(ctx, talk); errors.Is(err, model.ErrTalkChanged) {
+		saveRes := s.talks.Save(ctx, talk)
+		if errors.Is(saveRes.Error(), model.ErrTalkChanged) {
 			continue
-		} else if err != nil {
-			return err
+		}
+		if saveRes.IsError() {
+			return saveRes.Error()
 		}
 		break
 	}
@@ -793,8 +765,7 @@ func (s *MessengerService) failStuck(ctx context.Context, assistant string) erro
 	return nil
 }
 
-// clearReactions removes the bot's 👀 from each of the Owner's messages ids.
-// Nando's own messages never get one.
+// clearReactions removes the bot's 👀 from the Owner's messages. Nando's own never get one.
 func (s *MessengerService) clearReactions(ctx context.Context, token string, ids []int64) {
 	for _, id := range ids {
 		if err := s.telegram.call(ctx, token, "setMessageReaction", map[string]any{
@@ -807,36 +778,36 @@ func (s *MessengerService) clearReactions(ctx context.Context, token string, ids
 	}
 }
 
-// notStartedAfter is how long the Owner's messages wait unclaimed before they
-// hear that no run started: as long as a fire stays in flight.
+// notStartedAfter is as long as a fire stays in flight.
 const notStartedAfter = 10 * time.Minute
 
-// notStarted is what a bot tells the Owner when no run started.
 const notStarted = "Claude didn't start (maybe the usage limit). I'll keep trying."
 
-// noticeNotStarted tells the Owner, once for each batch of waiting messages,
-// when no run has claimed assistant's Talk since its oldest waiting message
-// came, notStartedAfter ago. The messages keep waiting, and their 👀.
+// noticeNotStarted tells the Owner, once for each batch of waiting messages, that no run has claimed them. They
+// keep waiting.
 func (s *MessengerService) noticeNotStarted(ctx context.Context, assistant string) error {
 	if !s.tasks[assistant].CanFire() {
 		// Nothing would start a run, and nothing will retry.
 		return nil
 	}
 	for {
-		talk, err := s.talks.Open(ctx, assistant)
-		if err != nil {
-			return err
+		talkRes := s.talks.Open(ctx, assistant)
+		if talkRes.IsError() {
+			return talkRes.Error()
 		}
+		talk := talkRes.MustGet()
 		oldest, waiting := talk.OldestWaiting()
 		if !waiting || oldest.At.After(s.now().Add(-notStartedAfter)) ||
 			oldest.TelegramMessageID <= talk.ClaimedUpTo || talk.NoticedFor == oldest.TelegramMessageID {
 			return nil
 		}
 		talk.NoticedFor = oldest.TelegramMessageID
-		if err := s.talks.Save(ctx, talk); errors.Is(err, model.ErrTalkChanged) {
+		saveRes := s.talks.Save(ctx, talk)
+		if errors.Is(saveRes.Error(), model.ErrTalkChanged) {
 			continue
-		} else if err != nil {
-			return err
+		}
+		if saveRes.IsError() {
+			return saveRes.Error()
 		}
 		break
 	}
@@ -847,22 +818,16 @@ func (s *MessengerService) noticeNotStarted(ctx context.Context, assistant strin
 	return nil
 }
 
-// On reports whether the Messenger is on: some Assistant has a bot. Then
-// Notifications are sent in Telegram instead of Web Push.
 func (s *MessengerService) On() bool {
 	return len(s.on()) > 0
 }
 
-// Notify sends n to the Owner in the chat of the Assistant its ID's area
-// names, such as career for "career:…", or the Core Assistant's when that
-// Assistant has no bot: the title, a line break and the body, leaving out
-// either if empty. It joins that Assistant's Talk.
+// Notify sends n in the chat of the Assistant its ID's area names, such as career, and keeps it in their Talk.
 func (s *MessengerService) Notify(ctx context.Context, n model.Notification) error {
 	area, _, _ := strings.Cut(n.ID, ":")
 	assistant, token := "", ""
-	// Its area's Assistant, or the Core Assistant's, or, while bots are set
-	// up one at a time, any Assistant's with a bot: never lost. One that asks
-	// for work goes only to the Assistant that does it.
+	// That area's Assistant, else the Core Assistant, else any with a bot, so it is never lost. One that asks for work
+	// goes only to the Assistant that does it.
 	candidates := append([]string{area, model.CoreAssistant}, s.on()...)
 	if n.Asks {
 		candidates = []string{area}
@@ -893,29 +858,28 @@ func (s *MessengerService) Notify(ctx context.Context, n model.Notification) err
 		return err
 	}
 	if n.Asks {
-		// It waits for a run like the Owner's message, so it must be kept:
-		// unkept, no run would ever answer it.
-		if err := s.talks.AddMessage(ctx, assistant, model.TalkMessage{
+		// This one must be kept: otherwise no run would ever answer it.
+		addRes := s.talks.AddMessage(ctx, assistant, model.TalkMessage{
 			From: model.FromNando, At: s.now(), Text: text, TelegramMessageID: sent.MessageID,
 			State: model.MessageWaiting,
-		}); err != nil {
-			// The Owner already has the ask, but no run will answer it: say so
-			// rather than leave it promising work that never comes.
+		})
+		if addRes.IsError() {
+			// The Owner has the ask, but no run will answer it: say so.
 			if err := s.telegram.call(ctx, token, "sendMessage", map[string]any{"chat_id": s.cfg.OwnerID, "text": stuckAsk}); err != nil {
 				log.Printf("messenger: tell the Owner Notification %s can't be answered: %v", n.ID, err)
 			}
-			return fmt.Errorf("keep it in the %s Talk: %w", assistant, err)
+			return fmt.Errorf("keep it in the %s Talk: %w", assistant, addRes.Error())
 		}
 		s.tasks[assistant].Wake(ctx)
 		return nil
 	}
-	// In the Talk, so the Owner's answer has it as context. It answers
-	// nothing and waits for nothing, so no run is woken. The Owner has it
-	// already, so failing to keep it is only logged.
-	if err := s.talks.AddMessage(ctx, assistant, model.TalkMessage{
+	// Kept so that the Owner's answer has it as context. It wakes no run, and the Owner already has it, so failing to
+	// keep it is only logged.
+	addRes := s.talks.AddMessage(ctx, assistant, model.TalkMessage{
 		From: model.FromAssistant, At: s.now(), Text: text, TelegramMessageID: sent.MessageID,
-	}); err != nil {
-		log.Printf("messenger: keep Notification %s in the %s Talk: %v", n.ID, assistant, err)
+	})
+	if addRes.IsError() {
+		log.Printf("messenger: keep Notification %s in the %s Talk: %v", n.ID, assistant, addRes.Error())
 	}
 	return nil
 }

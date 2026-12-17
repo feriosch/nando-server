@@ -18,8 +18,7 @@ import (
 	"github.com/feriosch/nando-server/internal/testtelegram"
 )
 
-// schedulerToken is the only token the fake verifier accepts, standing in for
-// a Google-signed OIDC token from the scheduler's service account.
+// schedulerToken is the only one the fake verifier accepts, in place of Google's.
 const schedulerToken = "google-signed-scheduler-token"
 
 func verifySchedulerToken(_ context.Context, token string) error {
@@ -29,8 +28,7 @@ func verifySchedulerToken(_ context.Context, token string) error {
 	return nil
 }
 
-// tick calls POST /internal/tick as Cloud Scheduler does, with token as its
-// bearer token ("" sends no Authorization header).
+// tick sends no Authorization header if token is "".
 func (n *nando) tick(token string) *httptest.ResponseRecorder {
 	n.t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/internal/tick", nil)
@@ -42,7 +40,6 @@ func (n *nando) tick(token string) *httptest.ResponseRecorder {
 	return rec
 }
 
-// mustTick ticks as the scheduler and fails the test unless the tick succeeds.
 func (n *nando) mustTick() {
 	n.t.Helper()
 	if rec := n.tick(schedulerToken); rec.Code != http.StatusNoContent {
@@ -50,8 +47,7 @@ func (n *nando) mustTick() {
 	}
 }
 
-// provider is a Module's Notification provider that has whatever
-// Notifications a test says are due.
+// provider has whatever Notifications a test says are due.
 type provider struct{ due []model.Notification }
 
 func (p *provider) DueNotifications(context.Context, time.Time) ([]model.Notification, error) {
@@ -64,12 +60,10 @@ var eveningSummary = model.Notification{
 	Body:  "Nothing logged today",
 }
 
-// noEntriesReminder is a second Notification due with eveningSummary.
+// noEntriesReminder is due with eveningSummary.
 var noEntriesReminder = model.Notification{ID: "calories:no-entries:2026-10-20", Title: "Calories", Body: "Nothing logged yet"}
 
-// signedInWithBots returns Nando whose Messenger has bots for the Core and
-// Career Assistants, sending to a fake Telegram, and a browser on the Owner's
-// iPhone signed in, its clock set to now.
+// signedInWithBots has bots for the Core and Career Assistants, on a fake Telegram.
 func signedInWithBots(t *testing.T, now time.Time) (*nando, *browser, *testtelegram.Telegram) {
 	t.Helper()
 	telegram := testtelegram.New(t)
@@ -88,8 +82,6 @@ func signedInWithBots(t *testing.T, now time.Time) (*nando, *browser, *testteleg
 	return n, phone, telegram
 }
 
-// received is every Notification the Owner got in Telegram so far, as the
-// bots sent them: the title, a line break and the body.
 func received(telegram *testtelegram.Telegram) []string {
 	var texts []string
 	for _, c := range telegram.CallsTo("sendMessage") {
@@ -120,8 +112,7 @@ func TestWithNoBotADueNotificationWaitsUnsentAndTheTickSaysWhy(t *testing.T) {
 	n.clock.Advance(time.Minute)
 	n.mustTick()
 
-	// Not recorded as sent: the second tick finds it still due, rather than
-	// "no Notifications due".
+	// Not recorded as sent, so the second tick still finds it due.
 	want := "tick: 1 Notification due, but no Assistant has a bot to send them\n"
 	if got := logs.String(); strings.Count(got, want) != 2 || strings.Contains(got, "no Notifications due") {
 		t.Errorf("log = %q; want %q at both ticks", got, want)
@@ -154,8 +145,7 @@ func TestWithNoBotAndAFailingProviderTheTickSaysBoth(t *testing.T) {
 	}
 }
 
-// brokenProvider is a Module's provider that fails, such as when its database
-// is briefly unreachable.
+// brokenProvider fails, as when its database is briefly unreachable.
 type brokenProvider struct{}
 
 func (brokenProvider) DueNotifications(context.Context, time.Time) ([]model.Notification, error) {
@@ -195,7 +185,7 @@ func TestANotificationCoreCannotRecordDoesNotStopTheOthers(t *testing.T) {
 	}
 }
 
-// tickJob is a Module's tick job: it counts its runs and fails with err.
+// tickJob counts its runs and fails with err.
 type tickJob struct {
 	runs int
 	err  error
@@ -224,7 +214,6 @@ func TestATickJobThatFailsStopsNoNotificationNorAnotherJob(t *testing.T) {
 	}
 }
 
-// captureLog has the log write to the returned buffer until the test ends.
 func captureLog(t *testing.T) *lockedBuffer {
 	t.Helper()
 	buf := &lockedBuffer{}
@@ -234,7 +223,7 @@ func captureLog(t *testing.T) *lockedBuffer {
 	return buf
 }
 
-// lockedBuffer is a bytes.Buffer safe to write from several goroutines.
+// lockedBuffer is safe to write from several goroutines.
 type lockedBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer

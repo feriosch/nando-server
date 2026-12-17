@@ -42,7 +42,6 @@ func TestTheOwnersMessageWakesTheScheduledTaskOncePerAssistant(t *testing.T) {
 	}
 }
 
-// claimJSON is what messenger_claim_talk answers.
 type claimJSON struct {
 	Claim     string   `json:"claim"`
 	Assistant string   `json:"assistant"`
@@ -66,13 +65,11 @@ type claimJSON struct {
 	OtherAssistants []string `json:"otherAssistants"`
 }
 
-// run is a cloud run of the Assistants' scheduled task: a Connector the
-// Owner approved, calling the Messenger's Tools.
+// run is a cloud run of the Assistants' scheduled task: a Connector the Owner approved.
 type run struct {
-	n       *nando
-	session *mcp.ClientSession
-	// lastClaim is the run's last claim, which its replies pass back.
-	lastClaim string
+	n         *nando
+	session   *mcp.ClientSession
+	lastClaim string // its replies pass it back
 }
 
 func (n *nando) startRun() *run {
@@ -80,8 +77,6 @@ func (n *nando) startRun() *run {
 	return &run{n: n, session: n.mustConnectMCP(connectorTokens(n.t, n).AccessToken)}
 }
 
-// call calls the Tool name with args, fails the test if it fails, and decodes
-// its answer into a T.
 func callAs[T any](r *run, name string, args map[string]any) T {
 	r.n.t.Helper()
 	result, err := r.session.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
@@ -99,7 +94,6 @@ func callAs[T any](r *run, name string, args map[string]any) T {
 	return v
 }
 
-// claim calls messenger_claim_talk, for assistant if it isn't "".
 func (r *run) claim(assistant string) claimJSON {
 	r.n.t.Helper()
 	args := map[string]any{}
@@ -162,8 +156,7 @@ func TestARunClaimsTheTalkWaitingLongestAndOnlyOneRunHoldsIt(t *testing.T) {
 	}
 }
 
-// reply calls messenger_reply as assistant, with the run's last claim, and
-// returns how many messages it answered.
+// reply passes back the run's last claim, and returns how many messages it answered.
 func (r *run) reply(assistant, text string) int {
 	r.n.t.Helper()
 	got := callAs[map[string]any](r, "messenger_reply", map[string]any{"assistant": assistant, "text": text, "claim": r.lastClaim})
@@ -177,8 +170,7 @@ func TestALateReplyAnswersOnlyItsOwnClaim(t *testing.T) {
 	first := n.startRun()
 	first.claim("")
 	first.reply("career", "On it")
-	// The Owner writes again while the first run works long, and a second run
-	// takes it.
+	// The Owner writes again while the first run works long, and a second run takes it.
 	n.clock.Advance(3 * time.Minute)
 	n.mustPostUpdate("career", ownerSays(5002, 43, "add milk to the list"))
 	second := n.startRun()
@@ -206,7 +198,6 @@ func TestALateReplyAnswersOnlyItsOwnClaim(t *testing.T) {
 	}
 }
 
-// cleared is every message ID whose reactions a bot with token removed.
 func cleared(telegram *testtelegram.Telegram, token string) []float64 {
 	var ids []float64
 	for _, c := range telegram.CallsTo("setMessageReaction") {
@@ -258,8 +249,7 @@ func TestAReplyTooLongForOneTelegramMessageIsSplit(t *testing.T) {
 	r := n.startRun()
 	r.claim("")
 
-	// Telegram takes at most 4096 characters a message: split at the last
-	// line break that fits, or else at 4096 characters.
+	// Telegram takes at most 4096 characters a message: split at the last line break that fits, or else there.
 	para := strings.Repeat("あ", 3000)
 	long := strings.Repeat("い", 5000)
 	r.reply("career", para+"\n"+para+"\n"+long)
@@ -278,7 +268,6 @@ func TestAReplyTooLongForOneTelegramMessageIsSplit(t *testing.T) {
 	}
 }
 
-// typingBy counts the times the bot with token showed the typing status.
 func typingBy(telegram *testtelegram.Telegram, token string) int {
 	count := 0
 	for _, c := range telegram.CallsTo("sendChatAction") {
@@ -316,7 +305,6 @@ func TestTheRunsToolsKeepShowingTypingWhileMessagesWait(t *testing.T) {
 	}
 }
 
-// newTalk calls messenger_new_talk as assistant, with summary if it isn't "".
 func (r *run) newTalk(assistant, summary string) {
 	r.n.t.Helper()
 	args := map[string]any{"assistant": assistant}

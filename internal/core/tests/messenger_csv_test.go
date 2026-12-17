@@ -58,7 +58,6 @@ func TestACSVIsKnownByItsNameButASpreadsheetIsNot(t *testing.T) {
 	}
 }
 
-// csvJSON is what messenger_get_file answers about a CSV.
 type csvJSON struct {
 	Encoding  string `json:"encoding"`
 	LineCount int    `json:"lineCount"`
@@ -67,8 +66,7 @@ type csvJSON struct {
 	Text      string `json:"text"`
 }
 
-// sendCSV has the Owner send the CSV in testdata/name to the Career bot, and
-// returns a run that claimed it and the CSV's id.
+// sendCSV returns a run that claimed the CSV in testdata/name, and its id.
 func sendCSV(t *testing.T, n *nando, telegram *testtelegram.Telegram, name string) (*run, string) {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", name))
@@ -81,8 +79,6 @@ func sendCSV(t *testing.T, n *nando, telegram *testtelegram.Telegram, name strin
 	return r, r.claim("").Messages[0].Files[0].ID
 }
 
-// csvAnswer is messenger_get_file's answer about a CSV, and fails the test if
-// it failed.
 func csvAnswer(t *testing.T, result *mcp.CallToolResult) csvJSON {
 	t.Helper()
 	text, _ := result.Content[0].(*mcp.TextContent)
@@ -96,8 +92,7 @@ func csvAnswer(t *testing.T, result *mcp.CallToolResult) csvJSON {
 	return got
 }
 
-// statementText is testdata's statement-sjis.csv and statement-utf8-bom.csv,
-// as text: a made-up bank statement in Japanese.
+// statementText is testdata's statement-sjis.csv and statement-utf8-bom.csv as text, a made-up bank statement.
 const statementText = "取扱日付,入出金明細ID,受入金額（円）,払出金額（円）,詳細１,詳細２\n" +
 	"20260105,1,,3000,ATM,テスト駅前\n" +
 	"20260125,2,250000,,給与,テスト商事"
@@ -124,8 +119,6 @@ func TestAUTF8CSVIsReadWithoutItsBOM(t *testing.T) {
 	}
 }
 
-// getCSVLines calls messenger_get_file as the Career Assistant for lines of
-// the CSV with id.
 func (r *run) getCSVLines(id, lines string) *mcp.CallToolResult {
 	r.n.t.Helper()
 	result, err := r.session.CallTool(context.Background(), &mcp.CallToolParams{

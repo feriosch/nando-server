@@ -13,8 +13,6 @@ import (
 	"github.com/feriosch/nando-server/internal/server"
 )
 
-// syncKeyJSON is a Sync Key as the API lists it, and, only when it is
-// created, with its key.
 type syncKeyJSON struct {
 	ID         string     `json:"id"`
 	Name       string     `json:"name"`
@@ -23,9 +21,7 @@ type syncKeyJSON struct {
 	Key        string     `json:"key,omitempty"`
 }
 
-// createSyncKey creates a Sync Key named name, approving it with this
-// browser's Passkey, and returns the response that ends the ceremony (or the
-// first one that fails).
+// createSyncKey returns the response that ends the ceremony, or the first one that fails.
 func (d *browser) createSyncKey(name string) *httptest.ResponseRecorder {
 	d.nando.t.Helper()
 	rec := d.do(http.MethodPost, "/api/sync-keys/begin", mustJSON(d.nando.t, map[string]string{"name": name}))
@@ -35,7 +31,6 @@ func (d *browser) createSyncKey(name string) *httptest.ResponseRecorder {
 	return d.do(http.MethodPost, "/api/sync-keys/finish", d.passkey.Get(d.nando.t, d.origin, rec.Body.Bytes()))
 }
 
-// mustCreateSyncKey creates a Sync Key named name and returns it, with its key.
 func (d *browser) mustCreateSyncKey(name string) syncKeyJSON {
 	d.nando.t.Helper()
 	rec := d.createSyncKey(name)
@@ -46,7 +41,6 @@ func (d *browser) mustCreateSyncKey(name string) syncKeyJSON {
 	return created
 }
 
-// listSyncKeys answers GET /api/sync-keys.
 func (d *browser) listSyncKeys() []syncKeyJSON {
 	d.nando.t.Helper()
 	rec := d.do(http.MethodGet, "/api/sync-keys", nil)
@@ -71,12 +65,10 @@ func TestOwnerCreatesASyncKeyWithAPasskey(t *testing.T) {
 	}
 }
 
-// workoutsSync is a Module's route open to Sync Keys, which answers with what
-// it was sent.
+// workoutsSync is open to Sync Keys, and answers with what it was sent.
 const workoutsSync = "POST /api/workouts/sync"
 
-// workoutsModule is a Module with one route open to Sync Keys and one that
-// isn't.
+// workoutsModule has one route open to Sync Keys and one that isn't.
 type workoutsModule struct{}
 
 func (workoutsModule) Routes(mux *http.ServeMux) {
@@ -89,16 +81,13 @@ func (workoutsModule) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/workouts", echo)
 }
 
-// withWorkouts serves the workouts Module too, with its sync route open to
-// Sync Keys, as main wires a Module.
 func (n *nando) withWorkouts() *nando {
 	n.core.OpenToSyncKeys(workoutsSync)
 	n.handler = server.New(server.Config{AllowedOrigins: allowedOrigins, Core: n.core, Modules: []server.Module{workoutsModule{}}})
 	return n
 }
 
-// automationDo sends a request as an automation does, such as an iOS
-// Shortcut: with key as its bearer token, and no Session or Origin.
+// automationDo sends a request as an iOS Shortcut does: with key, and no Session or Origin.
 func (n *nando) automationDo(method, path, key string, body []byte) *httptest.ResponseRecorder {
 	n.t.Helper()
 	req := httptest.NewRequest(method, path, bytes.NewReader(body))
@@ -244,8 +233,7 @@ func TestASyncKeyCeremonyCannotSignIn(t *testing.T) {
 	}
 }
 
-// A refused Passkey or a used challenge answers 403, not 401: under /api/,
-// the web app takes a 401 for a lost Session and signs the Owner out.
+// 403, not 401: under /api/ the web app takes a 401 for a lost Session and signs the Owner out.
 func TestARefusedSyncKeyCreationIsForbiddenNotUnauthorized(t *testing.T) {
 	n, phone := signedInBrowser(t, wednesday)
 	// A second Passkey, on a Mac, deleted since.

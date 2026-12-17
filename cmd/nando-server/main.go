@@ -154,11 +154,11 @@ func run() error {
 
 	switch args := os.Args[1:]; {
 	case len(args) == 1 && args[0] == "enroll":
-		code, err := nandoCore.IssueEnrollmentCode(ctx)
-		if err != nil {
-			return err
+		code := nandoCore.IssueEnrollmentCode(ctx)
+		if code.IsError() {
+			return code.Error()
 		}
-		fmt.Printf("Enrollment Code: %s\nValid for one Passkey, for the next 15 minutes.\n", code)
+		fmt.Printf("Enrollment Code: %s\nValid for one Passkey, for the next 15 minutes.\n", code.MustGet())
 		return nil
 	case len(args) > 0:
 		return fmt.Errorf("unknown arguments %q; the only command is enroll", args)

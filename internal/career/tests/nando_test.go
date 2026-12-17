@@ -42,11 +42,6 @@ type nando struct {
 	telegram *testtelegram.Telegram
 }
 
-func newNando(t *testing.T) *nando {
-	t.Helper()
-	return newNandoWith(t, career.Config{})
-}
-
 // newNandoWith is newNando with the Career Module's cfg.
 func newNandoWith(t *testing.T, cfg career.Config) *nando {
 	t.Helper()
@@ -113,7 +108,7 @@ func signedInBrowserWith(t *testing.T, cfg career.Config) (*nando, *browser) {
 	t.Helper()
 	n := newNandoWith(t, cfg)
 	phone := &browser{nando: n, passkey: testpasskey.New()}
-	code, err := n.core.IssueEnrollmentCode(context.Background())
+	code, err := n.core.IssueEnrollmentCode(context.Background()).Get()
 	if err != nil {
 		t.Fatalf("IssueEnrollmentCode: %v", err)
 	}

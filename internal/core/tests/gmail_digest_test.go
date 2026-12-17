@@ -16,13 +16,11 @@ import (
 	"github.com/feriosch/nando-server/internal/testtrigger"
 )
 
-// gmailDigestJSON is the Gmail Digest in the settings (ADR 0009).
 type gmailDigestJSON struct {
 	Enabled bool   `json:"enabled"`
 	Time    string `json:"time"`
 }
 
-// gmailDigest is the saved Gmail Digest, as GET /api/settings answers it.
 func (d *browser) gmailDigest() gmailDigestJSON {
 	d.nando.t.Helper()
 	rec := d.do(http.MethodGet, "/api/settings", nil)
@@ -35,8 +33,7 @@ func (d *browser) gmailDigest() gmailDigestJSON {
 	return *s.GmailDigest
 }
 
-// putGmailDigest sends the settings with digest, keeping the others, and
-// returns the answer.
+// putGmailDigest keeps the other settings.
 func (d *browser) putGmailDigest(digest any) *httptest.ResponseRecorder {
 	d.nando.t.Helper()
 	s := d.getSettings()
@@ -44,7 +41,6 @@ func (d *browser) putGmailDigest(digest any) *httptest.ResponseRecorder {
 	return d.do(http.MethodPut, "/api/settings", mustJSON(d.nando.t, body))
 }
 
-// saveGmailDigest sets the Gmail Digest, keeping the other settings.
 func (d *browser) saveGmailDigest(digest gmailDigestJSON) {
 	d.nando.t.Helper()
 	if rec := d.putGmailDigest(digest); rec.Code != http.StatusNoContent {
@@ -108,11 +104,9 @@ func TestAGmailDigestTimeOffTheHalfHourIsRefused(t *testing.T) {
 	}
 }
 
-// gmailDigestAsk is the Gmail Digest's ask as the Core bot sends it.
 const gmailDigestAsk = "📬 Gmail Digest\nReading your new mail…"
 
-// gmailDigestNando is a Nando with the Messenger on, the Owner signed in, and the
-// Gmail Digest on at 08:00 in Tokyo, at 07:30 that day, which it returns.
+// gmailDigestNando has the Gmail Digest on at 08:00 in Tokyo, where it is 07:30.
 func gmailDigestNando(t *testing.T) (*nando, *testtelegram.Telegram, *testtrigger.Trigger, time.Time) {
 	t.Helper()
 	n, telegram, trigger := messengerNandoWithTrigger(t)
@@ -246,8 +240,7 @@ func TestAReplyNeverAnswersAGmailDigestStoredAfterItsClaim(t *testing.T) {
 		t.Fatalf("claim = %+v; want the Owner's message alone", got.Messages)
 	}
 
-	// The ask is stored after the claim, though Telegram numbered it before the
-	// Owner's message: the race between sending it and storing it.
+	// Stored after the claim, though Telegram numbered it before the Owner's message: sending it and storing it raced.
 	n.clock.Set(morning)
 	n.mustTick()
 	r.reply("core", "Nothing on the calendar today.")

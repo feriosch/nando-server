@@ -3,44 +3,35 @@ package model
 import (
 	"context"
 	"time"
+
+	"github.com/samber/mo"
 )
 
-// AuthorizationRequest is a Connector's request to be approved, from
-// /oauth/authorize until the Owner approves or denies it on the consent page.
+// AuthorizationRequest is a Connector waiting for the Owner to approve or deny it.
 type AuthorizationRequest struct {
-	ID          string `bson:"_id"`
-	ClientID    string `bson:"clientId"`
-	RedirectURI string `bson:"redirectUri"`
-	// CodeChallenge is the S256 PKCE challenge the code's verifier must match.
-	CodeChallenge string    `bson:"codeChallenge"`
+	ID            string    `bson:"_id"`
+	ClientID      string    `bson:"clientId"`
+	RedirectURI   string    `bson:"redirectUri"`
+	CodeChallenge string    `bson:"codeChallenge"` // S256 PKCE
 	State         string    `bson:"state"`
 	ExpiresAt     time.Time `bson:"expiresAt"`
 }
 
-// AuthorizationRequestsRepository reads and writes the
-// authorization_requests collection.
 type AuthorizationRequestsRepository interface {
-	Insert(ctx context.Context, request AuthorizationRequest) error
-	// Find returns the request with id, unless it has expired at now.
-	Find(ctx context.Context, id string, now time.Time) (AuthorizationRequest, error)
-	// Take deletes and returns the request with id if it is unexpired at
-	// now, so each one is approved or denied only once.
-	Take(ctx context.Context, id string, now time.Time) (AuthorizationRequest, error)
+	Insert(ctx context.Context, request AuthorizationRequest) mo.Result[bool]
+	FindByID(ctx context.Context, id string, now time.Time) mo.Result[AuthorizationRequest]
+	// Take deletes and returns an unexpired request, so it is answered only once.
+	Take(ctx context.Context, id string, now time.Time) mo.Result[AuthorizationRequest]
 }
 
-// The JSON shapes below are what the API answers with.
-
-// AuthorizationRequestJSON is a pending request as the consent page shows
-// it: which app asks, the host it will send the Owner back to, and what the
-// Tools of Core and every Module let it do, as each describes its own.
+// AuthorizationRequestJSON is what the consent page shows.
 type AuthorizationRequestJSON struct {
 	ClientName        string   `json:"clientName"`
 	RedirectHost      string   `json:"redirectHost"`
 	ToolsDescriptions []string `json:"toolsDescriptions"`
 }
 
-// RedirectJSON is where the consent page sends the browser after the Owner
-// approves or denies a request: back to the Connector.
+// RedirectJSON sends the browser back to the Connector.
 type RedirectJSON struct {
 	Redirect string `json:"redirect"`
 }

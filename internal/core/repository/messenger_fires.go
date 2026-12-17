@@ -11,17 +11,11 @@ import (
 	"github.com/feriosch/nando-server/internal/core/utils"
 )
 
-// NewMessengerFires returns the fire record of assistant's runs: its document
-// in the messenger_scheduled_task collection in db. Every Assistant's runs
-// come from the one scheduled task, but each Assistant is woken under the
-// wake rules on its own (ADR 0008).
+// NewMessengerFires returns assistant's own fire record, so each Assistant is woken on its own (ADR 0008).
 func NewMessengerFires(db *mongo.Database, assistant string) utils.FireRecord {
 	return messengerFires{collection: db.Collection("messenger_scheduled_task"), id: assistant}
 }
 
-// messengerFires is one Assistant's document in messenger_scheduled_task: its
-// last fire (firedAt), when one of its runs last claimed or answered its Talk
-// (activeAt), and when one last found nothing left and stopped (endedAt).
 type messengerFires struct {
 	collection *mongo.Collection
 	id         string
@@ -33,8 +27,7 @@ func (r messengerFires) ClaimFire(ctx context.Context, now, startingSince, activ
 	if err != nil || result.MatchedCount == 1 {
 		return err == nil, err
 	}
-	// As in Japanese's: nothing matched, so the document blocks the fire or
-	// there is none yet, and inserting it claims the fire.
+	// Nothing matched: the document blocks the fire, or there is none yet and inserting it claims the fire.
 	_, err = r.collection.InsertOne(ctx, bson.D{{Key: "_id", Value: r.id}, {Key: "firedAt", Value: now}})
 	if mongo.IsDuplicateKeyError(err) {
 		return false, nil
@@ -58,7 +51,7 @@ func (r messengerFires) RecordStopped(ctx context.Context, now time.Time) error 
 	return r.record(ctx, "endedAt", now)
 }
 
-// record sets the time field to now, unless it holds a later one.
+// record sets field to now, unless it holds a later time.
 func (r messengerFires) record(ctx context.Context, field string, now time.Time) error {
 	_, err := r.collection.UpdateOne(ctx,
 		bson.D{{Key: "_id", Value: r.id}},

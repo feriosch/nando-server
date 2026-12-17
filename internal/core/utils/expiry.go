@@ -8,9 +8,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
-// ExpiresAtIndex has MongoDB delete each document within about a minute after
-// its expiresAt. Queries should match only Unexpired documents, so none can be
-// used in between.
+// ExpiresAtIndex deletes documents up to about a minute late, so queries must match only Unexpired ones.
 var ExpiresAtIndex = mongo.IndexModel{
 	Keys:    bson.D{{Key: "expiresAt", Value: 1}},
 	Options: options.Index().SetExpireAfterSeconds(0),

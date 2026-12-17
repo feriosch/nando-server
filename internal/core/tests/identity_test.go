@@ -26,10 +26,9 @@ const (
 	sessionCookie = "nando_session"
 )
 
-// allowedOrigins is ALLOWED_ORIGINS, both under the domain example.com.
 var allowedOrigins = []string{webOrigin, betaOrigin}
 
-// clock is the time Core sees; tests set it and move it forward by hand.
+// clock is the time Core sees, which tests set by hand.
 type clock struct{ now time.Time }
 
 func (c *clock) Now() time.Time          { return c.now }
@@ -42,8 +41,7 @@ type nando struct {
 	core    *core.Core
 	handler http.Handler
 	clock   *clock
-	// db is Core's database, only for a test to set up what the API can't,
-	// never to check what Core did.
+	// db is only for setting up what the API can't, never to check what Core did.
 	db *mongo.Database
 }
 
@@ -52,8 +50,6 @@ func newNando(t *testing.T) *nando {
 	return newNandoWith(t, nil)
 }
 
-// newNandoWith is newNando with Core's Config changed by configure first,
-// such as to point the Messenger at a fake Telegram.
 func newNandoWith(t *testing.T, configure func(*core.Config)) *nando {
 	t.Helper()
 	ctx := context.Background()
@@ -90,15 +86,14 @@ func newNandoWith(t *testing.T, configure func(*core.Config)) *nando {
 // issueEnrollmentCode does what `nando-server enroll` does.
 func (n *nando) issueEnrollmentCode() string {
 	n.t.Helper()
-	code, err := n.core.IssueEnrollmentCode(context.Background())
+	code, err := n.core.IssueEnrollmentCode(context.Background()).Get()
 	if err != nil {
 		n.t.Fatalf("IssueEnrollmentCode: %v", err)
 	}
 	return code
 }
 
-// browser is one browser or Home Screen app using Nando, with its own cookies
-// and, once it has one, a Passkey on its device.
+// browser is one browser or Home Screen app, with its own cookies and, once it has one, a Passkey.
 type browser struct {
 	nando     *nando
 	origin    string
@@ -111,13 +106,11 @@ func (n *nando) newBrowser(userAgent string) *browser {
 	return n.newBrowserAt(webOrigin, userAgent)
 }
 
-// newBrowserAt is newBrowser using the web app served from origin.
 func (n *nando) newBrowserAt(origin, userAgent string) *browser {
 	return &browser{nando: n, origin: origin, userAgent: userAgent}
 }
 
-// do sends a request from the web app, carrying and keeping the Session cookie
-// the way a browser would.
+// do keeps and sends the Session cookie, as a browser does.
 func (d *browser) do(method, path string, body []byte) *httptest.ResponseRecorder {
 	d.nando.t.Helper()
 	req := httptest.NewRequest(method, path, bytes.NewReader(body))
@@ -140,10 +133,8 @@ func (d *browser) do(method, path string, body []byte) *httptest.ResponseRecorde
 	return rec
 }
 
-// enroll registers a new Passkey from this browser with code, returning the
-// response that ends the ceremony (or the first one that fails). If the
-// server excludes the Passkey this browser already has, the browser refuses
-// and enroll returns the begin response, as no finish request is sent.
+// enroll returns the response that ends the ceremony, or the first one that fails. If the server excludes the
+// Passkey this browser has, the browser refuses and no finish request is sent.
 func (d *browser) enroll(code string) *httptest.ResponseRecorder {
 	d.nando.t.Helper()
 	rec := d.do(http.MethodPost, "/auth/register/begin", mustJSON(d.nando.t, map[string]string{"code": code}))
@@ -157,8 +148,6 @@ func (d *browser) enroll(code string) *httptest.ResponseRecorder {
 	return d.do(http.MethodPost, "/auth/register/finish", d.passkey.Create(d.nando.t, d.origin, rec.Body.Bytes()))
 }
 
-// mustEnroll enrolls with a fresh Enrollment Code and fails the test if that
-// doesn't work.
 func (d *browser) mustEnroll() {
 	d.nando.t.Helper()
 	if rec := d.enroll(d.nando.issueEnrollmentCode()); rec.Code != http.StatusNoContent {
@@ -166,8 +155,7 @@ func (d *browser) mustEnroll() {
 	}
 }
 
-// signIn signs in from this browser with its Passkey, starting a Session, and
-// returns the response that ends the ceremony (or the first one that fails).
+// signIn returns the response that ends the ceremony, or the first one that fails.
 func (d *browser) signIn() *httptest.ResponseRecorder {
 	d.nando.t.Helper()
 	rec := d.do(http.MethodPost, "/auth/signin/begin", nil)
@@ -177,7 +165,6 @@ func (d *browser) signIn() *httptest.ResponseRecorder {
 	return d.do(http.MethodPost, "/auth/signin/finish", d.passkey.Get(d.nando.t, d.origin, rec.Body.Bytes()))
 }
 
-// mustSignIn signs in and fails the test if that doesn't work.
 func (d *browser) mustSignIn() {
 	d.nando.t.Helper()
 	if rec := d.signIn(); rec.Code != http.StatusNoContent {
@@ -185,7 +172,7 @@ func (d *browser) mustSignIn() {
 	}
 }
 
-// syncedFrom gives this browser the Passkey of other, as iCloud Keychain does.
+// syncedFrom gives this browser other's Passkey, as iCloud Keychain does.
 func (d *browser) syncedFrom(other *browser) *browser {
 	d.passkey = other.passkey
 	return d
@@ -286,10 +273,8 @@ func TestSimultaneousSignInsNeverLowerTheSignCount(t *testing.T) {
 	laptop := n.newBrowser("Laptop")
 	laptop.mustEnroll()
 
-	// Each round, two copies of the key finish signing in at once, one count
-	// apart. Whichever order the server takes them in, the higher count must
-	// end up stored. Timing decides whether a broken server shows it, so the
-	// race is run several times.
+	// Two copies of the key finish signing in at once, one count apart. Whichever comes first, the higher count must
+	// end up stored. Timing decides whether a broken server shows it, so the race is run several times.
 	for round := uint32(1); round <= 20; round++ {
 		base := 10 * round
 		laptop.passkey.SetSignCount(base)
@@ -444,7 +429,6 @@ func TestSessionRenewsAtMostOnceADay(t *testing.T) {
 	}
 }
 
-// sessionCookieIn returns the Session cookie rec sets, if any.
 func sessionCookieIn(rec *httptest.ResponseRecorder) *http.Cookie {
 	for _, c := range rec.Result().Cookies() {
 		if c.Name == sessionCookie {
@@ -454,7 +438,6 @@ func sessionCookieIn(rec *httptest.ResponseRecorder) *http.Cookie {
 	return nil
 }
 
-// sessionJSON is one Session as GET /api/sessions lists it.
 type sessionJSON struct {
 	ID        string    `json:"id"`
 	UserAgent string    `json:"userAgent"`
@@ -526,7 +509,6 @@ func TestDeletingASessionSignsItsBrowserOut(t *testing.T) {
 	}
 }
 
-// passkeyJSON is one Passkey as GET /api/passkeys lists it.
 type passkeyJSON struct {
 	ID        string    `json:"id"`
 	CreatedAt time.Time `json:"createdAt"`
@@ -593,8 +575,8 @@ func TestReEnrollingADeviceKeepsItsPasskey(t *testing.T) {
 	phone := n.newBrowser("iPhone")
 	phone.mustEnroll()
 
-	// Without the server excluding it, the authenticator would silently replace
-	// this Passkey with a new one, leaving the old one listed but unusable.
+	// If the server did not exclude it, the authenticator would silently replace this Passkey, leaving the old one
+	// listed but unusable.
 	phone.enroll(n.issueEnrollmentCode())
 
 	if got := phone.listPasskeys(); len(got) != 1 || got[0].ID != phone.passkey.ID() {

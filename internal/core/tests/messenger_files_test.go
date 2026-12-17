@@ -16,8 +16,7 @@ import (
 	"github.com/feriosch/nando-server/internal/testtelegram"
 )
 
-// ownerSendsFile is the Owner's file, with caption, as Telegram posts a
-// document: its file_id, name, type and size in bytes.
+// ownerSendsFile is a file as Telegram posts a document.
 func ownerSendsFile(updateID, messageID int64, caption, fileID, name, mimeType string, size int) telegramUpdate {
 	u := ownerSays(updateID, messageID, "")
 	u.Message.Caption = caption
@@ -92,7 +91,6 @@ func TestALargePDFOrAnotherKindOfFileIsAnsweredButNotKept(t *testing.T) {
 	}
 }
 
-// fileJSON is what messenger_get_file answers about a PDF.
 type fileJSON struct {
 	Name      string `json:"name"`
 	PageCount int    `json:"pageCount"`
@@ -103,8 +101,6 @@ type fileJSON struct {
 	Scanned bool `json:"scanned"`
 }
 
-// getFile calls messenger_get_file as assistant for the file with id, and
-// pages if it isn't "".
 func (r *run) getFile(assistant, id, pages string) *mcp.CallToolResult {
 	r.n.t.Helper()
 	args := map[string]any{"assistant": assistant, "id": id}
@@ -118,8 +114,6 @@ func (r *run) getFile(assistant, id, pages string) *mcp.CallToolResult {
 	return result
 }
 
-// fileAnswer is messenger_get_file's answer about the file, from its first,
-// JSON, content, and fails the test if it failed.
 func fileAnswer(t *testing.T, result *mcp.CallToolResult) fileJSON {
 	t.Helper()
 	text, _ := result.Content[0].(*mcp.TextContent)
@@ -133,8 +127,7 @@ func fileAnswer(t *testing.T, result *mcp.CallToolResult) fileJSON {
 	return got
 }
 
-// sendPDF has the Owner send the PDF in testdata/name to the Career bot, and
-// returns a run that claimed it and the PDF's id.
+// sendPDF returns a run that claimed the PDF in testdata/name, and its id.
 func sendPDF(t *testing.T, n *nando, telegram *testtelegram.Telegram, name string) (*run, string) {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", name))

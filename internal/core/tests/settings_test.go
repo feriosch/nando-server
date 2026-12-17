@@ -10,10 +10,9 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
-// wednesday is a Wednesday at noon UTC, in the week starting Monday 2026-10-19.
+// wednesday is at noon UTC, in the week starting Monday 2026-10-19.
 var wednesday = time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)
 
-// settingsJSON is Core's settings as GET /api/settings answers them.
 type settingsJSON struct {
 	TimeZone string `json:"timeZone"`
 	HeightCm *int   `json:"heightCm"`

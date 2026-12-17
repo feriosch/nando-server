@@ -8,39 +8,34 @@ import (
 	"strings"
 	"time"
 
+	"github.com/samber/mo"
 	"go.mongodb.org/mongo-driver/v2/bson"
 
 	"github.com/feriosch/nando-server/internal/core/model"
 	"github.com/feriosch/nando-server/internal/core/utils"
 )
 
-// gmailFilingsKeptDays is how long the Filing Record keeps an entry.
+// gmailFilingsKeptDays is enough, as undo is for recent mistakes.
 const gmailFilingsKeptDays = 90
 
-// maxGmailFilingsListed is the most entries core_list_gmail_filings answers.
 const maxGmailFilingsListed = 200
 
-// GmailFilingsService keeps the Filing Record: what each Gmail Filing changed,
-// so the Owner can ask the Core Assistant to undo it (ADR 0011). Nando never
-// touches Gmail itself: the run records what it did, and undoes it with
-// Gmail's Tools.
+// GmailFilingsService keeps what each Gmail Filing changed, so it can be undone (ADR 0011). Nando never touches
+// Gmail itself: the run does.
 type GmailFilingsService struct {
 	filings  model.GmailFilingsRepository
 	settings *SettingsService
 	now      func() time.Time
 }
 
-// NewGmailFilings returns the GmailFilingsService over filings.
 func NewGmailFilings(filings model.GmailFilingsRepository, settings *SettingsService, now func() time.Time) *GmailFilingsService {
 	return &GmailFilingsService{filings: filings, settings: settings, now: now}
 }
 
-// ToolsDescription says what the Filing Record's Tools let a Connector do.
 func (s *GmailFilingsService) ToolsDescription() string {
 	return "record how it files your Gmail, and find what it filed so it can undo it"
 }
 
-// Tools are the Filing Record's Tools, for the Core Assistant's run.
 func (s *GmailFilingsService) Tools() []model.Tool {
 	return []model.Tool{
 		{
@@ -72,9 +67,9 @@ func (s *GmailFilingsService) Tools() []model.Tool {
 				if err := json.Unmarshal(arguments, &args); err != nil {
 					return nil, err
 				}
-				today, err := s.settings.Today(ctx)
-				if err != nil {
-					return nil, err
+				today := s.settings.Today(ctx)
+				if today.IsError() {
+					return nil, today.Error()
 				}
 				at := s.now()
 				filings := make([]model.GmailFiling, 0, len(args.Entries))
@@ -86,14 +81,16 @@ func (s *GmailFilingsService) Tools() []model.Tool {
 						return nil, fmt.Errorf("entry %d has a label without its id; nothing was recorded", i+1)
 					}
 					filings = append(filings, model.GmailFiling{
-						ID: bson.NewObjectID().Hex(), Day: today, At: at,
+						ID: bson.NewObjectID().Hex(), Day: today.MustGet(), At: at,
 						ThreadID: e.ThreadID, Subject: e.Subject, From: e.From,
-						Added: orEmpty(e.Added), Removed: orEmpty(e.Removed),
+						Added:   mo.EmptyableToOption(e.Added).OrElse([]model.GmailLabel{}),
+						Removed: mo.EmptyableToOption(e.Removed).OrElse([]model.GmailLabel{}),
 						Starred: e.Starred, Reason: e.Reason,
 					})
 				}
-				if err := s.filings.Add(ctx, filings); err != nil {
-					return nil, err
+				addFilings := s.filings.Add(ctx, filings)
+				if addFilings.IsError() {
+					return nil, addFilings.Error()
 				}
 				ids := make([]string, 0, len(filings))
 				for _, f := range filings {
@@ -123,25 +120,28 @@ func (s *GmailFilingsService) Tools() []model.Tool {
 				if err := json.Unmarshal(arguments, &args); err != nil {
 					return nil, err
 				}
-				from, to, err := filingDays(args.Day, args.From, args.To)
-				if err != nil {
-					return nil, err
+				filterRes := filingDays(args.Day, args.From, args.To)
+				if filterRes.IsError() {
+					return nil, filterRes.Error()
 				}
-				filings, more, err := s.filings.List(ctx, model.GmailFilingsFilter{From: from, To: to, Query: strings.TrimSpace(args.Query)}, maxGmailFilingsListed)
-				if err != nil {
-					return nil, err
+				filter := filterRes.MustGet()
+				filter.Query = strings.TrimSpace(args.Query)
+				filingsRes := s.filings.List(ctx, filter, maxGmailFilingsListed)
+				if filingsRes.IsError() {
+					return nil, filingsRes.Error()
 				}
-				out := make([]model.GmailFilingJSON, 0, len(filings))
-				for _, f := range filings {
+				filings := filingsRes.MustGet()
+				out := make([]model.GmailFilingJSON, 0, len(filings.Filings))
+				for _, f := range filings.Filings {
 					out = append(out, f.JSON())
 				}
-				return map[string]any{"filings": out, "more": more}, nil
+				return map[string]any{"filings": out, "more": filings.More}, nil
 			},
 		},
 		{
 			Name: "core_mark_gmail_filing_undone",
 			Description: "Marks a Filing Record entry undone, after reversing its change with Gmail's Tools: " +
-				"removing the labels it added, adding back those it removed (INBOX moves the thread back to the inbox), and unstarring it if it was starred. " +
+				"removing the labels it added, adding back those it removed (INBOX moves the thread back to the inbox), and un-starring it if it was starred. " +
 				"Marking it again changes nothing.",
 			InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","description":"The entry's ID, from core_list_gmail_filings."}},"required":["id"]}`),
 			Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
@@ -151,51 +151,54 @@ func (s *GmailFilingsService) Tools() []model.Tool {
 				if err := json.Unmarshal(arguments, &args); err != nil {
 					return nil, err
 				}
-				filing, err := s.filings.MarkUndone(ctx, args.ID, s.now())
-				if errors.Is(err, utils.ErrNotFound) {
-					return nil, fmt.Errorf("no Filing Record entry %q: it may be older than %d days", args.ID, gmailFilingsKeptDays)
+				filingRes := s.filings.MarkUndone(ctx, args.ID, s.now())
+				if filingRes.IsError() {
+					if errors.Is(filingRes.Error(), utils.ErrNotFound) {
+						return nil, fmt.Errorf("no Filing Record entry %q: it may be older than %d days", args.ID, gmailFilingsKeptDays)
+					}
+					return nil, filingRes.Error()
 				}
-				if err != nil {
-					return nil, err
-				}
-				return map[string]any{"filing": filing.JSON()}, nil
+				return map[string]any{"filing": filingRes.MustGet().JSON()}, nil
 			},
 		},
 	}
 }
 
-// RunAtTick drops the entries older than gmailFilingsKeptDays: undo is for
-// recent mistakes.
+// RunAtTick drops the entries older than gmailFilingsKeptDays.
 func (s *GmailFilingsService) RunAtTick(ctx context.Context) error {
-	return s.filings.DeleteBefore(ctx, s.now().AddDate(0, 0, -gmailFilingsKeptDays))
+	deletionRes := s.filings.DeleteBefore(ctx, s.now().AddDate(0, 0, -gmailFilingsKeptDays))
+	if deletionRes.IsError() {
+		return deletionRes.Error()
+	}
+	return nil
 }
 
-// filingDays are the first and last Days to list: day alone, or from to to.
-func filingDays(day, from, to string) (model.Day, model.Day, error) {
+// filingDays takes day alone, or from and to.
+func filingDays(day, from, to string) mo.Result[model.GmailFilingsFilter] {
 	if day != "" {
 		if from != "" || to != "" {
-			return "", "", errors.New("give a day, or from and to, not both")
+			return mo.Errf[model.GmailFilingsFilter]("give a day, or from and to, not both")
 		}
 		d, err := model.ParseDay(day)
 		if err != nil {
-			return "", "", errors.New("day must be a Day, YYYY-MM-DD")
+			return mo.Errf[model.GmailFilingsFilter]("day must be a Day, YYYY-MM-DD")
 		}
-		return d, d, nil
+		return mo.Ok(model.GmailFilingsFilter{From: d, To: d})
 	}
 	first, err1 := model.ParseDay(from)
 	last, err2 := model.ParseDay(to)
 	switch {
 	case from == "" && to == "":
-		return "", "", errors.New("give a day, or from and to")
+		return mo.Errf[model.GmailFilingsFilter]("give a day, or from and to")
 	case err1 != nil || err2 != nil:
-		return "", "", errors.New("from and to must both be Days, YYYY-MM-DD")
+		return mo.Errf[model.GmailFilingsFilter]("from and to must both be Days, YYYY-MM-DD")
 	case last < first:
-		return "", "", errors.New("to comes before from")
+		return mo.Errf[model.GmailFilingsFilter]("to comes before from")
 	}
-	return first, last, nil
+	return mo.Ok(model.GmailFilingsFilter{From: first, To: last})
 }
 
-// labelsHaveIDs is whether every label has Gmail's ID, which undo needs.
+// labelsHaveIDs checks for Gmail's IDs, which undo needs.
 func labelsHaveIDs(labels []model.GmailLabel) bool {
 	for _, l := range labels {
 		if strings.TrimSpace(l.ID) == "" {
@@ -203,12 +206,4 @@ func labelsHaveIDs(labels []model.GmailLabel) bool {
 		}
 	}
 	return true
-}
-
-// orEmpty is labels, or an empty list for none.
-func orEmpty(labels []model.GmailLabel) []model.GmailLabel {
-	if labels == nil {
-		return []model.GmailLabel{}
-	}
-	return labels
 }
