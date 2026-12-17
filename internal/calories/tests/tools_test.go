@@ -234,6 +234,17 @@ func TestAConnectorSavesANewMealWithItsMealTags(t *testing.T) {
 	}
 }
 
+// Clients decode M\u0026S the same, but a Connector's model reads the text itself.
+func TestAToolAnswersAMealsStoreAsTheOwnerWroteIt(t *testing.T) {
+	_, phone := signedInBrowser(t, wednesday)
+
+	got := callTool[json.RawMessage](t, phone.connect(), "calories_save_meal", map[string]any{"name": "Wrap", "kcal": 400, "store": "M&S"})
+
+	if !strings.Contains(string(got), `"store":"M&S"`) {
+		t.Errorf("calories_save_meal answered %s, want the store as M&S", got)
+	}
+}
+
 func TestAConnectorChangesOnlyWhatItSendsOfAMeal(t *testing.T) {
 	_, phone := signedInBrowser(t, wednesday)
 	id := phone.createMeal(onigiri)

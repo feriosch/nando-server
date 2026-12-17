@@ -5,30 +5,27 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"github.com/samber/mo"
+
 	"github.com/feriosch/nando-server/internal/calories/model"
 	"github.com/feriosch/nando-server/internal/calories/utils"
 	coremodel "github.com/feriosch/nando-server/internal/core/model"
 	coreutils "github.com/feriosch/nando-server/internal/core/utils"
 )
 
-// DaysService answers how each Day went: its Entries and Consumed Calories
-// against the Daily Limit it had. It asks the EntriesService which Days can
-// be logged on.
+// DaysService answers how each Day went.
 type DaysService struct {
 	entries     model.EntriesRepository
 	dailyLimits model.DailyLimitsRepository
-	// activity answers each Day's Steps and Burned Calories.
-	activity *ActivityService
-	core     coremodel.CoreService
+	activity    *ActivityService
+	core        coremodel.CoreService
 }
 
-// NewDays returns the DaysService.
 func NewDays(entries model.EntriesRepository, dailyLimits model.DailyLimitsRepository, activity *ActivityService,
 	core coremodel.CoreService) *DaysService {
 	return &DaysService{entries: entries, dailyLimits: dailyLimits, activity: activity, core: core}
 }
 
-// Routes adds the Day routes to mux, under /api/calories/.
 func (s *DaysService) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/calories/days/{day}", s.getDay)
 	mux.HandleFunc("GET /api/calories/history", s.history)
@@ -45,84 +42,80 @@ func toCaloriesJSON(d model.DayCalories) model.CaloriesJSON {
 	}
 }
 
-// dayView returns day's Entries with its Consumed Calories against its Daily
-// Limit, and its Steps and Burned Calories with what they come from.
-func (s *DaysService) dayView(ctx context.Context, day coremodel.Day) (model.DayJSON, error) {
-	calories, entries, err := s.dayCalories(ctx, day)
-	if err != nil {
-		return model.DayJSON{}, err
+func (s *DaysService) dayView(ctx context.Context, day coremodel.Day) mo.Result[model.DayJSON] {
+	eatenRes := s.dayCalories(ctx, day)
+	if eatenRes.IsError() {
+		return mo.Err[model.DayJSON](eatenRes.Error())
 	}
-	activity, err := s.activity.dayActivity(ctx, day)
-	if err != nil {
-		return model.DayJSON{}, err
+	eaten := eatenRes.MustGet()
+	activityRes := s.activity.dayActivity(ctx, day)
+	if activityRes.IsError() {
+		return mo.Err[model.DayJSON](activityRes.Error())
 	}
-	return model.DayJSON{
-		CaloriesJSON:       toCaloriesJSON(calories),
+	activity := activityRes.MustGet()
+	return mo.Ok(model.DayJSON{
+		CaloriesJSON:       toCaloriesJSON(eaten.calories),
 		ActivityTotalsJSON: toActivityTotalsJSON(activity),
-		Entries:            utils.ToEntryJSONs(entries),
+		Entries:            utils.ToEntryJSONs(eaten.entries),
 		Activity:           toActivityJSON(activity),
-	}, nil
+	})
 }
 
-// dayCalories returns day's Consumed Calories against the Daily Limit it had,
-// and the Entries they come from.
-func (s *DaysService) dayCalories(ctx context.Context, day coremodel.Day) (model.DayCalories, []model.Entry, error) {
+// eatenOnDay is a Day's Consumed Calories and the Entries they come from.
+type eatenOnDay struct {
+	calories model.DayCalories
+	entries  []model.Entry
+}
+
+func (s *DaysService) dayCalories(ctx context.Context, day coremodel.Day) mo.Result[eatenOnDay] {
 	return dayCalories(ctx, s.entries, s.dailyLimits, day)
 }
 
-// dayCalories returns day's Consumed Calories, read from entries, against
-// the Daily Limit it had, read from dailyLimits, and the Entries they come
-// from.
 func dayCalories(ctx context.Context, entries model.EntriesRepository, dailyLimits model.DailyLimitsRepository,
-	day coremodel.Day) (model.DayCalories, []model.Entry, error) {
-	list, err := entries.ListOnDay(ctx, day)
-	if err != nil {
-		return model.DayCalories{}, nil, err
+	day coremodel.Day) mo.Result[eatenOnDay] {
+	listRes := entries.ListOnDay(ctx, day)
+	if listRes.IsError() {
+		return mo.Err[eatenOnDay](listRes.Error())
 	}
-	limits, err := dailyLimits.List(ctx)
-	if err != nil {
-		return model.DayCalories{}, nil, err
+	list := listRes.MustGet()
+	limits := dailyLimits.List(ctx)
+	if limits.IsError() {
+		return mo.Err[eatenOnDay](limits.Error())
 	}
-	return limits.Calories(day, model.ConsumedCalories(list)), list, nil
+	return mo.Ok(eatenOnDay{calories: limits.MustGet().Calories(day, model.ConsumedCalories(list)), entries: list})
 }
 
-// getDay answers the Day view: the Day's Entries, its Consumed Calories, its
-// Daily Limit and what remains of it.
 func (s *DaysService) getDay(w http.ResponseWriter, r *http.Request) {
 	day, ok := utils.PathDay(w, r)
 	if !ok {
 		return
 	}
-	view, err := s.dayView(r.Context(), day)
-	if err != nil {
-		coreutils.ServerError(w, err)
+	view := s.dayView(r.Context(), day)
+	if view.IsError() {
+		coreutils.ServerError(w, view.Error())
 		return
 	}
-	coreutils.WriteJSON(w, http.StatusOK, view)
+	coreutils.WriteJSON(w, http.StatusOK, view.MustGet())
 }
 
-// homeCard answers the Calories Home Card: today's Consumed Calories against
-// the Daily Limit, and its Steps and Burned Calories.
 func (s *DaysService) homeCard(w http.ResponseWriter, r *http.Request) {
 	today, err := s.core.Today(r.Context())
 	if err != nil {
 		coreutils.ServerError(w, err)
 		return
 	}
-	view, err := s.dayView(r.Context(), today)
-	if err != nil {
-		coreutils.ServerError(w, err)
+	viewRes := s.dayView(r.Context(), today)
+	if viewRes.IsError() {
+		coreutils.ServerError(w, viewRes.Error())
 		return
 	}
+	view := viewRes.MustGet()
 	coreutils.WriteJSON(w, http.StatusOK, model.DayTotalsJSON{CaloriesJSON: view.CaloriesJSON, ActivityTotalsJSON: view.ActivityTotalsJSON})
 }
 
-// maxHistoryDays is the most Days the history answers at once: a leap year.
-const maxHistoryDays = 366
+const maxHistoryDays = 366 // a leap year
 
-// history lists every Day from ?from= to ?to= (today at the latest), newest
-// first, with its Consumed Calories against the Daily Limit it had, and its
-// Steps and Burned Calories.
+// history is newest first, and includes both ?from= and ?to=.
 func (s *DaysService) history(w http.ResponseWriter, r *http.Request) {
 	from, errFrom := coremodel.ParseDay(r.URL.Query().Get("from"))
 	to, errTo := coremodel.ParseDay(r.URL.Query().Get("to"))
@@ -143,36 +136,32 @@ func (s *DaysService) history(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "to must be today or before it", http.StatusBadRequest)
 		return
 	}
-	consumed, err := s.entries.ConsumedByDay(r.Context(), from, to)
-	if err != nil {
-		coreutils.ServerError(w, err)
+	consumed := s.entries.ConsumedByDay(r.Context(), from, to)
+	if consumed.IsError() {
+		coreutils.ServerError(w, consumed.Error())
 		return
 	}
-	limits, err := s.dailyLimits.List(r.Context())
-	if err != nil {
-		coreutils.ServerError(w, err)
+	limits := s.dailyLimits.List(r.Context())
+	if limits.IsError() {
+		coreutils.ServerError(w, limits.Error())
 		return
 	}
-	activity, err := s.activity.activityBetween(r.Context(), from, to)
-	if err != nil {
-		coreutils.ServerError(w, err)
+	activity := s.activity.activityBetween(r.Context(), from, to)
+	if activity.IsError() {
+		coreutils.ServerError(w, activity.Error())
 		return
 	}
 	list := []model.DayTotalsJSON{}
 	for day := to; day >= from; day = day.AddDays(-1) {
-		var kcal *int
-		if k, logged := consumed[day]; logged {
-			kcal = &k
-		}
+		kcal, logged := consumed.MustGet()[day]
 		list = append(list, model.DayTotalsJSON{
-			CaloriesJSON:       toCaloriesJSON(limits.Calories(day, kcal)),
-			ActivityTotalsJSON: toActivityTotalsJSON(activity[day]),
+			CaloriesJSON:       toCaloriesJSON(limits.MustGet().Calories(day, mo.TupleToOption(kcal, logged))),
+			ActivityTotalsJSON: toActivityTotalsJSON(activity.MustGet()[day]),
 		})
 	}
 	coreutils.WriteJSON(w, http.StatusOK, list)
 }
 
-// Tools are what the DaysService offers Connectors.
 func (s *DaysService) Tools() []coremodel.Tool {
 	return []coremodel.Tool{{
 		Name: "calories_get_day",
@@ -194,9 +183,9 @@ func (s *DaysService) getDayTool(ctx context.Context, arguments json.RawMessage)
 	if err := json.Unmarshal(arguments, &args); err != nil {
 		return nil, err
 	}
-	day, err := toolDay(ctx, s.core, args.Day)
-	if err != nil {
-		return nil, err
+	day := toolDay(ctx, s.core, args.Day)
+	if day.IsError() {
+		return nil, day.Error()
 	}
-	return s.dayView(ctx, day)
+	return s.dayView(ctx, day.MustGet()).Get()
 }

@@ -9,27 +9,25 @@ import (
 	"slices"
 	"time"
 
+	"github.com/samber/mo"
+
 	"github.com/feriosch/nando-server/internal/calories/model"
 	"github.com/feriosch/nando-server/internal/calories/utils"
 	coremodel "github.com/feriosch/nando-server/internal/core/model"
 	coreutils "github.com/feriosch/nando-server/internal/core/utils"
 )
 
-// MealsService handles requests and Tools about Meals. It reads Entries too, for the
-// quick list's counts.
 type MealsService struct {
 	meals   model.MealsRepository
-	entries model.EntriesRepository
+	entries model.EntriesRepository // counted to order the quick list
 	core    coremodel.CoreService
 	now     func() time.Time
 }
 
-// NewMeals returns the MealsService, with now as its clock.
 func NewMeals(meals model.MealsRepository, entries model.EntriesRepository, core coremodel.CoreService, now func() time.Time) *MealsService {
 	return &MealsService{meals: meals, entries: entries, core: core, now: now}
 }
 
-// Routes adds the Meal routes to mux, under /api/calories/meals.
 func (s *MealsService) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/calories/meals", s.listMeals)
 }
@@ -43,29 +41,22 @@ func toMealJSON(m model.Meal) model.MealJSON {
 		ID:       m.ID,
 		Name:     m.Name,
 		Kcal:     m.Kcal,
-		Store:    utils.OrNull(m.Store),
-		Emoji:    utils.OrNull(m.Emoji),
-		ImageURL: utils.OrNull(m.ImageURL),
+		Store:    mo.EmptyableToOption(m.Store).ToPointer(),
+		Emoji:    mo.EmptyableToOption(m.Emoji).ToPointer(),
+		ImageURL: mo.EmptyableToOption(m.ImageURL).ToPointer(),
 		Tags:     tags,
 		Pinned:   m.Pinned,
-		Archived: m.ArchivedAt != nil,
+		Archived: m.ArchivedAt.IsPresent(),
 	}
 }
 
-// listMeals lists the Meals in use by name, or with ?archived=true the
-// archived ones.
 func (s *MealsService) listMeals(w http.ResponseWriter, r *http.Request) {
-	meals, err := s.meals.List(r.Context(), r.URL.Query().Get("archived") == "true")
-	if err != nil {
-		coreutils.ServerError(w, err)
+	meals := s.meals.List(r.Context(), r.URL.Query().Get("archived") == "true")
+	if meals.IsError() {
+		coreutils.ServerError(w, meals.Error())
 		return
 	}
-	writeMeals(w, meals)
-}
-
-// writeMeals answers 200 with meals as the API lists them.
-func writeMeals(w http.ResponseWriter, meals []model.Meal) {
-	coreutils.WriteJSON(w, http.StatusOK, toMealJSONs(meals))
+	coreutils.WriteJSON(w, http.StatusOK, toMealJSONs(meals.MustGet()))
 }
 
 func toMealJSONs(meals []model.Meal) []model.MealJSON {
@@ -76,62 +67,61 @@ func toMealJSONs(meals []model.Meal) []model.MealJSON {
 	return list
 }
 
-// fromMealBody turns the Meal the API was sent into a Meal, or explains what's
-// wrong with it.
-func fromMealBody(j model.MealBody) (model.Meal, error) {
-	name, err := utils.CheckName("name", j.Name)
-	if err != nil {
-		return model.Meal{}, err
+func fromMealBody(j model.MealBody) mo.Result[model.Meal] {
+	name := utils.CheckName("name", j.Name)
+	if name.IsError() {
+		return mo.Err[model.Meal](name.Error())
 	}
-	kcal, err := utils.CheckKcal("kcal", j.Kcal)
-	if err != nil {
-		return model.Meal{}, err
+	kcal := utils.CheckKcal("kcal", j.Kcal)
+	if kcal.IsError() {
+		return mo.Err[model.Meal](kcal.Error())
 	}
-	store, err := utils.CheckOptional("store", j.Store, utils.MaxNameLength)
-	if err != nil {
-		return model.Meal{}, err
+	store := utils.CheckOptional("store", j.Store, utils.MaxNameLength)
+	if store.IsError() {
+		return mo.Err[model.Meal](store.Error())
 	}
-	emoji, err := utils.CheckOptional("emoji", j.Emoji, utils.MaxEmojiLength)
-	if err != nil {
-		return model.Meal{}, err
+	emoji := utils.CheckOptional("emoji", j.Emoji, utils.MaxEmojiLength)
+	if emoji.IsError() {
+		return mo.Err[model.Meal](emoji.Error())
 	}
-	imageURL := utils.OrEmpty(j.ImageURL)
+	imageURL := j.ImageURL.OrEmpty()
 	if u, err := url.Parse(imageURL); imageURL != "" && (err != nil || u.Scheme != "https" || u.Host == "") {
-		return model.Meal{}, errors.New("imageUrl must be an https: URL, or null")
+		return mo.Errf[model.Meal]("imageUrl must be an https: URL, or null")
 	}
-	tags, err := utils.CheckTags(j.Tags)
-	if err != nil {
-		return model.Meal{}, err
+	tags := utils.CheckTags(j.Tags)
+	if tags.IsError() {
+		return mo.Err[model.Meal](tags.Error())
 	}
-	return model.Meal{
-		Name:     name,
-		Kcal:     kcal,
-		Store:    store,
-		Emoji:    emoji,
+	return mo.Ok(model.Meal{
+		Name:     name.MustGet(),
+		Kcal:     kcal.MustGet(),
+		Store:    store.MustGet(),
+		Emoji:    emoji.MustGet(),
 		ImageURL: imageURL,
-		Tags:     tags,
+		Tags:     tags.MustGet(),
 		Pinned:   j.Pinned,
-	}, nil
+	})
 }
 
-// quickListDays is how many Days, today included, the quick list counts
-// Entries over.
+// quickListDays is how many Days, today included, the quick list counts Entries over.
 const quickListDays = 30
 
 // quick returns the Meals in use in the quick list's order.
-func (s *MealsService) quick(ctx context.Context) ([]model.Meal, error) {
+func (s *MealsService) quick(ctx context.Context) mo.Result[[]model.Meal] {
 	today, err := s.core.Today(ctx)
 	if err != nil {
-		return nil, err
+		return mo.Err[[]model.Meal](err)
 	}
-	meals, err := s.meals.List(ctx, false)
-	if err != nil {
-		return nil, err
+	mealsRes := s.meals.List(ctx, false)
+	if mealsRes.IsError() {
+		return mealsRes
 	}
-	counts, err := s.entries.CountByMeal(ctx, today.AddDays(1-quickListDays), today)
-	if err != nil {
-		return nil, err
+	meals := mealsRes.MustGet()
+	countsRes := s.entries.CountByMeal(ctx, today.AddDays(1-quickListDays), today)
+	if countsRes.IsError() {
+		return mo.Err[[]model.Meal](countsRes.Error())
 	}
+	counts := countsRes.MustGet()
 	// meals are by name, which a stable sort keeps among equals.
 	slices.SortStableFunc(meals, func(a, b model.Meal) int {
 		if a.Pinned != b.Pinned {
@@ -142,10 +132,9 @@ func (s *MealsService) quick(ctx context.Context) ([]model.Meal, error) {
 		}
 		return counts[b.ID] - counts[a.ID]
 	})
-	return meals, nil
+	return mo.Ok(meals)
 }
 
-// Tools are what the MealsService offers Connectors.
 func (s *MealsService) Tools() []coremodel.Tool {
 	return []coremodel.Tool{{
 		Name: "calories_list_meals",
@@ -188,98 +177,88 @@ func (s *MealsService) Tools() []coremodel.Tool {
 }
 
 func (s *MealsService) archiveMealTool(ctx context.Context, arguments json.RawMessage) (any, error) {
-	now := s.now()
-	return s.setArchivedAtTool(ctx, arguments, &now)
+	return s.setArchivedAtTool(ctx, arguments, mo.Some(s.now()))
 }
 
 func (s *MealsService) restoreMealTool(ctx context.Context, arguments json.RawMessage) (any, error) {
-	return s.setArchivedAtTool(ctx, arguments, nil)
+	return s.setArchivedAtTool(ctx, arguments, mo.None[time.Time]())
 }
 
-// setArchivedAtTool archives the Meal a Tool was sent at archivedAt, or with
-// nil restores it, and answers the Meal.
-func (s *MealsService) setArchivedAtTool(ctx context.Context, arguments json.RawMessage, archivedAt *time.Time) (any, error) {
+// setArchivedAtTool restores the Meal if archivedAt is None.
+func (s *MealsService) setArchivedAtTool(ctx context.Context, arguments json.RawMessage, archivedAt mo.Option[time.Time]) (any, error) {
 	var args struct {
 		ID string `json:"id"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
 		return nil, err
 	}
-	err := s.meals.SetArchivedAt(ctx, args.ID, archivedAt)
-	if errors.Is(err, coreutils.ErrNotFound) {
-		return nil, utils.Invalid("there's no such Meal")
-	} else if err != nil {
-		return nil, err
+	updateRes := s.meals.SetArchivedAt(ctx, args.ID, archivedAt)
+	if updateRes.IsError() {
+		if errors.Is(updateRes.Error(), coreutils.ErrNotFound) {
+			return nil, utils.Invalid("there's no such Meal")
+		}
+		return nil, updateRes.Error()
 	}
-	meal, err := s.meals.Find(ctx, args.ID)
-	if err != nil {
-		return nil, err
+	meal := s.meals.Find(ctx, args.ID)
+	if meal.IsError() {
+		return nil, meal.Error()
 	}
-	return toMealJSON(meal), nil
+	return toMealJSON(meal.MustGet()), nil
 }
 
 func (s *MealsService) saveMealTool(ctx context.Context, arguments json.RawMessage) (any, error) {
 	var args struct {
-		ID     string    `json:"id"`
-		Name   *string   `json:"name"`
-		Kcal   *int      `json:"kcal"`
-		Store  *string   `json:"store"`
-		Emoji  *string   `json:"emoji"`
-		Tags   *[]string `json:"tags"`
-		Pinned *bool     `json:"pinned"`
+		ID     string              `json:"id"`
+		Name   mo.Option[string]   `json:"name"`
+		Kcal   mo.Option[int]      `json:"kcal"`
+		Store  mo.Option[string]   `json:"store"`
+		Emoji  mo.Option[string]   `json:"emoji"`
+		Tags   mo.Option[[]string] `json:"tags"`
+		Pinned mo.Option[bool]     `json:"pinned"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
 		return nil, err
 	}
 	// A new Meal starts empty; a saved one, as it is.
 	var saved model.Meal
+	kcal := args.Kcal
 	if args.ID != "" {
-		var err error
-		saved, err = s.meals.Find(ctx, args.ID)
-		if errors.Is(err, coreutils.ErrNotFound) {
-			return nil, utils.Invalid("there's no such Meal")
-		} else if err != nil {
-			return nil, err
+		savedRes := s.meals.Find(ctx, args.ID)
+		if savedRes.IsError() {
+			if errors.Is(savedRes.Error(), coreutils.ErrNotFound) {
+				return nil, utils.Invalid("there's no such Meal")
+			}
+			return nil, savedRes.Error()
 		}
+		saved = savedRes.MustGet()
+		kcal = mo.Some(args.Kcal.OrElse(saved.Kcal))
 	}
-	body := model.MealBody{
-		Name: saved.Name, Store: utils.OrNull(saved.Store), Emoji: utils.OrNull(saved.Emoji),
-		ImageURL: utils.OrNull(saved.ImageURL), Tags: saved.Tags, Pinned: saved.Pinned,
+	mealRes := fromMealBody(model.MealBody{
+		Name:     args.Name.OrElse(saved.Name),
+		Kcal:     kcal,
+		Store:    mo.Some(args.Store.OrElse(saved.Store)),
+		Emoji:    mo.Some(args.Emoji.OrElse(saved.Emoji)),
+		ImageURL: mo.Some(saved.ImageURL),
+		Tags:     args.Tags.OrElse(saved.Tags),
+		Pinned:   args.Pinned.OrElse(saved.Pinned),
+	})
+	if mealRes.IsError() {
+		return nil, utils.Invalid(mealRes.Error().Error())
 	}
-	if args.ID != "" {
-		body.Kcal = &saved.Kcal
-	}
-	if args.Name != nil {
-		body.Name = *args.Name
-	}
-	if args.Kcal != nil {
-		body.Kcal = args.Kcal
-	}
-	if args.Store != nil {
-		body.Store = args.Store
-	}
-	if args.Emoji != nil {
-		body.Emoji = args.Emoji
-	}
-	if args.Tags != nil {
-		body.Tags = *args.Tags
-	}
-	if args.Pinned != nil {
-		body.Pinned = *args.Pinned
-	}
-	meal, err := fromMealBody(body)
-	if err != nil {
-		return nil, utils.Invalid(err.Error())
+	meal := mealRes.MustGet()
+	if args.ID == "" {
+		meal.CreatedAt = s.now()
+		insertion := s.meals.Insert(ctx, meal)
+		if insertion.IsError() {
+			return nil, insertion.Error()
+		}
+		meal.ID = insertion.MustGet()
+		return toMealJSON(meal), nil
 	}
 	meal.ID, meal.CreatedAt, meal.ArchivedAt = saved.ID, saved.CreatedAt, saved.ArchivedAt
-	if meal.ID == "" {
-		meal.CreatedAt = s.now()
-		meal.ID, err = s.meals.Insert(ctx, meal)
-	} else {
-		err = s.meals.Update(ctx, meal)
-	}
-	if err != nil {
-		return nil, err
+	updateRes := s.meals.Update(ctx, meal)
+	if updateRes.IsError() {
+		return nil, updateRes.Error()
 	}
 	return toMealJSON(meal), nil
 }
@@ -291,17 +270,16 @@ func (s *MealsService) listMealsTool(ctx context.Context, arguments json.RawMess
 	if err := json.Unmarshal(arguments, &args); err != nil {
 		return nil, err
 	}
-	var meals []model.Meal
-	var err error
+	var meals mo.Result[[]model.Meal]
 	if args.Archived {
-		meals, err = s.meals.List(ctx, true)
+		meals = s.meals.List(ctx, true)
 	} else {
-		meals, err = s.quick(ctx)
+		meals = s.quick(ctx)
 	}
-	if err != nil {
-		return nil, err
+	if meals.IsError() {
+		return nil, meals.Error()
 	}
 	return struct {
 		Meals []model.MealJSON `json:"meals"`
-	}{toMealJSONs(meals)}, nil
+	}{toMealJSONs(meals.MustGet())}, nil
 }

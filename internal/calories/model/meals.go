@@ -3,49 +3,41 @@ package model
 import (
 	"context"
 	"time"
+
+	"github.com/samber/mo"
 )
 
-// Meal is something the Owner eats repeatedly, saved so it can be logged in
-// one tap. It isn't tied to any Day.
+// Meal is something the Owner eats repeatedly, saved to log it in one go.
 type Meal struct {
-	ID   string `bson:"_id"`
-	Name string `bson:"name"`
-	// Kcal is per serving.
-	Kcal int `bson:"kcal"`
-	// Store, Emoji and ImageURL are "" when not set.
-	Store    string   `bson:"store"`
-	Emoji    string   `bson:"emoji"`
-	ImageURL string   `bson:"imageUrl"`
-	Tags     []string `bson:"tags"`
-	Pinned   bool     `bson:"pinned"`
-	// ArchivedAt is when the Owner deleted it; nil while it is in use.
-	ArchivedAt *time.Time `bson:"archivedAt"`
-	CreatedAt  time.Time  `bson:"createdAt"`
+	ID         string               `bson:"_id"`
+	Name       string               `bson:"name"`
+	Kcal       int                  `bson:"kcal"`     // per serving
+	Store      string               `bson:"store"`    // "" if not set
+	Emoji      string               `bson:"emoji"`    // "" if not set
+	ImageURL   string               `bson:"imageUrl"` // "" if not set
+	Tags       []string             `bson:"tags"`
+	Pinned     bool                 `bson:"pinned"`
+	ArchivedAt mo.Option[time.Time] `bson:"archivedAt"` // None while in use
+	CreatedAt  time.Time            `bson:"createdAt"`
 }
 
-// MealsRepository reads and writes the meals collection.
 type MealsRepository interface {
-	// Insert stores meal under a new ID, which it returns.
-	Insert(ctx context.Context, meal Meal) (string, error)
-	// List returns the Meals that are archived, or those that aren't, by name.
-	List(ctx context.Context, archived bool) ([]Meal, error)
-	Find(ctx context.Context, id string) (Meal, error)
-	// Update replaces what the Owner can edit of the Meal with meal's ID:
-	// everything but whether it is archived. Core's utils.ErrNotFound if there's none.
-	Update(ctx context.Context, meal Meal) error
-	// SetArchivedAt archives the Meal with this ID at archivedAt, or restores
-	// it if archivedAt is nil. Core's utils.ErrNotFound if there's none.
-	SetArchivedAt(ctx context.Context, id string, archivedAt *time.Time) error
+	// Insert returns the Meal's new ID.
+	Insert(ctx context.Context, meal Meal) mo.Result[string]
+	// List returns the archived Meals or those in use, by name.
+	List(ctx context.Context, archived bool) mo.Result[[]Meal]
+	Find(ctx context.Context, id string) mo.Result[Meal]
+	// Update changes what the Owner can edit, not whether the Meal is archived.
+	Update(ctx context.Context, meal Meal) mo.Result[bool]
+	// SetArchivedAt restores the Meal if archivedAt is None.
+	SetArchivedAt(ctx context.Context, id string, archivedAt mo.Option[time.Time]) mo.Result[bool]
 }
 
-// The JSON shapes below are what the API answers with and is sent.
-
-// MealJSON is a Meal as the API reads and writes it. Optional strings are
-// null when not set.
 type MealJSON struct {
-	ID       string   `json:"id"`
-	Name     string   `json:"name"`
-	Kcal     int      `json:"kcal"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Kcal int    `json:"kcal"`
+	// Pointers, as a mo.Option would write "&" as \u0026 in a Tool's answer.
 	Store    *string  `json:"store"`
 	Emoji    *string  `json:"emoji"`
 	ImageURL *string  `json:"imageUrl"`
@@ -54,13 +46,13 @@ type MealJSON struct {
 	Archived bool     `json:"archived"`
 }
 
-// MealBody is a Meal as the API is sent it: what the Owner can set of one.
+// MealBody is what the Owner can set of a Meal.
 type MealBody struct {
-	Name     string   `json:"name"`
-	Kcal     *int     `json:"kcal"`
-	Store    *string  `json:"store"`
-	Emoji    *string  `json:"emoji"`
-	ImageURL *string  `json:"imageUrl"`
-	Tags     []string `json:"tags"`
-	Pinned   bool     `json:"pinned"`
+	Name     string            `json:"name"`
+	Kcal     mo.Option[int]    `json:"kcal"`
+	Store    mo.Option[string] `json:"store"`
+	Emoji    mo.Option[string] `json:"emoji"`
+	ImageURL mo.Option[string] `json:"imageUrl"`
+	Tags     []string          `json:"tags"`
+	Pinned   bool              `json:"pinned"`
 }

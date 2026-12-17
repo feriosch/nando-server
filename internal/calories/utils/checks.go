@@ -1,54 +1,50 @@
-// Package utils holds helpers the Calories Module's layers share: the checks
-// on what the Owner sends, and their limits.
+// Package utils holds helpers the Calories Module's layers share.
 package utils
 
 import (
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/samber/mo"
 )
 
-// Limits on what the Owner sends.
 const (
-	MaxNameLength = 100
-	MaxKcal       = 10000
-	MaxServings   = 100
-	// MaxEmojiLength is in code points: enough for one emoji built of
-	// several, such as a family or a flag.
-	MaxEmojiLength = 8
+	MaxNameLength  = 100
+	MaxKcal        = 10000
+	MaxServings    = 100
+	MaxEmojiLength = 8 // code points, enough for a family or a flag
 	MaxTagLength   = 30
 	MaxTags        = 20
 )
 
-// CheckName trims name and checks it is 1 to 100 characters.
-func CheckName(field, name string) (string, error) {
+// CheckName also trims name.
+func CheckName(field, name string) mo.Result[string] {
 	name = strings.TrimSpace(name)
 	if name == "" || utf8.RuneCountInString(name) > MaxNameLength {
-		return "", errors.New(field + " must be 1 to 100 characters")
+		return mo.Errf[string]("%s must be 1 to 100 characters", field)
 	}
-	return name, nil
+	return mo.Ok(name)
 }
 
-// CheckKcal checks that kcal is set and a whole number from 0 to 10,000.
-func CheckKcal(field string, kcal *int) (int, error) {
-	if kcal == nil || *kcal < 0 || *kcal > MaxKcal {
-		return 0, errors.New(field + " must be a whole number from 0 to 10000")
+func CheckKcal(field string, kcal mo.Option[int]) mo.Result[int] {
+	value, ok := kcal.Get()
+	if !ok || value < 0 || value > MaxKcal {
+		return mo.Errf[int]("%s must be a whole number from 0 to 10000", field)
 	}
-	return *kcal, nil
+	return mo.Ok(value)
 }
 
-// CheckDailyLimit checks that kcal is set and a whole number from 1 to
-// 10,000: a Day's ceiling can't be 0.
-func CheckDailyLimit(field string, kcal *int) (int, error) {
-	if kcal == nil || *kcal < 1 || *kcal > MaxKcal {
-		return 0, errors.New(field + " must be a whole number from 1 to 10000")
+// CheckDailyLimit doesn't take 0, as it is a Day's ceiling.
+func CheckDailyLimit(field string, kcal mo.Option[int]) mo.Result[int] {
+	value, ok := kcal.Get()
+	if !ok || value < 1 || value > MaxKcal {
+		return mo.Errf[int]("%s must be a whole number from 1 to 10000", field)
 	}
-	return *kcal, nil
+	return mo.Ok(value)
 }
 
-// CheckServings checks that servings is a whole number from 1 to 100.
 func CheckServings(servings int) error {
 	if servings < 1 || servings > MaxServings {
 		return errors.New("servings must be a whole number from 1 to 100")
@@ -56,34 +52,29 @@ func CheckServings(servings int) error {
 	return nil
 }
 
-// CheckOptional trims s and checks it is at most max characters; nil or blank
-// is "", not set.
-func CheckOptional(field string, s *string, max int) (string, error) {
-	v := ""
-	if s != nil {
-		v = strings.TrimSpace(*s)
+// CheckOptional also trims s, and returns "" if it is None or blank. max is in characters.
+func CheckOptional(field string, s mo.Option[string], max int) mo.Result[string] {
+	value := strings.TrimSpace(s.OrEmpty())
+	if utf8.RuneCountInString(value) > max {
+		return mo.Errf[string]("%s must be at most %d characters, or null", field, max)
 	}
-	if utf8.RuneCountInString(v) > max {
-		return "", fmt.Errorf("%s must be at most %d characters, or null", field, max)
-	}
-	return v, nil
+	return mo.Ok(value)
 }
 
-// CheckTags trims each Tag and checks it is 1 to 30 characters, dropping
-// repeats; there may be at most 20.
-func CheckTags(tags []string) ([]string, error) {
+// CheckTags also trims the Meal Tags and drops repeats.
+func CheckTags(tags []string) mo.Result[[]string] {
 	checked := []string{}
 	for _, tag := range tags {
 		tag = strings.TrimSpace(tag)
 		if tag == "" || utf8.RuneCountInString(tag) > MaxTagLength {
-			return nil, errors.New("each tag must be 1 to 30 characters")
+			return mo.Errf[[]string]("each tag must be 1 to 30 characters")
 		}
 		if !slices.Contains(checked, tag) {
 			checked = append(checked, tag)
 		}
 	}
 	if len(checked) > MaxTags {
-		return nil, errors.New("a Meal can have at most 20 tags")
+		return mo.Errf[[]string]("a Meal can have at most 20 tags")
 	}
-	return checked, nil
+	return mo.Ok(checked)
 }

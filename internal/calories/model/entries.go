@@ -4,77 +4,67 @@ import (
 	"context"
 	"time"
 
+	"github.com/samber/mo"
+
 	coremodel "github.com/feriosch/nando-server/internal/core/model"
 )
 
-// Entry is one record that the Owner ate something on a Day. It keeps the
-// name and kcal from when it was logged, so later changes to a Meal never
-// alter it.
+// Entry keeps the name and kcal it was logged with, so changing its Meal never alters it.
 type Entry struct {
-	ID  string        `bson:"_id"`
-	Day coremodel.Day `bson:"day"`
-	// MealID is the Meal it was logged from, or "" for a one-off Entry.
-	MealID         string    `bson:"mealId"`
-	Name           string    `bson:"name"`
-	KcalPerServing int       `bson:"kcalPerServing"`
-	Servings       int       `bson:"servings"`
-	LoggedAt       time.Time `bson:"loggedAt"`
+	ID             string        `bson:"_id"`
+	Day            coremodel.Day `bson:"day"`
+	MealID         string        `bson:"mealId"` // "" for a one-off
+	Name           string        `bson:"name"`
+	KcalPerServing int           `bson:"kcalPerServing"`
+	Servings       int           `bson:"servings"`
+	LoggedAt       time.Time     `bson:"loggedAt"`
 }
 
-// Kcal is the Entry's kcal: its kcal per serving times its Servings.
 func (e Entry) Kcal() int {
 	return e.KcalPerServing * e.Servings
 }
 
-// ConsumedCalories returns the sum of the kcal of a Day's entries, or nil if
-// there are none: an Unlogged Day isn't 0 kcal.
-func ConsumedCalories(entries []Entry) *int {
+// ConsumedCalories is None without entries: an Unlogged Day isn't 0 kcal.
+func ConsumedCalories(entries []Entry) mo.Option[int] {
 	if len(entries) == 0 {
-		return nil
+		return mo.None[int]()
 	}
 	kcal := 0
 	for _, e := range entries {
 		kcal += e.Kcal()
 	}
-	return &kcal
+	return mo.Some(kcal)
 }
 
-// EntriesRepository reads and writes the entries collection.
 type EntriesRepository interface {
-	// Insert stores entry under a new ID, which it returns.
-	Insert(ctx context.Context, entry Entry) (string, error)
-	// ListOnDay returns day's Entries in the order they were logged.
-	ListOnDay(ctx context.Context, day coremodel.Day) ([]Entry, error)
-	Find(ctx context.Context, id string) (Entry, error)
-	// Update replaces the name, kcal per serving and Servings of the Entry
-	// with entry's ID. Core's utils.ErrNotFound if there's none.
-	Update(ctx context.Context, entry Entry) error
-	Delete(ctx context.Context, id string) error
-	// CountByMeal returns how many Entries each Meal has on the Days from
-	// first to last, inclusive, by Meal ID. One-off Entries aren't counted.
-	CountByMeal(ctx context.Context, first, last coremodel.Day) (map[string]int, error)
-	// ConsumedByDay returns the Consumed Calories of each Day from first to
-	// last, inclusive, that has Entries. An Unlogged Day isn't in it.
-	ConsumedByDay(ctx context.Context, first, last coremodel.Day) (map[coremodel.Day]int, error)
+	// Insert returns the Entry's new ID.
+	Insert(ctx context.Context, entry Entry) mo.Result[string]
+	// ListOnDay is in the order they were logged.
+	ListOnDay(ctx context.Context, day coremodel.Day) mo.Result[[]Entry]
+	Find(ctx context.Context, id string) mo.Result[Entry]
+	// Update changes only the name, kcal per serving and Servings.
+	Update(ctx context.Context, entry Entry) mo.Result[bool]
+	Delete(ctx context.Context, id string) mo.Result[bool]
+	// CountByMeal counts each Meal's Entries by its ID, leaving one-offs out. It includes both Days.
+	CountByMeal(ctx context.Context, first, last coremodel.Day) mo.Result[map[string]int]
+	// ConsumedByDay leaves Unlogged Days out. It includes both Days.
+	ConsumedByDay(ctx context.Context, first, last coremodel.Day) mo.Result[map[coremodel.Day]int]
 }
 
-// The JSON shapes below are what the API answers with and is sent.
-
-// EntryJSON is an Entry as the API lists it.
 type EntryJSON struct {
-	ID             string        `json:"id"`
-	Day            coremodel.Day `json:"day"`
-	MealID         *string       `json:"mealId"`
-	Name           string        `json:"name"`
-	KcalPerServing int           `json:"kcalPerServing"`
-	Servings       int           `json:"servings"`
-	Kcal           int           `json:"kcal"`
-	LoggedAt       string        `json:"loggedAt"`
+	ID             string            `json:"id"`
+	Day            coremodel.Day     `json:"day"`
+	MealID         mo.Option[string] `json:"mealId"`
+	Name           string            `json:"name"`
+	KcalPerServing int               `json:"kcalPerServing"`
+	Servings       int               `json:"servings"`
+	Kcal           int               `json:"kcal"`
+	LoggedAt       string            `json:"loggedAt"`
 }
 
-// EntryValues are what the Owner sets of an Entry, as the API is sent them.
+// EntryValues are what the Owner sets of an Entry.
 type EntryValues struct {
-	Name           string `json:"name"`
-	KcalPerServing *int   `json:"kcalPerServing"`
-	Servings       int    `json:"servings"`
+	Name           string         `json:"name"`
+	KcalPerServing mo.Option[int] `json:"kcalPerServing"`
+	Servings       int            `json:"servings"`
 }

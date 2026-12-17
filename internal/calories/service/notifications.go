@@ -7,109 +7,95 @@ import (
 	"strings"
 	"time"
 
+	"github.com/samber/mo"
+
 	"github.com/feriosch/nando-server/internal/calories/model"
 	coremodel "github.com/feriosch/nando-server/internal/core/model"
 	coreutils "github.com/feriosch/nando-server/internal/core/utils"
 )
 
-const (
-	// notificationTitle is the title of every Calories Notification.
-	notificationTitle = "Calories"
-)
+const notificationTitle = "Calories"
 
-// NotificationsService is the Module's Notification provider, which Core asks
-// at every tick: the no-Entries reminder that nothing is logged yet today and
-// the evening summary of how today went, each at the time in the Calories
-// settings, the weekly Weigh-in reminder at its weekday and time, and the
-// one that Steps stopped syncing. It asks the SettingsService for those
-// settings, the DaysService for how today went and the ActivityService for
-// its Steps and Health Syncs.
+// NotificationsService is the Module's Notification provider, asked at every tick.
 type NotificationsService struct {
 	settings *SettingsService
 	days     *DaysService
 	activity *ActivityService
 }
 
-// NewNotifications returns the NotificationsService.
 func NewNotifications(settings *SettingsService, days *DaysService, activity *ActivityService) *NotificationsService {
 	return &NotificationsService{settings: settings, days: days, activity: activity}
 }
 
 const (
-	// notSyncedAfter is how long without a Health Sync before the Owner is
-	// told their Steps stopped syncing.
+	// notSyncedAfter is how long without a Health Sync before the Owner is told.
 	notSyncedAfter = 48 * time.Hour
-	// notSyncedFor is how long after notSyncedAfter the Notification stays
-	// due. Core forgets a sent Notification after 30 days, so one due for
-	// longer would be sent again each month of a gap that never ends.
+	// notSyncedFor stays under the 30 days Core remembers what it sent, or a long gap would be told each month.
 	notSyncedFor = 7 * 24 * time.Hour
 )
 
-// notSynced is the Notification that Steps stopped syncing, if no Health
-// Sync has come for 48 hours at slot, up to a week after that. It is named
-// after the Day of the last one, so it is sent once for each gap. Before the
-// first Health Sync ever, there is nothing to say.
-func (s *NotificationsService) notSynced(ctx context.Context, slot time.Time) (*coremodel.Notification, error) {
-	last, err := s.activity.healthSyncs.LastSyncedAt(ctx)
-	if errors.Is(err, coreutils.ErrNotFound) {
-		return nil, nil
+// notSynced is named after the last Health Sync's Day, so it is sent once for each gap.
+func (s *NotificationsService) notSynced(ctx context.Context, slot time.Time) mo.Result[mo.Option[coremodel.Notification]] {
+	lastRes := s.activity.healthSyncs.LastSyncedAt(ctx)
+	if lastRes.IsError() {
+		if errors.Is(lastRes.Error(), coreutils.ErrNotFound) {
+			return mo.Ok(mo.None[coremodel.Notification]())
+		}
+		return mo.Err[mo.Option[coremodel.Notification]](lastRes.Error())
 	}
-	if err != nil {
-		return nil, err
-	}
+	last := lastRes.MustGet()
 	if gap := slot.Sub(last); gap < notSyncedAfter || gap >= notSyncedAfter+notSyncedFor {
-		return nil, nil
+		return mo.Ok(mo.None[coremodel.Notification]())
 	}
 	last = last.In(slot.Location())
-	n := notification("steps-not-synced", coremodel.DayOf(last, slot.Location()), "Steps haven't synced since "+last.Format("Mon, Jan 2"))
-	return &n, nil
+	return mo.Ok(mo.Some(notification("steps-not-synced", coremodel.DayOf(last, slot.Location()),
+		"Steps haven't synced since "+last.Format("Mon, Jan 2"))))
 }
 
-// DueNotifications returns the Calories Notifications due at slot, which is
-// in the Owner Time Zone.
+// DueNotifications takes slot in the Owner Time Zone.
 func (s *NotificationsService) DueNotifications(ctx context.Context, slot time.Time) ([]coremodel.Notification, error) {
-	settings, err := s.settings.savedOrDefault(ctx)
-	if err != nil {
-		return nil, err
+	settingsRes := s.settings.savedOrDefault(ctx)
+	if settingsRes.IsError() {
+		return nil, settingsRes.Error()
 	}
+	settings := settingsRes.MustGet()
 	day := coremodel.DayOf(slot, slot.Location())
 	var due []coremodel.Notification
 	if settings.WeighInReminder.DueAt(slot) {
 		due = append(due, notification("weigh-in-reminder", day.Week(), "Time to log this week's weight"))
 	}
-	notSynced, err := s.notSynced(ctx, slot)
-	if err != nil {
-		return nil, err
+	notSyncedRes := s.notSynced(ctx, slot)
+	if notSyncedRes.IsError() {
+		return nil, notSyncedRes.Error()
 	}
-	if notSynced != nil {
-		due = append(due, *notSynced)
+	if notSynced, ok := notSyncedRes.MustGet().Get(); ok {
+		due = append(due, notSynced)
 	}
 	reminderDue := settings.NoEntriesReminder.DueAt(slot)
 	summaryDue := settings.EveningSummary.DueAt(slot)
 	if !reminderDue && !summaryDue {
 		return due, nil
 	}
-	calories, _, err := s.days.dayCalories(ctx, day)
-	if err != nil {
-		return nil, err
+	eaten := s.days.dayCalories(ctx, day)
+	if eaten.IsError() {
+		return nil, eaten.Error()
 	}
-	// The evening summary of an Unlogged Day already says nothing was logged,
-	// so the reminder isn't sent alongside it.
-	if reminderDue && !summaryDue && calories.ConsumedCalories == nil {
+	calories := eaten.MustGet().calories
+	// The evening summary of an Unlogged Day already says nothing was logged.
+	if reminderDue && !summaryDue && calories.ConsumedCalories.IsAbsent() {
 		due = append(due, notification("no-entries-reminder", day, "Nothing logged yet today"))
 	}
 	if summaryDue {
-		activity, err := s.activity.dayActivity(ctx, day)
-		if err != nil {
-			return nil, err
+		activity := s.activity.dayActivity(ctx, day)
+		if activity.IsError() {
+			return nil, activity.Error()
 		}
-		due = append(due, notification("evening-summary", day, eveningSummaryBody(calories)+activityLine(activity)))
+		due = append(due, notification("evening-summary", day, eveningSummaryBody(calories)+activityLine(activity.MustGet())))
 	}
 	return due, nil
 }
 
-// notification is the Calories Notification of this kind for day, or for
-// the week starting on day.
+// notification takes the week's Monday as day if it is weekly.
 func notification(kind string, day coremodel.Day, body string) coremodel.Notification {
 	return coremodel.Notification{
 		ID:    coremodel.NotificationID("calories", kind, day),
@@ -118,27 +104,26 @@ func notification(kind string, day coremodel.Day, body string) coremodel.Notific
 	}
 }
 
-// eveningSummaryBody is the evening summary's text for the Day. An Unlogged
-// Day is not 0 kcal, so it says nothing was logged.
 func eveningSummaryBody(d model.DayCalories) string {
-	if d.ConsumedCalories == nil {
+	consumed, logged := d.ConsumedCalories.Get()
+	if !logged {
 		return "Nothing logged today"
 	}
-	if d.DailyLimit == nil {
-		return fmt.Sprintf("Today: %d kcal", *d.ConsumedCalories)
+	limit, limited := d.DailyLimit.Get()
+	if !limited {
+		return fmt.Sprintf("Today: %d kcal", consumed)
 	}
-	return fmt.Sprintf("Today: %d / %d kcal", *d.ConsumedCalories, *d.DailyLimit)
+	return fmt.Sprintf("Today: %d / %d kcal", consumed, limit)
 }
 
-// activityLine is the evening summary's line of the Day's Steps and Burned
-// Calories, after a line break, or "" for a Day with neither.
+// activityLine starts with its line break, and is "" for a Day with nothing synced or logged.
 func activityLine(a model.DayActivity) string {
 	var parts []string
-	if steps := a.Steps(); steps != nil {
-		parts = append(parts, fmt.Sprintf("%d steps", *steps))
+	if steps, ok := a.Steps().Get(); ok {
+		parts = append(parts, fmt.Sprintf("%d steps", steps))
 	}
-	if burned := a.BurnedCalories(); burned != nil {
-		parts = append(parts, fmt.Sprintf("%d kcal burned (est.)", *burned))
+	if burned, ok := a.BurnedCalories().Get(); ok {
+		parts = append(parts, fmt.Sprintf("%d kcal burned (est.)", burned))
 	}
 	if len(parts) == 0 {
 		return ""
