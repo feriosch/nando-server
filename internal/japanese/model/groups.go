@@ -1,28 +1,27 @@
 package model
 
-import "context"
+import (
+	"context"
+
+	"github.com/samber/mo"
+)
 
 // Group is the one place a Word is filed.
 type Group struct {
-	// Key is what a Word's Group holds, such as "jlpt_n2".
+	// Key is such as "jlpt_n2".
 	Key string
-	// Name is how the Group is shown, such as "JLPT N2".
-	Name string
-	// ImageURL is the Group's picture.
+	// Name is such as "JLPT N2".
+	Name     string
 	ImageURL string
 }
 
-// GroupsRepository reads the groups collection.
 type GroupsRepository interface {
-	// GetOneByKey returns the Group with this key, or Core's utils.ErrNotFound.
-	GetOneByKey(ctx context.Context, key string) (Group, error)
+	GetOneByKey(ctx context.Context, key string) mo.Result[Group]
 }
 
-// The JSON shapes below are what the API answers with.
-
-// GroupJSON is a Group as the Word page shows it.
 type GroupJSON struct {
-	Key      string  `json:"key"`
-	Name     string  `json:"name"`
+	Key  string `json:"key"`
+	Name string `json:"name"`
+	// A pointer, as a mo.Option would write "&" as & in a Tool's answer.
 	ImageURL *string `json:"imageUrl"`
 }
