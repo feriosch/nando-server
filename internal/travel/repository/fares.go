@@ -2,8 +2,10 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"time"
 
+	"github.com/samber/mo"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -12,28 +14,31 @@ import (
 	"github.com/feriosch/nando-server/internal/travel/model"
 )
 
-// NewFares returns the FaresRepository over the fares collection in db, with
-// its index: a Trip's Party's Fares by price.
-func NewFares(ctx context.Context, db *mongo.Database) (model.FaresRepository, error) {
+func NewFares(ctx context.Context, db *mongo.Database) mo.Result[model.FaresRepository] {
 	collection := db.Collection("fares")
 	_, err := collection.Indexes().CreateOne(ctx, mongo.IndexModel{
 		Keys: bson.D{{Key: "tripId", Value: 1}, {Key: "party", Value: 1}, {Key: "perPerson", Value: 1}},
 	})
-	return fares{collection: collection}, err
+	if err != nil {
+		return mo.Err[model.FaresRepository](err)
+	}
+	return mo.Ok[model.FaresRepository](fares{collection: collection})
 }
 
-// fares is the fares collection.
 type fares struct {
 	collection *mongo.Collection
 }
 
-func (r fares) Insert(ctx context.Context, fare model.Fare) (string, error) {
+func (r fares) Insert(ctx context.Context, fare model.Fare) mo.Result[string] {
 	fare.ID = bson.NewObjectID().Hex()
 	_, err := r.collection.InsertOne(ctx, fare)
-	return fare.ID, err
+	if err != nil {
+		return mo.Err[string](err)
+	}
+	return mo.Ok(fare.ID)
 }
 
-func (r fares) List(ctx context.Context, tripID string, party model.PartyKey, since time.Time) ([]model.Fare, error) {
+func (r fares) List(ctx context.Context, tripID string, party model.PartyKey, since time.Time) mo.Result[[]model.Fare] {
 	filter := bson.D{
 		{Key: "tripId", Value: tripID}, {Key: "party", Value: party},
 		{Key: "foundAt", Value: bson.D{{Key: "$gte", Value: since}}},
@@ -41,19 +46,31 @@ func (r fares) List(ctx context.Context, tripID string, party model.PartyKey, si
 	cheapest := options.Find().SetSort(bson.D{{Key: "perPerson", Value: 1}, {Key: "foundAt", Value: -1}, {Key: "_id", Value: 1}})
 	cursor, err := r.collection.Find(ctx, filter, cheapest)
 	if err != nil {
-		return nil, err
+		return mo.Err[[]model.Fare](err)
 	}
 	list := []model.Fare{}
-	return list, cursor.All(ctx, &list)
+	if err := cursor.All(ctx, &list); err != nil {
+		return mo.Err[[]model.Fare](err)
+	}
+	return mo.Ok(list)
 }
 
-func (r fares) Find(ctx context.Context, id string) (model.Fare, error) {
-	var fare model.Fare
-	err := r.collection.FindOne(ctx, bson.D{{Key: "_id", Value: id}}).Decode(&fare)
-	return fare, utils.NotFound(err)
+func (r fares) Find(ctx context.Context, id string) mo.Result[model.Fare] {
+	var doc model.Fare
+	err := r.collection.FindOne(ctx, bson.D{{Key: "_id", Value: id}}).Decode(&doc)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return mo.Err[model.Fare](utils.ErrNotFound)
+	}
+	if err != nil {
+		return mo.Err[model.Fare](err)
+	}
+	return mo.Ok(doc)
 }
 
-func (r fares) DeleteTrip(ctx context.Context, tripID string) error {
-	_, err := r.collection.DeleteMany(ctx, bson.D{{Key: "tripId", Value: tripID}})
-	return err
+func (r fares) DeleteTrip(ctx context.Context, tripID string) mo.Result[bool] {
+	res, err := r.collection.DeleteMany(ctx, bson.D{{Key: "tripId", Value: tripID}})
+	if err != nil {
+		return mo.Err[bool](err)
+	}
+	return mo.Ok(res.Acknowledged)
 }

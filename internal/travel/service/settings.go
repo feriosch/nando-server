@@ -11,39 +11,41 @@ import (
 	"strings"
 	"time"
 
+	"github.com/samber/mo"
+
 	coremodel "github.com/feriosch/nando-server/internal/core/model"
 	coreutils "github.com/feriosch/nando-server/internal/core/utils"
 	"github.com/feriosch/nando-server/internal/travel/model"
 )
 
-// SettingsService handles Travel's settings. Only the Travel Assistant reads
-// and changes them, through its Tools.
+// SettingsService is written only by the Travel Assistant, through its Tools.
 type SettingsService struct {
 	settings model.SettingsRepository
 }
 
-// NewSettings returns the SettingsService.
 func NewSettings(settings model.SettingsRepository) *SettingsService {
 	return &SettingsService{settings: settings}
 }
 
-// savedOrDefault returns the saved settings, or the defaults if none were saved.
-func (s *SettingsService) savedOrDefault(ctx context.Context) (model.Settings, error) {
-	settings, err := s.settings.Find(ctx)
-	if errors.Is(err, coreutils.ErrNotFound) {
-		return model.DefaultSettings(), nil
+func (s *SettingsService) savedOrDefault(ctx context.Context) mo.Result[model.Settings] {
+	found := s.settings.Find(ctx)
+	if errors.Is(found.Error(), coreutils.ErrNotFound) {
+		return mo.Ok(model.DefaultSettings())
 	}
-	if err == nil && settings.DailyFareCheck.Time == "" {
-		// Saved before Fare Checks were asked for: both are off, at their
-		// default times.
+	if found.IsError() {
+		return found
+	}
+	settings := found.MustGet()
+	// Saved before Fare Checks were asked for: both are off, at their default times.
+	if settings.DailyFareCheck.Time == "" {
 		settings.DailyFareCheck = model.DefaultSettings().DailyFareCheck
 		settings.WeeklyFareCheck = model.DefaultSettings().WeeklyFareCheck
 	}
-	if err == nil && settings.Companion.WeeklyReview.Time == "" {
-		// Saved before the Weekly Review (ADR 0017).
+	// Saved before the Weekly Review (ADR 0017).
+	if settings.Companion.WeeklyReview.Time == "" {
 		settings.Companion.WeeklyReview = model.DefaultWeeklyReview
 	}
-	return settings, err
+	return mo.Ok(settings)
 }
 
 func toSettingsJSON(settings model.Settings) model.SettingsJSON {
@@ -53,34 +55,29 @@ func toSettingsJSON(settings model.Settings) model.SettingsJSON {
 		weekdays[i] = strings.ToLower(d.String())
 	}
 	return model.SettingsJSON{
-		Home: &settings.Home,
+		Home: mo.Some(settings.Home),
 		Companion: &model.CompanionJSON{
 			Name:             &c.Name,
 			Calendars:        &c.Calendars,
-			WorkWeekdays:     &weekdays,
+			WorkWeekdays:     mo.Some(weekdays),
 			HolidayCalendar:  &c.HolidayCalendar,
-			UsualLeaveDays:   &c.UsualLeaveDays,
-			RemoteDaysAbroad: &c.RemoteDaysAbroad,
+			UsualLeaveDays:   mo.Some(c.UsualLeaveDays),
+			RemoteDaysAbroad: mo.Some(c.RemoteDaysAbroad),
 			Email:            &c.Email,
 			SharedCalendar:   &c.SharedCalendar,
-			DocsLanguage:     &c.DocsLanguage,
-			WeeklyReview:     &model.WeeklyReviewJSON{Time: &c.WeeklyReview.Time, Minutes: &c.WeeklyReview.Minutes},
+			DocsLanguage:     mo.Some(c.DocsLanguage),
+			WeeklyReview:     mo.Some(model.WeeklyReviewJSON{Time: mo.Some(c.WeeklyReview.Time), Minutes: mo.Some(c.WeeklyReview.Minutes)}),
 		},
-		SerpAPIMonthlyLimit: &settings.SerpAPIMonthlyLimit,
-		DailyFareCheck:      &model.FareCheckTimeJSON{Enabled: &settings.DailyFareCheck.Enabled, Time: &settings.DailyFareCheck.Time},
-		WeeklyFareCheck: &model.WeeklyFareCheckTimeJSON{
-			Enabled: &settings.WeeklyFareCheck.Enabled,
-			Weekday: ptr(strings.ToLower(settings.WeeklyFareCheck.Weekday.String())),
-			Time:    &settings.WeeklyFareCheck.Time,
-		},
+		SerpAPIMonthlyLimit: mo.Some(settings.SerpAPIMonthlyLimit),
+		DailyFareCheck:      mo.Some(model.FareCheckTimeJSON{Enabled: mo.Some(settings.DailyFareCheck.Enabled), Time: mo.Some(settings.DailyFareCheck.Time)}),
+		WeeklyFareCheck: mo.Some(model.WeeklyFareCheckTimeJSON{
+			Enabled: mo.Some(settings.WeeklyFareCheck.Enabled),
+			Weekday: mo.Some(strings.ToLower(settings.WeeklyFareCheck.Weekday.String())),
+			Time:    mo.Some(settings.WeeklyFareCheck.Time),
+		}),
 	}
 }
 
-// ptr is a pointer to v.
-func ptr[T any](v T) *T { return &v }
-
-// Tools are what the SettingsService offers Connectors: reading and changing
-// Travel's settings.
 func (s *SettingsService) Tools() []coremodel.Tool {
 	return []coremodel.Tool{{
 		Name: "travel_get_settings",
@@ -93,8 +90,11 @@ func (s *SettingsService) Tools() []coremodel.Tool {
 		InputSchema: json.RawMessage(`{"type":"object","properties":{}}`),
 		ReadOnly:    true,
 		Handle: func(ctx context.Context, _ json.RawMessage) (any, error) {
-			settings, err := s.savedOrDefault(ctx)
-			return toSettingsJSON(settings), err
+			settings := s.savedOrDefault(ctx)
+			if settings.IsError() {
+				return nil, settings.Error()
+			}
+			return toSettingsJSON(settings.MustGet()), nil
 		},
 	}, {
 		Name: "travel_save_settings",
@@ -119,83 +119,87 @@ func (s *SettingsService) Tools() []coremodel.Tool {
 			`"weeklyFareCheck":{"type":"object","properties":{"enabled":{"type":"boolean"},` +
 			`"weekday":{"type":"string","enum":["monday","tuesday","wednesday","thursday","friday","saturday","sunday"]},` +
 			`"time":{"type":"string","description":"HH:MM on the hour or half hour, in the Owner Time Zone."}}}}}`),
-		Handle: s.saveSettingsTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.saveSettingsTool(ctx, arguments).Get()
+		},
 	}}
 }
 
-// saveSettingsTool changes the settings fields given.
-func (s *SettingsService) saveSettingsTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *SettingsService) saveSettingsTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args model.SettingsJSON
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, errors.New("send home as a list of codes, companion as an object, serpApiMonthlyLimit as a number, " +
-			"and dailyFareCheck and weeklyFareCheck as objects")
+		return mo.Err[any](errors.New("send home as a list of codes, companion as an object, serpApiMonthlyLimit as a number, " +
+			"and dailyFareCheck and weeklyFareCheck as objects"))
 	}
-	if args.Home == nil && args.Companion == nil && args.SerpAPIMonthlyLimit == nil && args.DailyFareCheck == nil && args.WeeklyFareCheck == nil {
-		return nil, errors.New("give home, companion, serpApiMonthlyLimit, dailyFareCheck, weeklyFareCheck or several")
+	if args.Home.IsAbsent() && args.Companion == nil && args.SerpAPIMonthlyLimit.IsAbsent() && args.DailyFareCheck.IsAbsent() && args.WeeklyFareCheck.IsAbsent() {
+		return mo.Err[any](errors.New("give home, companion, serpApiMonthlyLimit, dailyFareCheck, weeklyFareCheck or several"))
 	}
-	settings, err := s.savedOrDefault(ctx)
-	if err != nil {
-		return nil, err
+	saved := s.savedOrDefault(ctx)
+	if saved.IsError() {
+		return mo.Err[any](saved.Error())
 	}
-	if args.Home != nil {
-		if err := checkCodes("home", *args.Home); err != nil {
-			return nil, err
+	settings := saved.MustGet()
+	if home, ok := args.Home.Get(); ok {
+		if err := checkCodes("home", home); err != nil {
+			return mo.Err[any](err)
 		}
-		settings.Home = *args.Home
+		settings.Home = home
 	}
 	if args.Companion != nil {
-		if settings.Companion, err = changedCompanion(settings.Companion, *args.Companion); err != nil {
-			return nil, err
+		companion, err := changedCompanion(settings.Companion, *args.Companion)
+		if err != nil {
+			return mo.Err[any](err)
 		}
+		settings.Companion = companion
 	}
-	if l := args.SerpAPIMonthlyLimit; l != nil {
-		if *l < 0 || *l > maxSerpAPIMonthlyLimit {
-			return nil, fmt.Errorf("serpApiMonthlyLimit must be 0 to %d", maxSerpAPIMonthlyLimit)
+	if l, ok := args.SerpAPIMonthlyLimit.Get(); ok {
+		if l < 0 || l > maxSerpAPIMonthlyLimit {
+			return mo.Err[any](fmt.Errorf("serpApiMonthlyLimit must be 0 to %d", maxSerpAPIMonthlyLimit))
 		}
-		settings.SerpAPIMonthlyLimit = *l
+		settings.SerpAPIMonthlyLimit = l
 	}
-	if d := args.DailyFareCheck; d != nil {
-		if d.Enabled == nil && d.Time == nil {
-			return nil, errors.New("dailyFareCheck must give enabled, time or both")
+	if d, ok := args.DailyFareCheck.Get(); ok {
+		if d.Enabled.IsAbsent() && d.Time.IsAbsent() {
+			return mo.Err[any](errors.New("dailyFareCheck must give enabled, time or both"))
 		}
-		if d.Enabled != nil {
-			settings.DailyFareCheck.Enabled = *d.Enabled
+		if enabled, ok := d.Enabled.Get(); ok {
+			settings.DailyFareCheck.Enabled = enabled
 		}
-		if d.Time != nil {
-			if !coreutils.IsHalfHour(*d.Time) {
-				return nil, errors.New("dailyFareCheck.time must be HH:MM on the hour or half hour")
+		if t, ok := d.Time.Get(); ok {
+			if !coreutils.IsHalfHour(t) {
+				return mo.Err[any](errors.New("dailyFareCheck.time must be HH:MM on the hour or half hour"))
 			}
-			settings.DailyFareCheck.Time = *d.Time
+			settings.DailyFareCheck.Time = t
 		}
 	}
-	if w := args.WeeklyFareCheck; w != nil {
-		if w.Enabled == nil && w.Weekday == nil && w.Time == nil {
-			return nil, errors.New("weeklyFareCheck must give enabled, weekday, time or several")
+	if w, ok := args.WeeklyFareCheck.Get(); ok {
+		if w.Enabled.IsAbsent() && w.Weekday.IsAbsent() && w.Time.IsAbsent() {
+			return mo.Err[any](errors.New("weeklyFareCheck must give enabled, weekday, time or several"))
 		}
-		if w.Enabled != nil {
-			settings.WeeklyFareCheck.Enabled = *w.Enabled
+		if enabled, ok := w.Enabled.Get(); ok {
+			settings.WeeklyFareCheck.Enabled = enabled
 		}
-		if w.Weekday != nil {
-			day, ok := weekdays[*w.Weekday]
+		if name, ok := w.Weekday.Get(); ok {
+			day, ok := weekdays[name]
 			if !ok {
-				return nil, errors.New("weeklyFareCheck.weekday must be a weekday such as sunday")
+				return mo.Err[any](errors.New("weeklyFareCheck.weekday must be a weekday such as sunday"))
 			}
 			settings.WeeklyFareCheck.Weekday = day
 		}
-		if w.Time != nil {
-			if !coreutils.IsHalfHour(*w.Time) {
-				return nil, errors.New("weeklyFareCheck.time must be HH:MM on the hour or half hour")
+		if t, ok := w.Time.Get(); ok {
+			if !coreutils.IsHalfHour(t) {
+				return mo.Err[any](errors.New("weeklyFareCheck.time must be HH:MM on the hour or half hour"))
 			}
-			settings.WeeklyFareCheck.Time = *w.Time
+			settings.WeeklyFareCheck.Time = t
 		}
 	}
-	if err := s.settings.Save(ctx, settings); err != nil {
-		return nil, err
+	if saved := s.settings.Save(ctx, settings); saved.IsError() {
+		return mo.Err[any](saved.Error())
 	}
-	return toSettingsJSON(settings), nil
+	return mo.Ok[any](toSettingsJSON(settings))
 }
 
-// weekdays are the weekdays by their API names, such as "monday".
+// weekdays are by their API names, such as "monday".
 var weekdays = func() map[string]time.Weekday {
 	m := map[string]time.Weekday{}
 	for d := time.Sunday; d <= time.Saturday; d++ {
@@ -204,17 +208,14 @@ var weekdays = func() map[string]time.Weekday {
 	return m
 }()
 
-// maxSerpAPIMonthlyLimit is the highest monthly limit of Price Verdicts the
-// settings take, well above any SerpApi plan the Owner would pay for.
+// maxSerpAPIMonthlyLimit is well above any SerpApi plan the Owner would pay for.
 const maxSerpAPIMonthlyLimit = 10000
 
-// maxUsualLeaveDays is the most days off one trip may usually take.
 const maxUsualLeaveDays = 30
 
-// changedCompanion is c with the fields j gives, or explains what's wrong
-// with them.
 func changedCompanion(c model.Companion, j model.CompanionJSON) (model.Companion, error) {
-	if j == (model.CompanionJSON{}) {
+	if j.Name == nil && j.Calendars == nil && j.WorkWeekdays.IsAbsent() && j.HolidayCalendar == nil && j.UsualLeaveDays.IsAbsent() &&
+		j.RemoteDaysAbroad.IsAbsent() && j.Email == nil && j.SharedCalendar == nil && j.DocsLanguage.IsAbsent() && j.WeeklyReview.IsAbsent() {
 		return c, errors.New("companion must give name, calendars, workWeekdays, holidayCalendar, usualLeaveDays, " +
 			"remoteDaysAbroad, email, sharedCalendar, docsLanguage, weeklyReview or several")
 	}
@@ -230,9 +231,9 @@ func changedCompanion(c model.Companion, j model.CompanionJSON) (model.Companion
 		}
 		c.Calendars = calendars
 	}
-	if j.WorkWeekdays != nil {
-		days := make([]time.Weekday, 0, len(*j.WorkWeekdays))
-		for _, name := range *j.WorkWeekdays {
+	if names, ok := j.WorkWeekdays.Get(); ok {
+		days := make([]time.Weekday, 0, len(names))
+		for _, name := range names {
 			day, ok := weekdays[name]
 			if !ok {
 				return c, fmt.Errorf("companion.workWeekdays: %q isn't a weekday such as monday", name)
@@ -247,32 +248,30 @@ func changedCompanion(c model.Companion, j model.CompanionJSON) (model.Companion
 	if j.HolidayCalendar != nil {
 		c.HolidayCalendar = strings.TrimSpace(*j.HolidayCalendar)
 	}
-	if j.UsualLeaveDays != nil {
-		if *j.UsualLeaveDays < 0 || *j.UsualLeaveDays > maxUsualLeaveDays {
+	if days, ok := j.UsualLeaveDays.Get(); ok {
+		if days < 0 || days > maxUsualLeaveDays {
 			return c, fmt.Errorf("companion.usualLeaveDays must be 0 to %d", maxUsualLeaveDays)
 		}
-		c.UsualLeaveDays = *j.UsualLeaveDays
+		c.UsualLeaveDays = days
 	}
-	if j.RemoteDaysAbroad != nil {
-		if *j.RemoteDaysAbroad < 0 || *j.RemoteDaysAbroad > model.MaxRemoteDaysAbroad {
+	if days, ok := j.RemoteDaysAbroad.Get(); ok {
+		if days < 0 || days > model.MaxRemoteDaysAbroad {
 			return c, fmt.Errorf("companion.remoteDaysAbroad must be 0 to %d", model.MaxRemoteDaysAbroad)
 		}
-		c.RemoteDaysAbroad = *j.RemoteDaysAbroad
+		c.RemoteDaysAbroad = days
 	}
 	return changedSharing(c, j)
 }
 
-// The limits of the Weekly Review's length.
 const (
 	minReviewMinutes = 15
 	maxReviewMinutes = 180
 )
 
-// languageTag is a BCP 47 language tag, such as ja or pt-BR.
+// languageTag is BCP 47, such as ja or pt-BR.
 var languageTag = regexp.MustCompile(`^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$`)
 
-// changedSharing is c with the sharing fields j gives (ADR 0017), or explains
-// what's wrong with them.
+// changedSharing sets the fields for sharing a Trip (ADR 0017).
 func changedSharing(c model.Companion, j model.CompanionJSON) (model.Companion, error) {
 	if j.Email != nil {
 		email := strings.TrimSpace(*j.Email)
@@ -284,8 +283,8 @@ func changedSharing(c model.Companion, j model.CompanionJSON) (model.Companion, 
 	if j.SharedCalendar != nil {
 		c.SharedCalendar = strings.TrimSpace(*j.SharedCalendar)
 	}
-	if j.DocsLanguage != nil {
-		tag := strings.TrimSpace(*j.DocsLanguage)
+	if sent, ok := j.DocsLanguage.Get(); ok {
+		tag := strings.TrimSpace(sent)
 		if tag != "" && !languageTag.MatchString(tag) {
 			return c, errors.New("companion.docsLanguage must be a BCP 47 language tag, such as ja, or empty for English only")
 		}
@@ -294,28 +293,27 @@ func changedSharing(c model.Companion, j model.CompanionJSON) (model.Companion, 
 		}
 		c.DocsLanguage = tag
 	}
-	if r := j.WeeklyReview; r != nil {
-		if r.Time == nil && r.Minutes == nil {
+	if r, ok := j.WeeklyReview.Get(); ok {
+		if r.Time.IsAbsent() && r.Minutes.IsAbsent() {
 			return c, errors.New("companion.weeklyReview must give time, minutes or both")
 		}
-		if r.Time != nil {
-			if !coreutils.IsHalfHour(*r.Time) {
+		if t, ok := r.Time.Get(); ok {
+			if !coreutils.IsHalfHour(t) {
 				return c, errors.New("companion.weeklyReview.time must be HH:MM on the hour or half hour")
 			}
-			c.WeeklyReview.Time = *r.Time
+			c.WeeklyReview.Time = t
 		}
-		if r.Minutes != nil {
-			if *r.Minutes < minReviewMinutes || *r.Minutes > maxReviewMinutes {
+		if minutes, ok := r.Minutes.Get(); ok {
+			if minutes < minReviewMinutes || minutes > maxReviewMinutes {
 				return c, fmt.Errorf("companion.weeklyReview.minutes must be %d to %d", minReviewMinutes, maxReviewMinutes)
 			}
-			c.WeeklyReview.Minutes = *r.Minutes
+			c.WeeklyReview.Minutes = minutes
 		}
 	}
 	return c, nil
 }
 
-// checkCodes explains what's wrong with field's airport or city codes, if
-// anything: each is 3 capital letters, and none comes twice.
+// checkCodes takes airport or city codes of 3 capital letters, none twice.
 func checkCodes(field string, codes []string) error {
 	for i, code := range codes {
 		if len(code) != 3 || strings.ToUpper(code) != code || strings.ContainsFunc(code, func(r rune) bool { return r < 'A' || r > 'Z' }) {

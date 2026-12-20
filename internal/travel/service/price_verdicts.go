@@ -14,31 +14,27 @@ import (
 	"sync"
 	"time"
 
+	"github.com/samber/mo"
+
 	coremodel "github.com/feriosch/nando-server/internal/core/model"
 	coreutils "github.com/feriosch/nando-server/internal/core/utils"
 	"github.com/feriosch/nando-server/internal/travel/model"
 )
 
-// PriceVerdictsService fetches Google's Price Verdict on a Trip's dates from
-// SerpApi's Google Flights API, itself, with the key kept on the server
-// (ADR 0013), within the monthly limit in the settings.
+// PriceVerdictsService fetches Google's Price Verdicts from SerpApi itself, keeping the key on the server (ADR 0013).
 type PriceVerdictsService struct {
 	verdicts model.PriceVerdictsRepository
 	calls    model.SerpAPICallsRepository
 	trips    model.TripsRepository
 	settings *SettingsService
 	core     coremodel.CoreService
-	// serpAPIURL is SerpApi, whose search is at /search.json, and serpAPIKey
-	// its key: empty turns Price Verdicts off.
+	// An empty serpAPIKey turns Price Verdicts off.
 	serpAPIURL, serpAPIKey string
 	client                 *http.Client
-	// fetching lets one new verdict at a time check the limit, call SerpApi
-	// and be kept, so two asked at once neither pass the limit together nor
-	// both call for the same dates.
+	// fetching lets one new verdict at a time check the limit, call SerpApi and be kept.
 	fetching sync.Mutex
 }
 
-// NewPriceVerdicts returns the PriceVerdictsService.
 func NewPriceVerdicts(verdicts model.PriceVerdictsRepository, calls model.SerpAPICallsRepository, trips model.TripsRepository,
 	settings *SettingsService, core coremodel.CoreService, serpAPIURL, serpAPIKey string) *PriceVerdictsService {
 	return &PriceVerdictsService{
@@ -48,7 +44,6 @@ func NewPriceVerdicts(verdicts model.PriceVerdictsRepository, calls model.SerpAP
 	}
 }
 
-// Tools are what the PriceVerdictsService offers Connectors.
 func (s *PriceVerdictsService) Tools() []coremodel.Tool {
 	return []coremodel.Tool{{
 		Name: "travel_get_price_verdict",
@@ -60,42 +55,44 @@ func (s *PriceVerdictsService) Tools() []coremodel.Tool {
 			`"party":{"type":"string","enum":["owner","with_companion"]},` +
 			`"departDate":{"type":"string","description":"YYYY-MM-DD."},"returnDate":{"type":"string","description":"YYYY-MM-DD."}},` +
 			`"required":["tripId","party","departDate","returnDate"]}`),
-		Handle: s.getVerdict,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.getVerdict(ctx, arguments).Get()
+		},
 	}, {
 		Name:        "travel_list_price_verdicts",
 		Description: "The latest Price Verdicts fetched for tripId's Party, newest first, at most 20, as {verdicts: [...]}.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"tripId":{"type":"string"},` +
 			`"party":{"type":"string","enum":["owner","with_companion"]}},"required":["tripId","party"]}`),
 		ReadOnly: true,
-		Handle:   s.listVerdicts,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.listVerdicts(ctx, arguments).Get()
+		},
 	}}
 }
 
-// listedVerdicts is how many verdicts travel_list_price_verdicts answers.
 const listedVerdicts = 20
 
-func (s *PriceVerdictsService) listVerdicts(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *PriceVerdictsService) listVerdicts(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
 		TripID string `json:"tripId"`
 		Party  string `json:"party"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, errors.New("give tripId and party")
+		return mo.Err[any](errors.New("give tripId and party"))
 	}
-	verdicts, err := s.verdicts.List(ctx, args.TripID, model.PartyKey(args.Party), listedVerdicts)
-	if err != nil {
-		return nil, err
+	verdicts := s.verdicts.List(ctx, args.TripID, model.PartyKey(args.Party), listedVerdicts)
+	if verdicts.IsError() {
+		return mo.Err[any](verdicts.Error())
 	}
-	list := make([]model.PriceVerdictJSON, len(verdicts))
-	for i, v := range verdicts {
+	list := make([]model.PriceVerdictJSON, len(verdicts.MustGet()))
+	for i, v := range verdicts.MustGet() {
 		list[i] = toPriceVerdictJSON(v)
 	}
-	return map[string][]model.PriceVerdictJSON{"verdicts": list}, nil
+	return mo.Ok[any](map[string][]model.PriceVerdictJSON{"verdicts": list})
 }
 
-// getVerdict answers today's verdict on a Trip's Party's dates, fetching it
-// if there is none yet.
-func (s *PriceVerdictsService) getVerdict(ctx context.Context, arguments json.RawMessage) (any, error) {
+// getVerdict answers today's verdict on a Trip's Party's dates, fetching it if there is none yet.
+func (s *PriceVerdictsService) getVerdict(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
 		TripID     string `json:"tripId"`
 		Party      string `json:"party"`
@@ -103,86 +100,88 @@ func (s *PriceVerdictsService) getVerdict(ctx context.Context, arguments json.Ra
 		ReturnDate string `json:"returnDate"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, errors.New("give tripId, party, departDate and returnDate")
+		return mo.Err[any](errors.New("give tripId, party, departDate and returnDate"))
 	}
-	trip, err := s.trips.Find(ctx, args.TripID)
-	if errors.Is(err, coreutils.ErrNotFound) {
-		return nil, errors.New("there is no Trip " + args.TripID)
+	found := s.trips.Find(ctx, args.TripID)
+	if errors.Is(found.Error(), coreutils.ErrNotFound) {
+		return mo.Err[any](errors.New("there is no Trip " + args.TripID))
 	}
-	if err != nil {
-		return nil, err
+	if found.IsError() {
+		return mo.Err[any](found.Error())
 	}
+	trip := found.MustGet()
 	if trip.Status != model.Watching {
-		return nil, errors.New("the Trip is " + string(trip.Status) + ": only a Watching Trip's Price Verdicts are fetched")
+		return mo.Err[any](errors.New("the Trip is " + string(trip.Status) + ": only a Watching Trip's Price Verdicts are fetched"))
 	}
 	party := model.PartyKey(args.Party)
 	i := slices.IndexFunc(trip.Parties, func(p model.Party) bool { return p.Key == party })
 	if i < 0 {
-		return nil, fmt.Errorf("the Trip has no Party %q", args.Party)
+		return mo.Err[any](fmt.Errorf("the Trip has no Party %q", args.Party))
 	}
 	depart, back := coremodel.Day(args.DepartDate), coremodel.Day(args.ReturnDate)
 	if err := checkRange("departDate to returnDate", depart, back); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
 	today, err := s.core.Today(ctx)
 	if err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
 	if depart < today {
-		return nil, fmt.Errorf("departDate %s is before today, %s", depart, today)
+		return mo.Err[any](fmt.Errorf("departDate %s is before today, %s", depart, today))
 	}
 	query := searchQuery(trip, trip.Parties[i], depart, back)
 	search := query.Encode()
-	if verdict, err := s.verdicts.FindOn(ctx, trip.ID, party, depart, back, today, search); err == nil {
-		return toPriceVerdictJSON(verdict), nil
-	} else if !errors.Is(err, coreutils.ErrNotFound) {
-		return nil, err
+	if verdict := s.verdicts.FindOn(ctx, trip.ID, party, depart, back, today, search); verdict.IsOk() {
+		return mo.Ok[any](toPriceVerdictJSON(verdict.MustGet()))
+	} else if !errors.Is(verdict.Error(), coreutils.ErrNotFound) {
+		return mo.Err[any](verdict.Error())
 	}
 	if s.serpAPIKey == "" {
-		return nil, errors.New("Price Verdicts are off: Nando has no SerpApi key")
+		return mo.Err[any](errors.New("Price Verdicts are off: Nando has no SerpApi key"))
 	}
 	s.fetching.Lock()
 	defer s.fetching.Unlock()
 	// Fetched while this one waited?
-	if verdict, err := s.verdicts.FindOn(ctx, trip.ID, party, depart, back, today, search); err == nil {
-		return toPriceVerdictJSON(verdict), nil
-	} else if !errors.Is(err, coreutils.ErrNotFound) {
-		return nil, err
+	if verdict := s.verdicts.FindOn(ctx, trip.ID, party, depart, back, today, search); verdict.IsOk() {
+		return mo.Ok[any](toPriceVerdictJSON(verdict.MustGet()))
+	} else if !errors.Is(verdict.Error(), coreutils.ErrNotFound) {
+		return mo.Err[any](verdict.Error())
 	}
 	if err := s.withinLimit(ctx); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	verdict, err := s.fetch(ctx, trip, trip.Parties[i], depart, back, query)
-	if err != nil {
-		return nil, err
+	fetched := s.fetch(ctx, trip, trip.Parties[i], depart, back, query)
+	if fetched.IsError() {
+		return mo.Err[any](fetched.Error())
 	}
+	verdict := fetched.MustGet()
 	verdict.Day, verdict.Search = today, search
-	if err := s.verdicts.Insert(ctx, verdict); err != nil {
-		return nil, err
+	if inserted := s.verdicts.Insert(ctx, verdict); inserted.IsError() {
+		return mo.Err[any](inserted.Error())
 	}
-	return toPriceVerdictJSON(verdict), nil
+	return mo.Ok[any](toPriceVerdictJSON(verdict))
 }
 
-// withinLimit refuses when this calendar month, in the Owner Time Zone, has
-// used the settings' SerpApi searches.
+// withinLimit refuses once this calendar month, in the Owner Time Zone, has used the settings' SerpApi searches.
 func (s *PriceVerdictsService) withinLimit(ctx context.Context) error {
-	settings, err := s.settings.savedOrDefault(ctx)
-	if err != nil {
-		return err
+	settings := s.settings.savedOrDefault(ctx)
+	if settings.IsError() {
+		return settings.Error()
 	}
+	limit := settings.MustGet().SerpAPIMonthlyLimit
 	loc, err := s.core.OwnerTimeZone(ctx)
 	if err != nil {
 		return err
 	}
 	now := s.core.Now().In(loc)
 	month := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, loc)
-	used, err := s.calls.CountSince(ctx, month)
-	if err != nil {
-		return err
+	used := s.calls.CountSince(ctx, month)
+	if used.IsError() {
+		return used.Error()
 	}
-	if used >= settings.SerpAPIMonthlyLimit {
+	if used.MustGet() >= limit {
 		return fmt.Errorf("this month's %d SerpApi searches are used (%d): Price Verdicts come back on %s",
-			settings.SerpAPIMonthlyLimit, used, month.AddDate(0, 1, 0).Format(time.DateOnly))
+			limit, used.MustGet(), month.AddDate(0, 1, 0).Format(time.DateOnly))
 	}
 	return nil
 }
@@ -190,7 +189,7 @@ func (s *PriceVerdictsService) withinLimit(ctx context.Context) error {
 // travelClasses are SerpApi's travel_class for each cabin.
 var travelClasses = map[model.Cabin]string{model.Economy: "1", model.PremiumEconomy: "2", model.Business: "3", model.First: "4"}
 
-// googleFlights is the part of SerpApi's Google Flights answer Nando reads.
+// googleFlights is what Nando reads of SerpApi's Google Flights answer.
 type googleFlights struct {
 	Error        string        `json:"error"`
 	BestFlights  []flightOffer `json:"best_flights"`
@@ -203,7 +202,6 @@ type googleFlights struct {
 	} `json:"price_insights"`
 }
 
-// flightOffer is one offer in a Google Flights answer.
 type flightOffer struct {
 	Price   int `json:"price"`
 	Flights []struct {
@@ -214,8 +212,7 @@ type flightOffer struct {
 // maxHistory is how many points of Google's price history a verdict keeps.
 const maxHistory = 60
 
-// searchQuery is what SerpApi is asked for a Trip's Party's dates, without
-// the key.
+// searchQuery is what SerpApi is asked, without the key.
 func searchQuery(trip model.Trip, party model.Party, depart, back coremodel.Day) url.Values {
 	return url.Values{
 		"engine":        {"google_flights"},
@@ -231,35 +228,34 @@ func searchQuery(trip model.Trip, party model.Party, depart, back coremodel.Day)
 	}
 }
 
-// fetch asks SerpApi for the verdict with query, adding the key, counting the
-// call whatever comes of it. Its errors never carry the request, whose URL
-// holds the key.
-func (s *PriceVerdictsService) fetch(ctx context.Context, trip model.Trip, party model.Party, depart, back coremodel.Day, query url.Values) (model.PriceVerdict, error) {
+// fetch asks SerpApi, counting the call whatever comes of it. Its errors never carry the request, whose URL holds the
+// key.
+func (s *PriceVerdictsService) fetch(ctx context.Context, trip model.Trip, party model.Party, depart, back coremodel.Day, query url.Values) mo.Result[model.PriceVerdict] {
 	query = maps.Clone(query)
 	query.Set("api_key", s.serpAPIKey)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.serpAPIURL+"/search.json?"+query.Encode(), nil)
 	if err != nil {
-		return model.PriceVerdict{}, errors.New("couldn't ask SerpApi")
+		return mo.Err[model.PriceVerdict](errors.New("couldn't ask SerpApi"))
 	}
-	if err := s.calls.Insert(ctx, s.core.Now().UTC()); err != nil {
-		return model.PriceVerdict{}, err
+	if counted := s.calls.Insert(ctx, s.core.Now().UTC()); counted.IsError() {
+		return mo.Err[model.PriceVerdict](counted.Error())
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return model.PriceVerdict{}, errors.New("SerpApi didn't answer; try again later")
+		return mo.Err[model.PriceVerdict](errors.New("SerpApi didn't answer; try again later"))
 	}
 	defer resp.Body.Close()
 	var answer googleFlights
 	decodeErr := json.NewDecoder(resp.Body).Decode(&answer)
 	switch {
 	case answer.Error != "":
-		return model.PriceVerdict{}, errors.New("SerpApi refused: " + answer.Error)
+		return mo.Err[model.PriceVerdict](errors.New("SerpApi refused: " + answer.Error))
 	case resp.StatusCode != http.StatusOK:
-		return model.PriceVerdict{}, fmt.Errorf("SerpApi answered %d", resp.StatusCode)
+		return mo.Err[model.PriceVerdict](fmt.Errorf("SerpApi answered %d", resp.StatusCode))
 	case decodeErr != nil:
-		return model.PriceVerdict{}, errors.New("SerpApi's answer couldn't be read")
+		return mo.Err[model.PriceVerdict](errors.New("SerpApi's answer couldn't be read"))
 	case answer.Insights == nil || answer.Insights.PriceLevel == "":
-		return model.PriceVerdict{}, errors.New("Google has no Price Verdict for these dates")
+		return mo.Err[model.PriceVerdict](errors.New("Google has no Price Verdict for these dates"))
 	}
 	history := answer.Insights.History
 	if len(history) > maxHistory {
@@ -287,7 +283,7 @@ func (s *PriceVerdictsService) fetch(ctx context.Context, trip model.Trip, party
 			}
 		}
 	}
-	return verdict, nil
+	return mo.Ok(verdict)
 }
 
 func toPriceVerdictJSON(v model.PriceVerdict) model.PriceVerdictJSON {

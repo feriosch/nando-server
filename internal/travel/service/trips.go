@@ -10,13 +10,14 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/samber/mo"
+
 	coremodel "github.com/feriosch/nando-server/internal/core/model"
 	coreutils "github.com/feriosch/nando-server/internal/core/utils"
 	"github.com/feriosch/nando-server/internal/travel/model"
 )
 
-// TripsService handles the Owner's Trips. Only the Travel Assistant reads and
-// changes them, through its Tools.
+// TripsService is read and written by the Travel Assistant, through its Tools.
 type TripsService struct {
 	trips    model.TripsRepository
 	fares    model.FaresRepository
@@ -27,16 +28,11 @@ type TripsService struct {
 	core     coremodel.CoreService
 }
 
-// NewTrips returns the TripsService. It deletes a deleted Trip's Fares,
-// Price Verdicts, Fare Alerts and Stays too, and asks the SettingsService
-// for where Trips leave from by default.
 func NewTrips(trips model.TripsRepository, fares model.FaresRepository, verdicts model.PriceVerdictsRepository, alerts model.FareAlertsRepository,
 	stays model.StaysRepository, settings *SettingsService, core coremodel.CoreService) *TripsService {
 	return &TripsService{trips: trips, fares: fares, verdicts: verdicts, alerts: alerts, stays: stays, settings: settings, core: core}
 }
 
-// Tools are what the TripsService offers Connectors: reading and changing the
-// Owner's Trips.
 func (s *TripsService) Tools() []coremodel.Tool {
 	id := `{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}`
 	return append([]coremodel.Tool{{
@@ -44,15 +40,20 @@ func (s *TripsService) Tools() []coremodel.Tool {
 		Description: "The Owner's Trips by name, as {trips: [...]}: the Watching ones, or those with status (watching, booked, dropped or all).",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"status":{"type":"string","enum":["watching","booked","dropped","all"]}}}`),
 		ReadOnly:    true,
-		Handle:      s.listTrips,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.listTrips(ctx, arguments).Get()
+		},
 	}, {
 		Name:        "travel_get_trip",
 		Description: "The Trip with id.",
 		InputSchema: json.RawMessage(id),
 		ReadOnly:    true,
 		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
-			trip, err := s.find(ctx, arguments)
-			return toTripJSON(trip), err
+			trip := s.find(ctx, arguments)
+			if trip.IsError() {
+				return nil, trip.Error()
+			}
+			return toTripJSON(trip.MustGet()), nil
 		},
 	}, {
 		Name: "travel_save_trip",
@@ -60,14 +61,18 @@ func (s *TripsService) Tools() []coremodel.Tool {
 			"origins default to the settings' home, cabin to economy, checkedBags to 1, maxStops to 1, " +
 			"separateTickets to true and parties to the Owner alone. With id, changes only the fields given. Answers the Trip.",
 		InputSchema: json.RawMessage(tripSchema),
-		Handle:      s.saveTrip,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.saveTrip(ctx, arguments).Get()
+		},
 	}, {
 		Name: "travel_set_trip_status",
 		Description: "Sets the Trip with id to status: booked once the Owner booked it, dropped once they no longer want it, " +
 			"or watching again. Only Watching Trips are searched. Ask the Owner before dropping one. Answers the Trip.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"},` +
 			`"status":{"type":"string","enum":["watching","booked","dropped"]}},"required":["id","status"]}`),
-		Handle: s.setTripStatus,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.setTripStatus(ctx, arguments).Get()
+		},
 	}, {
 		Name: "travel_set_target_fare",
 		Description: "Sets the Target Fare of tripId's Party: the price per person in JPY below which the Owner wants " +
@@ -75,7 +80,9 @@ func (s *TripsService) Tools() []coremodel.Tool {
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"tripId":{"type":"string"},` +
 			`"party":{"type":"string","enum":["owner","with_companion"]},"perPerson":{"type":["integer","null"]}},` +
 			`"required":["tripId","party","perPerson"]}`),
-		Handle: s.setTargetFare,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.setTargetFare(ctx, arguments).Get()
+		},
 	}, {
 		Name: "travel_delete_trip",
 		Description: "Deletes the Trip with id for good, with its Fares, Stays, Price Verdicts and Fare Alerts. Only on the Owner's yes in a later message: " +
@@ -83,44 +90,12 @@ func (s *TripsService) Tools() []coremodel.Tool {
 		InputSchema: json.RawMessage(id),
 		Destructive: true,
 		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
-			trip, err := s.find(ctx, arguments)
-			if err != nil {
-				return nil, err
-			}
-			// Its Fares and verdicts first: a Trip left without them can still
-			// be deleted again.
-			if err := s.fares.DeleteTrip(ctx, trip.ID); err != nil {
-				return nil, err
-			}
-			if err := s.verdicts.DeleteTrip(ctx, trip.ID); err != nil {
-				return nil, err
-			}
-			if err := s.alerts.DeleteTrip(ctx, trip.ID); err != nil {
-				return nil, err
-			}
-			if err := s.stays.DeleteTrip(ctx, trip.ID); err != nil {
-				return nil, err
-			}
-			if err := s.trips.Delete(ctx, trip.ID); err != nil {
-				return nil, err
-			}
-			// Again, for any a Fare Check recorded, or a Fare Alert a run
-			// recorded about one, while the Trip was going.
-			if err := s.fares.DeleteTrip(ctx, trip.ID); err != nil {
-				return nil, err
-			}
-			if err := s.stays.DeleteTrip(ctx, trip.ID); err != nil {
-				return nil, err
-			}
-			if err := s.alerts.DeleteTrip(ctx, trip.ID); err != nil {
-				return nil, err
-			}
-			return map[string]string{"deleted": trip.ID}, nil
+			return s.deleteTrip(ctx, arguments).Get()
 		},
 	}}, s.tentativeDateTools()...)
 }
 
-// statuses are the Trip statuses travel_list_trips takes, by their API names.
+// statuses are what travel_list_trips takes.
 var statuses = map[string][]model.Status{
 	"watching": {model.Watching},
 	"booked":   {model.Booked},
@@ -128,69 +103,102 @@ var statuses = map[string][]model.Status{
 	"all":      {model.Watching, model.Booked, model.Dropped},
 }
 
-// listTrips answers the Trips with the status asked, Watching by default.
-func (s *TripsService) listTrips(ctx context.Context, arguments json.RawMessage) (any, error) {
+// deleteTrip deletes its Fares and verdicts first, so a Trip left without them can still be deleted again.
+func (s *TripsService) deleteTrip(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
+	found := s.find(ctx, arguments)
+	if found.IsError() {
+		return mo.Err[any](found.Error())
+	}
+	id := found.MustGet().ID
+	if deleted := s.fares.DeleteTrip(ctx, id); deleted.IsError() {
+		return mo.Err[any](deleted.Error())
+	}
+	if deleted := s.verdicts.DeleteTrip(ctx, id); deleted.IsError() {
+		return mo.Err[any](deleted.Error())
+	}
+	if deleted := s.alerts.DeleteTrip(ctx, id); deleted.IsError() {
+		return mo.Err[any](deleted.Error())
+	}
+	if deleted := s.stays.DeleteTrip(ctx, id); deleted.IsError() {
+		return mo.Err[any](deleted.Error())
+	}
+	if deleted := s.trips.Delete(ctx, id); deleted.IsError() {
+		return mo.Err[any](deleted.Error())
+	}
+	// Again, for any a Fare Check or a Fare Alert recorded while the Trip was going.
+	if deleted := s.fares.DeleteTrip(ctx, id); deleted.IsError() {
+		return mo.Err[any](deleted.Error())
+	}
+	if deleted := s.stays.DeleteTrip(ctx, id); deleted.IsError() {
+		return mo.Err[any](deleted.Error())
+	}
+	if deleted := s.alerts.DeleteTrip(ctx, id); deleted.IsError() {
+		return mo.Err[any](deleted.Error())
+	}
+	return mo.Ok[any](map[string]string{"deleted": id})
+}
+
+func (s *TripsService) listTrips(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
 		Status string `json:"status"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, errors.New("status must be watching, booked, dropped or all")
+		return mo.Err[any](errors.New("status must be watching, booked, dropped or all"))
 	}
 	if args.Status == "" {
 		args.Status = "watching"
 	}
 	wanted, ok := statuses[args.Status]
 	if !ok {
-		return nil, errors.New("status must be watching, booked, dropped or all")
+		return mo.Err[any](errors.New("status must be watching, booked, dropped or all"))
 	}
-	trips, err := s.trips.List(ctx, wanted)
-	if err != nil {
-		return nil, err
+	trips := s.trips.List(ctx, wanted)
+	if trips.IsError() {
+		return mo.Err[any](trips.Error())
 	}
-	list := make([]model.TripJSON, len(trips))
-	for i, trip := range trips {
+	list := make([]model.TripJSON, len(trips.MustGet()))
+	for i, trip := range trips.MustGet() {
 		list[i] = toTripJSON(trip)
 	}
-	return map[string][]model.TripJSON{"trips": list}, nil
+	return mo.Ok[any](map[string][]model.TripJSON{"trips": list})
 }
 
-// setTripStatus sets a Trip's status, from today.
-func (s *TripsService) setTripStatus(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *TripsService) setTripStatus(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
 		Status string `json:"status"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, errors.New("give the Trip's id and its status: watching, booked or dropped")
+		return mo.Err[any](errors.New("give the Trip's id and its status: watching, booked or dropped"))
 	}
 	status := model.Status(args.Status)
 	if status != model.Watching && status != model.Booked && status != model.Dropped {
-		return nil, errors.New("status must be watching, booked or dropped")
+		return mo.Err[any](errors.New("status must be watching, booked or dropped"))
 	}
-	trip, err := s.find(ctx, arguments)
-	if err != nil {
-		return nil, err
+	found := s.find(ctx, arguments)
+	if found.IsError() {
+		return mo.Err[any](found.Error())
 	}
+	trip := found.MustGet()
 	today, err := s.core.Today(ctx)
 	if err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
 	if trip.Status == status {
-		return toTripJSON(trip), nil
+		return mo.Ok[any](toTripJSON(trip))
 	}
 	if status == model.Watching && !slices.ContainsFunc(trip.Windows, func(w model.Window) bool { return w.To >= today }) {
-		return nil, errors.New("every window of the Trip is over before today: give it a window ahead with travel_save_trip first")
+		return mo.Err[any](errors.New("every window of the Trip is over before today: give it a window ahead with travel_save_trip first"))
 	}
-	if err := s.trips.SetStatus(ctx, trip.ID, status, today); err != nil {
-		if errors.Is(err, coreutils.ErrNotFound) {
-			return nil, errors.New("there is no Trip " + trip.ID)
+	if set := s.trips.SetStatus(ctx, trip.ID, status, today); set.IsError() {
+		if errors.Is(set.Error(), coreutils.ErrNotFound) {
+			return mo.Err[any](errors.New("there is no Trip " + trip.ID))
 		}
-		return nil, err
+		return mo.Err[any](set.Error())
 	}
 	trip.Status, trip.StatusChangedOn = status, today
-	return toTripJSON(trip), nil
+	return mo.Ok[any](toTripJSON(trip))
 }
 
-// tripSchema is the JSON Schema of travel_save_trip's arguments.
 const tripSchema = `{"type":"object","properties":{` +
 	`"id":{"type":"string","description":"The Trip to change; leave out for a new one."},` +
 	`"name":{"type":"string"},` +
@@ -221,67 +229,66 @@ const tripSchema = `{"type":"object","properties":{` +
 	`"folderId":{"type":"string","description":"The Google Drive folder shared with the Companion."},` +
 	`"rankingDocId":{"type":"string","description":"The Ranking Doc's Google Drive file ID."}}}}}`
 
-// find returns the Trip whose id the arguments give.
-func (s *TripsService) find(ctx context.Context, arguments json.RawMessage) (model.Trip, error) {
+// find answers the Trip whose id the arguments give.
+func (s *TripsService) find(ctx context.Context, arguments json.RawMessage) mo.Result[model.Trip] {
 	var args struct {
 		ID string `json:"id"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil || args.ID == "" {
-		return model.Trip{}, errors.New("give the Trip's id")
+		return mo.Err[model.Trip](errors.New("give the Trip's id"))
 	}
-	trip, err := s.trips.Find(ctx, args.ID)
-	if errors.Is(err, coreutils.ErrNotFound) {
-		return trip, errors.New("there is no Trip " + args.ID)
+	trip := s.trips.Find(ctx, args.ID)
+	if errors.Is(trip.Error(), coreutils.ErrNotFound) {
+		return mo.Err[model.Trip](errors.New("there is no Trip " + args.ID))
 	}
-	return trip, err
+	return trip
 }
 
-// saveTrip creates a Trip, or changes the fields given of one.
-func (s *TripsService) saveTrip(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *TripsService) saveTrip(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args model.SaveTripJSON
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, errors.New("travel_save_trip's arguments don't fit its schema: " + err.Error())
+		return mo.Err[any](errors.New("travel_save_trip's arguments don't fit its schema: " + err.Error()))
 	}
-	settings, err := s.settings.savedOrDefault(ctx)
-	if err != nil {
-		return nil, err
+	saved := s.settings.savedOrDefault(ctx)
+	if saved.IsError() {
+		return mo.Err[any](saved.Error())
 	}
+	settings := saved.MustGet()
 	today, err := s.core.Today(ctx)
 	if err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
 	if args.ID != "" {
-		trip, err := s.trips.Find(ctx, args.ID)
-		if errors.Is(err, coreutils.ErrNotFound) {
-			return nil, errors.New("there is no Trip " + args.ID)
+		found := s.trips.Find(ctx, args.ID)
+		if errors.Is(found.Error(), coreutils.ErrNotFound) {
+			return mo.Err[any](errors.New("there is no Trip " + args.ID))
 		}
-		if err != nil {
-			return nil, err
+		if found.IsError() {
+			return mo.Err[any](found.Error())
 		}
-		trip = changedTrip(trip, args)
+		trip := changedTrip(found.MustGet(), args)
 		if err := checkTrip(trip, args, settings, today); err != nil {
-			return nil, err
+			return mo.Err[any](err)
 		}
-		if err := s.trips.Update(ctx, trip); err != nil {
-			if errors.Is(err, coreutils.ErrNotFound) {
-				return nil, errors.New("there is no Trip " + args.ID)
+		if updated := s.trips.Update(ctx, trip); updated.IsError() {
+			if errors.Is(updated.Error(), coreutils.ErrNotFound) {
+				return mo.Err[any](errors.New("there is no Trip " + args.ID))
 			}
-			return nil, err
+			return mo.Err[any](updated.Error())
 		}
-		// A removed Party's Target Fare goes with it: added again, it needs
-		// the Owner's agreement again.
+		// A removed Party's Target Fare goes with it: added again, it needs the Owner's agreement again.
 		kept := trip.TargetFares[:0:0]
 		for _, target := range trip.TargetFares {
 			if slices.ContainsFunc(trip.Parties, func(p model.Party) bool { return p.Key == target.Party }) {
 				kept = append(kept, target)
 				continue
 			}
-			if err := s.trips.SetTargetFare(ctx, trip.ID, target.Party, nil); err != nil {
-				return nil, err
+			if cleared := s.trips.SetTargetFare(ctx, trip.ID, target.Party, mo.None[model.TargetFare]()); cleared.IsError() {
+				return mo.Err[any](cleared.Error())
 			}
 		}
 		trip.TargetFares = kept
-		return toTripJSON(trip), nil
+		return mo.Ok[any](toTripJSON(trip))
 	}
 	trip := model.Trip{
 		Origins:         settings.Home,
@@ -296,100 +303,101 @@ func (s *TripsService) saveTrip(ctx context.Context, arguments json.RawMessage) 
 	}
 	trip = changedTrip(trip, args)
 	if err := checkTrip(trip, args, settings, today); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	if trip.ID, err = s.trips.Insert(ctx, trip); err != nil {
-		return nil, err
+	id := s.trips.Insert(ctx, trip)
+	if id.IsError() {
+		return mo.Err[any](id.Error())
 	}
-	return toTripJSON(trip), nil
+	trip.ID = id.MustGet()
+	return mo.Ok[any](toTripJSON(trip))
 }
 
-// changedTrip is trip with the fields args gives.
 func changedTrip(trip model.Trip, args model.SaveTripJSON) model.Trip {
-	if args.Name != nil {
-		trip.Name = strings.TrimSpace(*args.Name)
+	if name, ok := args.Name.Get(); ok {
+		trip.Name = strings.TrimSpace(name)
 	}
-	if args.Origins != nil {
-		trip.Origins = *args.Origins
+	if origins, ok := args.Origins.Get(); ok {
+		trip.Origins = origins
 	}
-	if args.Destinations != nil {
-		trip.Destinations = *args.Destinations
+	if destinations, ok := args.Destinations.Get(); ok {
+		trip.Destinations = destinations
 	}
-	if args.Nights != nil {
-		trip.Nights = model.Nights{Min: args.Nights.Min, Max: args.Nights.Max}
+	if nights, ok := args.Nights.Get(); ok {
+		trip.Nights = model.Nights{Min: nights.Min, Max: nights.Max}
 	}
-	if args.Windows != nil {
-		trip.Windows = make([]model.Window, len(*args.Windows))
-		for i, w := range *args.Windows {
+	if windows, ok := args.Windows.Get(); ok {
+		trip.Windows = make([]model.Window, len(windows))
+		for i, w := range windows {
 			trip.Windows[i] = model.Window{From: coremodel.Day(w.From), To: coremodel.Day(w.To), Note: w.Note}
 		}
 	}
-	if args.Avoid != nil {
-		trip.Avoid = make([]model.Avoid, len(*args.Avoid))
-		for i, a := range *args.Avoid {
+	if avoid, ok := args.Avoid.Get(); ok {
+		trip.Avoid = make([]model.Avoid, len(avoid))
+		for i, a := range avoid {
 			trip.Avoid[i] = model.Avoid{From: coremodel.Day(a.From), To: coremodel.Day(a.To), Reason: a.Reason}
 		}
 	}
-	if args.Cabin != nil {
-		trip.Cabin = model.Cabin(*args.Cabin)
+	if cabin, ok := args.Cabin.Get(); ok {
+		trip.Cabin = model.Cabin(cabin)
 	}
-	if args.CheckedBags != nil {
-		trip.CheckedBags = *args.CheckedBags
+	if bags, ok := args.CheckedBags.Get(); ok {
+		trip.CheckedBags = bags
 	}
-	if args.MaxStops != nil {
-		trip.MaxStops = *args.MaxStops
+	if stops, ok := args.MaxStops.Get(); ok {
+		trip.MaxStops = stops
 	}
-	if args.SeparateTickets != nil {
-		trip.SeparateTickets = *args.SeparateTickets
+	if separate, ok := args.SeparateTickets.Get(); ok {
+		trip.SeparateTickets = separate
 	}
-	if args.Parties != nil {
-		trip.Parties = make([]model.Party, len(*args.Parties))
-		for i, p := range *args.Parties {
+	if parties, ok := args.Parties.Get(); ok {
+		trip.Parties = make([]model.Party, len(parties))
+		for i, p := range parties {
 			trip.Parties[i] = model.Party{Key: model.PartyKey(p.Key), Adults: p.Adults}
 		}
 	}
-	if args.Notes != nil {
-		trip.Notes = *args.Notes
+	if notes, ok := args.Notes.Get(); ok {
+		trip.Notes = notes
 	}
-	if args.Stays != nil {
-		trip.Stays = *args.Stays
+	if stays, ok := args.Stays.Get(); ok {
+		trip.Stays = stays
 	}
-	if sent := args.StayStandard; sent != nil {
+	if sent, ok := args.StayStandard.Get(); ok {
 		standard := &trip.StayStandard
-		if sent.MinStars != nil {
-			standard.MinStars = *sent.MinStars
+		if v, ok := sent.MinStars.Get(); ok {
+			standard.MinStars = v
 		}
-		if sent.MinScore != nil {
-			standard.MinScore = *sent.MinScore
+		if v, ok := sent.MinScore.Get(); ok {
+			standard.MinScore = v
 		}
-		if sent.MinReviews != nil {
-			standard.MinReviews = *sent.MinReviews
+		if v, ok := sent.MinReviews.Get(); ok {
+			standard.MinReviews = v
 		}
-		if sent.FreeCancellation != nil {
-			standard.FreeCancellation = *sent.FreeCancellation
+		if v, ok := sent.FreeCancellation.Get(); ok {
+			standard.FreeCancellation = v
 		}
-		if sent.Areas != nil {
-			standard.Areas = strings.TrimSpace(*sent.Areas)
+		if v, ok := sent.Areas.Get(); ok {
+			standard.Areas = strings.TrimSpace(v)
 		}
-		if sent.PropertyTypes != nil {
-			standard.PropertyTypes = strings.TrimSpace(*sent.PropertyTypes)
+		if v, ok := sent.PropertyTypes.Get(); ok {
+			standard.PropertyTypes = strings.TrimSpace(v)
 		}
-		if sent.MustHaves != nil {
-			standard.MustHaves = *sent.MustHaves
+		if v, ok := sent.MustHaves.Get(); ok {
+			standard.MustHaves = v
 		}
-		if sent.NiceToHaves != nil {
-			standard.NiceToHaves = *sent.NiceToHaves
+		if v, ok := sent.NiceToHaves.Get(); ok {
+			standard.NiceToHaves = v
 		}
 	}
-	if sent := args.Sharing; sent != nil {
-		if sent.Enabled != nil {
-			trip.Sharing.Enabled = *sent.Enabled
+	if sent, ok := args.Sharing.Get(); ok {
+		if v, ok := sent.Enabled.Get(); ok {
+			trip.Sharing.Enabled = v
 		}
-		if sent.FolderID != nil {
-			trip.Sharing.FolderID = strings.TrimSpace(*sent.FolderID)
+		if v, ok := sent.FolderID.Get(); ok {
+			trip.Sharing.FolderID = strings.TrimSpace(v)
 		}
-		if sent.RankingDocID != nil {
-			trip.Sharing.RankingDocID = strings.TrimSpace(*sent.RankingDocID)
+		if v, ok := sent.RankingDocID.Get(); ok {
+			trip.Sharing.RankingDocID = strings.TrimSpace(v)
 		}
 	}
 	// Sharing is with the Companion: without their Party, it stops.
@@ -399,58 +407,58 @@ func changedTrip(trip model.Trip, args model.SaveTripJSON) model.Trip {
 	return trip
 }
 
-// setTargetFare sets or clears a Party's Target Fare, from today.
-func (s *TripsService) setTargetFare(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *TripsService) setTargetFare(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
-		TripID    string `json:"tripId"`
-		Party     string `json:"party"`
-		PerPerson *int   `json:"perPerson"`
+		TripID    string         `json:"tripId"`
+		Party     string         `json:"party"`
+		PerPerson mo.Option[int] `json:"perPerson"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, errors.New("give tripId, party and perPerson, a number or null")
+		return mo.Err[any](errors.New("give tripId, party and perPerson, a number or null"))
 	}
-	// perPerson left out isn't null: a call that forgot it mustn't clear the
-	// Target Fare the Owner agreed.
+	// perPerson left out isn't null: a call that forgot it mustn't clear the Target Fare the Owner agreed.
 	var given map[string]json.RawMessage
 	if err := json.Unmarshal(arguments, &given); err != nil {
-		return nil, errors.New("give tripId, party and perPerson, a number or null")
+		return mo.Err[any](errors.New("give tripId, party and perPerson, a number or null"))
 	}
 	if _, ok := given["perPerson"]; !ok {
-		return nil, errors.New("give perPerson: the price per person in JPY, or null to clear it")
+		return mo.Err[any](errors.New("give perPerson: the price per person in JPY, or null to clear it"))
 	}
-	trip, err := s.find(ctx, json.RawMessage(`{"id":`+strconv.Quote(args.TripID)+`}`))
-	if err != nil {
-		return nil, err
+	found := s.find(ctx, json.RawMessage(`{"id":`+strconv.Quote(args.TripID)+`}`))
+	if found.IsError() {
+		return mo.Err[any](found.Error())
 	}
+	trip := found.MustGet()
 	party := model.PartyKey(args.Party)
 	if !slices.ContainsFunc(trip.Parties, func(p model.Party) bool { return p.Key == party }) {
-		return nil, fmt.Errorf("the Trip has no Party %q", args.Party)
+		return mo.Err[any](fmt.Errorf("the Trip has no Party %q", args.Party))
 	}
-	if args.PerPerson != nil && *args.PerPerson <= 0 {
-		return nil, errors.New("perPerson must be a price in JPY, more than 0, or null to clear it")
+	if perPerson, ok := args.PerPerson.Get(); ok && perPerson <= 0 {
+		return mo.Err[any](errors.New("perPerson must be a price in JPY, more than 0, or null to clear it"))
 	}
 	today, err := s.core.Today(ctx)
 	if err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	var target *model.TargetFare
-	if args.PerPerson != nil {
-		target = &model.TargetFare{Party: party, PerPerson: *args.PerPerson, AgreedOn: today}
+	target := mo.None[model.TargetFare]()
+	if perPerson, ok := args.PerPerson.Get(); ok {
+		target = mo.Some(model.TargetFare{Party: party, PerPerson: perPerson, AgreedOn: today})
 	}
-	if err := s.trips.SetTargetFare(ctx, trip.ID, party, target); err != nil {
-		if errors.Is(err, coreutils.ErrNotFound) {
-			return nil, errors.New("there is no Trip " + trip.ID)
+	if set := s.trips.SetTargetFare(ctx, trip.ID, party, target); set.IsError() {
+		if errors.Is(set.Error(), coreutils.ErrNotFound) {
+			return mo.Err[any](errors.New("there is no Trip " + trip.ID))
 		}
-		return nil, err
+		return mo.Err[any](set.Error())
 	}
 	// Read again, for any other Party's Target Fare set meanwhile.
-	if trip, err = s.trips.Find(ctx, trip.ID); err != nil {
-		if errors.Is(err, coreutils.ErrNotFound) {
-			return nil, errors.New("there is no Trip " + args.TripID)
-		}
-		return nil, err
+	reread := s.trips.Find(ctx, trip.ID)
+	if errors.Is(reread.Error(), coreutils.ErrNotFound) {
+		return mo.Err[any](errors.New("there is no Trip " + args.TripID))
 	}
-	return toTripJSON(trip), nil
+	if reread.IsError() {
+		return mo.Err[any](reread.Error())
+	}
+	return mo.Ok[any](toTripJSON(reread.MustGet()))
 }
 
 func toTripJSON(trip model.Trip) model.TripJSON {
@@ -512,7 +520,7 @@ func toStayStandardJSON(s model.StayStandard) model.StayStandardJSON {
 	}
 }
 
-// orEmpty is list, or an empty one for nil, so JSON answers [] and not null.
+// orEmpty answers [] in JSON, not null.
 func orEmpty(list []string) []string {
 	if list == nil {
 		return []string{}
@@ -520,7 +528,6 @@ func orEmpty(list []string) []string {
 	return list
 }
 
-// The limits of what a Trip may be.
 const (
 	maxTripName    = 100
 	maxNights      = 60
@@ -529,16 +536,14 @@ const (
 	maxAdults      = 9
 )
 
-// checkTrip explains what's wrong with trip, as args changed it, if anything.
-// A window over before today is refused only when args sends the windows, and
-// a Party with the Companion while there is none only when args sends the
-// Parties, so an old Trip can still be changed otherwise.
+// checkTrip refuses a window over before today only when args sends the windows, and a Party with the Companion
+// while there is none only when args sends the Parties, so an old Trip can still be changed otherwise.
 func checkTrip(trip model.Trip, args model.SaveTripJSON, settings model.Settings, today coremodel.Day) error {
 	if trip.Name == "" || len([]rune(trip.Name)) > maxTripName {
 		return fmt.Errorf("name must be 1 to %d characters", maxTripName)
 	}
 	if len(trip.Origins) == 0 {
-		if args.Origins != nil {
+		if args.Origins.IsPresent() {
 			return errors.New("origins must name at least one code")
 		}
 		return errors.New("origins must name at least one code: there is no home in the settings to leave from")
@@ -562,7 +567,7 @@ func checkTrip(trip model.Trip, args model.SaveTripJSON, settings model.Settings
 		if err := checkRange("windows", w.From, w.To); err != nil {
 			return err
 		}
-		if args.Windows != nil && w.To < today {
+		if args.Windows.IsPresent() && w.To < today {
 			return fmt.Errorf("windows: %s to %s is over before today, %s", w.From, w.To, today)
 		}
 	}
@@ -588,17 +593,16 @@ func checkTrip(trip model.Trip, args model.SaveTripJSON, settings model.Settings
 	if err := checkStayStandard(trip.StayStandard); err != nil {
 		return err
 	}
-	if args.Sharing != nil && args.Sharing.Enabled != nil && *args.Sharing.Enabled {
+	if args.Sharing.OrEmpty().Enabled.OrEmpty() {
 		if err := checkSharing(trip, settings.Companion); err != nil {
 			return err
 		}
 	}
-	return checkParties(trip.Parties, settings.Companion, args.Parties != nil)
+	return checkParties(trip.Parties, settings.Companion, args.Parties.IsPresent())
 }
 
-// checkSharing explains why trip can't be shared with companion, if it
-// can't: they need an email to share the folder with and a calendar the two
-// share, and the Trip their Party (ADR 0017).
+// checkSharing needs the Companion's email to share the folder with, a calendar the two share, and the Trip their
+// Party (ADR 0017).
 func checkSharing(trip model.Trip, companion model.Companion) error {
 	if companion.Email == "" {
 		return errors.New("sharing needs the Companion's email: set companion.email with travel_save_settings first")
@@ -612,14 +616,11 @@ func checkSharing(trip model.Trip, companion model.Companion) error {
 	return nil
 }
 
-// The limits of a Stay Standard: stars out of 5, a review score out of 10.
 const (
 	maxStars = 5
 	maxScore = 10
 )
 
-// checkStayStandard explains what's wrong with a Stay Standard, if anything:
-// stars 0 to 5 in halves, a score 0 to 10 in tenths, and reviews 0 or more.
 func checkStayStandard(s model.StayStandard) error {
 	if s.MinStars < 0 || s.MinStars > maxStars || !inSteps(s.MinStars, 2) {
 		return fmt.Errorf("stayStandard.minStars must be 0 to %d, in halves", maxStars)
@@ -633,18 +634,15 @@ func checkStayStandard(s model.StayStandard) error {
 	return nil
 }
 
-// inSteps reports whether x is a whole number of 1/per steps, such as 3.5 in
-// halves (per 2) or 8.2 in tenths (per 10).
+// inSteps is whether x is a whole number of 1/per steps, such as 3.5 in halves (per 2).
 func inSteps(x float64, per int) bool {
 	scaled := x * float64(per)
 	return math.Abs(scaled-math.Round(scaled)) < 1e-9
 }
 
-// coveredByAvoid reports whether the avoid ranges, alone or together, cover
-// every Day of w, leaving no Day to depart on.
+// coveredByAvoid is whether the avoid ranges, alone or together, leave no Day of w to depart on.
 func coveredByAvoid(w model.Window, avoid []model.Avoid) bool {
-	// Walk the Days that begin a stretch not yet known covered: w.From, and
-	// the Day after each avoid range, so the walk is as long as avoid.
+	// Walk only w.From and the Day after each avoid range, so the walk is as long as avoid.
 	d := w.From
 	for {
 		i := slices.IndexFunc(avoid, func(a model.Avoid) bool { return a.From <= d && d <= a.To })
@@ -658,7 +656,6 @@ func coveredByAvoid(w model.Window, avoid []model.Avoid) bool {
 	}
 }
 
-// checkRange explains what's wrong with field's range of Days, if anything.
 func checkRange(field string, from, to coremodel.Day) error {
 	for _, d := range []coremodel.Day{from, to} {
 		if parsed, err := coremodel.ParseDay(string(d)); err != nil || parsed != d {
@@ -671,9 +668,7 @@ func checkRange(field string, from, to coremodel.Day) error {
 	return nil
 }
 
-// checkParties explains what's wrong with a Trip's Parties, if anything: one
-// or two, each once, the Owner alone as 1 adult, and with the Companion as 2
-// or more, only once there is a Companion when sent is true.
+// checkParties needs a Companion for their Party only when the Parties are sent.
 func checkParties(parties []model.Party, companion model.Companion, sent bool) error {
 	if len(parties) == 0 || len(parties) > 2 {
 		return errors.New("parties must be one or two: owner, with_companion or both")
