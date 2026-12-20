@@ -1,6 +1,6 @@
 # Calories API
 
-The Calories Module: Meals, the Entries that record what the Owner ate each Day, the Daily Limit each Day is judged against, the Owner's weekly Weigh-ins ([ADR 0012](../../docs/adr/0012-weigh-ins-belong-to-calories.md)), each Day's Steps and Burned Calories from Health Syncs and Treadmill Walks ([ADR 0015](../../docs/adr/0015-steps-and-burned-calories-in-calories.md)), the Calories and Weight Home Cards, and the Calories Notifications. Every route is under `/api/calories/` and, like all of `/api/`, needs a valid Session cookie (see [Core's API](../core/API.md)), but for the Health Sync, which the Owner's iPhone sends with a Sync Key. Bodies are JSON. Errors are a status code with a short plain-text message. The web app only reads: every route it calls here is a `GET`. The Calories Assistant writes, through the Module's [Tools](#tools), which also read the same data ([#141](https://github.com/feriosch/nando-server/issues/141)).
+The Calories Module: Meals, the Entries that record what the Owner ate each Day, the Daily Limit each Day is judged against, the Owner's weekly Weigh-ins ([ADR 0012](../../docs/adr/0012-weigh-ins-belong-to-calories.md)), each Day's Steps and Burned Calories from Health Syncs and Treadmill Walks ([ADR 0015](../../docs/adr/0015-steps-and-burned-calories-in-calories.md)), the Calories and Weight Home Cards, and the Calories Notifications. Every route is under `/api/calories/` and, like all of `/api/`, needs a valid Session cookie (see [Core's API](../core/API.md)), but for the Health Sync, which the Owner's iPhone sends with a Sync Key. Bodies are JSON. Errors are a status code with a short plain-text message. The web app only reads, but for its one-tap log of a Meal ([`POST /api/calories/days/{day}/entries`](#post-apicaloriesdaysdayentries)). The Calories Assistant writes, through the Module's [Tools](#tools), which also read the same data ([#141](https://github.com/feriosch/nando-server/issues/141)).
 
 A Day is a date in the Owner Time Zone, written `YYYY-MM-DD`.
 
@@ -35,6 +35,10 @@ A Meal is something the Owner eats repeatedly, saved by name with its kcal so it
 
 `200`: the Meals in use, by name. With `?archived=true`, the archived ones instead.
 
+### `GET /api/calories/meals/quick`
+
+`200`: the Meals in use in the quick list's order, as `calories_list_meals` answers them: pinned first, then the most logged in the last 30 Days, then by name. The web app offers them for one-tap logging.
+
 ## Entries
 
 An Entry records that the Owner ate something on a Day: a name, a kcal per serving and a whole number of Servings. Its `kcal` is `kcalPerServing × servings`.
@@ -63,6 +67,20 @@ Only Days in the **Editable Window**, today and the 7 Days before it, can be cha
 `200`: the Day's Entries in the order they were logged. `[]` for an Unlogged Day.
 
 `400`: `day` isn't `YYYY-MM-DD`.
+
+### `POST /api/calories/days/{day}/entries`
+
+The web app's one tap: logs Servings of a Meal on `day`, by the rules of `calories_log_entry`. One-off Entries and `saveAsMeal` stay the Calories Assistant's.
+
+```json
+{"mealId": "6af05d8a1400fbb2b9e973e3", "servings": 1}
+```
+
+`201`: `{"entry": Entry, "day": Day}`, as `calories_log_entry` answers.
+
+`400`: `day` isn't `YYYY-MM-DD`, the body has a field other than `mealId` and `servings`, or `servings` isn't 1 to 100.
+
+`409`: there's no such Meal, the Meal is archived, or `day` is outside the Editable Window.
 
 ## Daily Limit
 

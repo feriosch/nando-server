@@ -2,7 +2,7 @@
 
 What the Module does, one service per area. Each has its own routes and Tools; what they take and answer is in [API.md](../API.md), and the types are explained in [the model's info.md](../model/info.md).
 
-The web app only reads. The Calories Assistant writes, through the Tools (#141), and the Owner's iPhone sends Health Syncs.
+The web app only reads, but for its one-tap log of a Meal from the quick list. The Calories Assistant writes, through the Tools (#141), and the Owner's iPhone sends Health Syncs.
 
 ## What can be changed
 

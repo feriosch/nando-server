@@ -30,6 +30,17 @@ func NewMeals(meals model.MealsRepository, entries model.EntriesRepository, core
 
 func (s *MealsService) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/calories/meals", s.listMeals)
+	mux.HandleFunc("GET /api/calories/meals/quick", s.quickList)
+}
+
+// quickList answers the Meals in use in the quick list's order, for the web app's one-tap log.
+func (s *MealsService) quickList(w http.ResponseWriter, r *http.Request) {
+	meals := s.quick(r.Context())
+	if meals.IsError() {
+		coreutils.ServerError(w, meals.Error())
+		return
+	}
+	coreutils.WriteJSON(w, http.StatusOK, toMealJSONs(meals.MustGet()))
 }
 
 func toMealJSON(m model.Meal) model.MealJSON {

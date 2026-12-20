@@ -30,6 +30,46 @@ func NewEntries(entries model.EntriesRepository, meals model.MealsRepository, da
 
 func (s *EntriesService) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/calories/days/{day}/entries", s.listEntries)
+	mux.HandleFunc("POST /api/calories/days/{day}/entries", s.quickLog)
+}
+
+// quickLog is the web app's one tap: Servings of a Meal, by the rules the Tool follows.
+// One-offs and saveAsMeal stay the Calories Assistant's, so any other field is 400.
+func (s *EntriesService) quickLog(w http.ResponseWriter, r *http.Request) {
+	day, ok := utils.PathDay(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		MealID   string `json:"mealId"`
+		Servings int    `json:"servings"`
+	}
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&body); err != nil || body.MealID == "" {
+		http.Error(w, "the body must be only a mealId and its servings", http.StatusBadRequest)
+		return
+	}
+	if err := utils.CheckServings(body.Servings); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	entry := s.log(r.Context(), day, logRequest{MealID: mo.Some(body.MealID), EntryValues: model.EntryValues{Servings: body.Servings}})
+	var refusal utils.Refusal
+	if errors.As(entry.Error(), &refusal) {
+		http.Error(w, refusal.Message, http.StatusConflict)
+		return
+	}
+	if entry.IsError() {
+		coreutils.ServerError(w, entry.Error())
+		return
+	}
+	changed := s.changed(r.Context(), entry.MustGet())
+	if changed.IsError() {
+		coreutils.ServerError(w, changed.Error())
+		return
+	}
+	coreutils.WriteJSON(w, http.StatusCreated, changed.MustGet())
 }
 
 func fromEntryValues(v model.EntryValues) mo.Result[model.Entry] {
