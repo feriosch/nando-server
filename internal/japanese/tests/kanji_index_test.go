@@ -36,7 +36,7 @@ func TestTheKanjiCollectionStartsWithAnyExistingIndexOnKanji(t *testing.T) {
 					t.Fatalf("create the existing index: %v", err)
 				}
 			}
-			if _, err := repository.NewKanji(ctx, db); err != nil {
+			if err := repository.NewKanji(ctx, db).Error(); err != nil {
 				t.Errorf("NewKanji: %v", err)
 			}
 		})

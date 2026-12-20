@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/samber/mo"
 	"golang.org/x/text/unicode/norm"
 
 	coremodel "github.com/feriosch/nando-server/internal/core/model"
@@ -17,25 +18,20 @@ import (
 	"github.com/feriosch/nando-server/internal/japanese/utils"
 )
 
-// SearchService answers the search screen from Words and Kanji. It serves no
-// single collection, so it is neither the Words nor the Kanji service.
+// SearchService answers the search screen from Words and Kanji: it serves no single collection.
 type SearchService struct {
 	words model.WordsRepository
 	kanji model.KanjiRepository
 }
 
-// NewSearch returns the SearchService.
 func NewSearch(words model.WordsRepository, kanji model.KanjiRepository) *SearchService {
 	return &SearchService{words: words, kanji: kanji}
 }
 
-// Routes adds the search route to mux, at /api/japanese/search.
 func (s *SearchService) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/japanese/search", s.search)
 }
 
-// maxWords and maxKanji are how many Words and Kanji a search returns at
-// most, and maxQLength how many characters it is sent at most.
 const (
 	maxWords   = 50
 	maxKanji   = 20
@@ -52,35 +48,31 @@ func (s *SearchService) search(w http.ResponseWriter, r *http.Request) {
 		coreutils.WriteJSON(w, http.StatusOK, model.SearchJSON{Words: []model.WordRowJSON{}, Kanji: []model.KanjiRowJSON{}})
 		return
 	}
-	found, err := s.searchAll(r.Context(), q)
-	if err != nil {
-		coreutils.ServerError(w, err)
+	found := s.searchAll(r.Context(), q)
+	if found.IsError() {
+		coreutils.ServerError(w, found.Error())
 		return
 	}
-	coreutils.WriteJSON(w, http.StatusOK, found)
+	coreutils.WriteJSON(w, http.StatusOK, found.MustGet())
 }
 
-// normalize is q trimmed and in NFC, so an accent or dakuten sent as a
-// separate combining mark is matched like the stored, composed letter.
+// normalize is q in NFC, so an accent or dakuten sent as a combining mark matches the stored, composed letter.
 func normalize(q string) string {
 	return norm.NFC.String(strings.TrimSpace(q))
 }
 
-// searchAll finds the Words whose spelling, reading or Spanish meaning
-// contains q, and the Kanji in q or whose Spanish meaning contains it.
-func (s *SearchService) searchAll(ctx context.Context, q string) (model.SearchJSON, error) {
-	words, err := s.words.GetManyBySearch(ctx, q, maxWords)
-	if err != nil {
-		return model.SearchJSON{}, err
+func (s *SearchService) searchAll(ctx context.Context, q string) mo.Result[model.SearchJSON] {
+	words := s.words.GetManyBySearch(ctx, q, maxWords)
+	if words.IsError() {
+		return mo.Err[model.SearchJSON](words.Error())
 	}
-	kanji, err := s.kanji.GetManyBySearch(ctx, q, maxKanji)
-	if err != nil {
-		return model.SearchJSON{}, err
+	kanji := s.kanji.GetManyBySearch(ctx, q, maxKanji)
+	if kanji.IsError() {
+		return mo.Err[model.SearchJSON](kanji.Error())
 	}
-	return model.SearchJSON{Words: utils.ToWordRowJSONs(words), Kanji: utils.ToKanjiRowJSONs(kanji)}, nil
+	return mo.Ok(model.SearchJSON{Words: utils.ToWordRowJSONs(words.MustGet()), Kanji: utils.ToKanjiRowJSONs(kanji.MustGet())})
 }
 
-// Tools are the SearchService's Tools for Connectors.
 func (s *SearchService) Tools() []coremodel.Tool {
 	return []coremodel.Tool{{
 		Name: "japanese_search",
@@ -94,35 +86,36 @@ func (s *SearchService) Tools() []coremodel.Tool {
 			`"in":{"type":"string","enum":["spelling","spanish"],"description":"Search only this field of the Words."}},` +
 			`"required":["q"]}`),
 		ReadOnly: true,
-		Handle:   s.searchTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.searchTool(ctx, arguments).Get()
+		},
 	}}
 }
 
-// searchTool answers japanese_search.
-func (s *SearchService) searchTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *SearchService) searchTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
 		Q  string `json:"q"`
 		In string `json:"in"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
 	q := normalize(args.Q)
 	switch {
 	case q == "":
-		return nil, errors.New("q is required")
+		return mo.Err[any](errors.New("q is required"))
 	case utf8.RuneCountInString(q) > maxQLength:
-		return nil, errors.New("q is longer than 100 characters")
+		return mo.Err[any](errors.New("q is longer than 100 characters"))
 	case args.In == "":
-		return s.searchAll(ctx, q)
+		return mo.TupleToResult[any](s.searchAll(ctx, q).Get())
 	}
 	field := model.WordField(args.In)
 	if field != model.SpellingField && field != model.SpanishField {
-		return nil, fmt.Errorf(`"in" must be %q or %q, not %q`, model.SpellingField, model.SpanishField, args.In)
+		return mo.Err[any](fmt.Errorf(`"in" must be %q or %q, not %q`, model.SpellingField, model.SpanishField, args.In))
 	}
-	words, err := s.words.GetManyBySearchIn(ctx, q, field, maxWords)
-	if err != nil {
-		return nil, err
+	words := s.words.GetManyBySearchIn(ctx, q, field, maxWords)
+	if words.IsError() {
+		return mo.Err[any](words.Error())
 	}
-	return model.SearchJSON{Words: utils.ToWordRowJSONs(words), Kanji: []model.KanjiRowJSON{}}, nil
+	return mo.Ok[any](model.SearchJSON{Words: utils.ToWordRowJSONs(words.MustGet()), Kanji: []model.KanjiRowJSON{}})
 }
