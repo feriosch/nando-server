@@ -9,19 +9,18 @@ import (
 	"strings"
 	"time"
 
+	"github.com/samber/mo"
+
 	coremodel "github.com/feriosch/nando-server/internal/core/model"
 	coreutils "github.com/feriosch/nando-server/internal/core/utils"
 	"github.com/feriosch/nando-server/internal/music/model"
 	"github.com/feriosch/nando-server/internal/music/utils"
 )
 
-// notificationArea is the area of Music's Notifications, which Core sends in
-// the Music Assistant's chat.
+// notificationArea is Music's, which Core sends in the Music Assistant's chat.
 const notificationArea = "music"
 
-// HuntsService handles Song Hunts: Nando asks the Music Assistant for one with
-// a Notification that asks for work, and each Hunt the Assistant runs leaves
-// a record (ADR 0022).
+// HuntsService asks the Music Assistant for Song Hunts, and keeps each one's record (ADR 0022).
 type HuntsService struct {
 	hunts    model.HuntsRepository
 	settings *SettingsService
@@ -29,24 +28,22 @@ type HuntsService struct {
 	core     coremodel.CoreService
 }
 
-// NewHunts returns the HuntsService.
 func NewHunts(hunts model.HuntsRepository, settings *SettingsService, songs model.SongsRepository, core coremodel.CoreService) *HuntsService {
 	return &HuntsService{hunts: hunts, settings: settings, songs: songs, core: core}
 }
 
-// DueNotifications asks for a Song Hunt at slot, if it is the Song Hunt's
-// weekday and time and nothing holds it back.
 func (s *HuntsService) DueNotifications(ctx context.Context, slot time.Time) ([]coremodel.Notification, error) {
-	settings, err := s.settings.savedOrDefault(ctx)
-	if err != nil {
-		return nil, err
+	saved := s.settings.savedOrDefault(ctx)
+	if saved.IsError() {
+		return nil, saved.Error()
 	}
+	settings := saved.MustGet()
 	h := settings.SongHunt
 	if !h.Enabled || slot.Weekday() != h.Weekday || !coreutils.IsAt(slot, h.Time) {
 		return nil, nil
 	}
-	if asks, err := s.asksAt(ctx, settings, slot); err != nil || !asks {
-		return nil, err
+	if asks := s.asksAt(ctx, settings, slot); asks.IsError() || !asks.MustGet() {
+		return nil, asks.Error()
 	}
 	day := coremodel.DayOf(slot, slot.Location())
 	return []coremodel.Notification{{
@@ -58,82 +55,76 @@ func (s *HuntsService) DueNotifications(ctx context.Context, slot time.Time) ([]
 	}}, nil
 }
 
-// fortnight is how recently a Song Hunt finished holds back a fortnightly
-// ask: one finished in the 13 days before it.
 const fortnight = 13 * 24 * time.Hour
 
-// asksAt reports whether nothing holds back the ask for a Song Hunt at slot,
-// the Song Hunt's weekday and time: neither a fortnightly cadence with a Hunt
-// finished in the 13 days before, nor Songs at Learning at 1.5 times the
-// Learning Limit or more, rounded up.
-func (s *HuntsService) asksAt(ctx context.Context, settings model.Settings, slot time.Time) (bool, error) {
+// asksAt is whether nothing holds back the ask at slot, the Song Hunt's weekday and time.
+func (s *HuntsService) asksAt(ctx context.Context, settings model.Settings, slot time.Time) mo.Result[bool] {
 	if !settings.SongHunt.Enabled {
-		return false, nil
+		return mo.Ok(false)
 	}
-	counts, err := s.songs.CountByProgress(ctx)
-	if err != nil {
-		return false, err
+	counts := s.songs.CountByProgress(ctx)
+	if counts.IsError() {
+		return mo.Err[bool](counts.Error())
 	}
 	// 1.5 times the limit, rounded up.
-	if counts[model.Learning] >= (3*settings.LearningLimit+1)/2 {
-		return false, nil
+	if counts.MustGet()[model.Learning] >= (3*settings.LearningLimit+1)/2 {
+		return mo.Ok(false)
 	}
 	if settings.SongHunt.Cadence != model.Fortnightly {
-		return true, nil
+		return mo.Ok(true)
 	}
-	last, err := s.hunts.LastFinished(ctx, false)
-	if errors.Is(err, coreutils.ErrNotFound) {
-		return true, nil
+	last := s.hunts.LastFinished(ctx, false)
+	if errors.Is(last.Error(), coreutils.ErrNotFound) {
+		return mo.Ok(true)
 	}
-	if err != nil {
-		return false, err
+	if last.IsError() {
+		return mo.Err[bool](last.Error())
 	}
-	return !last.FinishedAt.After(slot.Add(-fortnight)), nil
+	return mo.Ok(!last.MustGet().FinishedAt.OrEmpty().After(slot.Add(-fortnight)))
 }
 
-// nextAsk is when the next ask for a Song Hunt after now comes, by the rules
-// DueNotifications follows as things stand, or nil if none comes.
-func (s *HuntsService) nextAsk(ctx context.Context) (*time.Time, error) {
-	settings, err := s.settings.savedOrDefault(ctx)
-	if err != nil || !settings.SongHunt.Enabled {
-		return nil, err
+// nextAsk is the next ask after now as things stand, or None.
+func (s *HuntsService) nextAsk(ctx context.Context) mo.Result[mo.Option[time.Time]] {
+	none := mo.Ok(mo.None[time.Time]())
+	saved := s.settings.savedOrDefault(ctx)
+	if saved.IsError() {
+		return mo.Err[mo.Option[time.Time]](saved.Error())
+	}
+	settings := saved.MustGet()
+	if !settings.SongHunt.Enabled {
+		return none
 	}
 	loc, err := s.core.OwnerTimeZone(ctx)
 	if err != nil {
-		return nil, err
+		return mo.Err[mo.Option[time.Time]](err)
 	}
 	h := settings.SongHunt
 	clock, err := time.Parse("15:04", h.Time)
 	if err != nil {
-		return nil, fmt.Errorf("songHunt.time %q: %w", h.Time, err)
+		return mo.Err[mo.Option[time.Time]](fmt.Errorf("songHunt.time %q: %w", h.Time, err))
 	}
 	now := s.core.Now().In(loc)
 	slot := time.Date(now.Year(), now.Month(), now.Day(), clock.Hour(), clock.Minute(), 0, 0, loc)
 	for slot.Weekday() != h.Weekday || !slot.After(now) {
 		slot = slot.AddDate(0, 0, 1)
 	}
-	// A fortnightly ask is held back by a Hunt finished in the 13 days
-	// before it: as the Hunt finished before now, at most the next two
-	// slots are, so the third is asked for unless Learning holds it back.
+	// The last Hunt finished before now, so it holds back at most the next two fortnightly slots.
 	for range 3 {
-		asks, err := s.asksAt(ctx, settings, slot)
-		if err != nil {
-			return nil, err
+		asks := s.asksAt(ctx, settings, slot)
+		if asks.IsError() {
+			return mo.Err[mo.Option[time.Time]](asks.Error())
 		}
-		if asks {
-			at := slot.UTC()
-			return &at, nil
+		if asks.MustGet() {
+			return mo.Ok(mo.Some(slot.UTC()))
 		}
 		if h.Cadence != model.Fortnightly {
-			return nil, nil
+			return none
 		}
 		slot = slot.AddDate(0, 0, 7)
 	}
-	return nil, nil
+	return none
 }
 
-// Tools are what the HuntsService offers Connectors: starting, finishing and
-// reading Song Hunts.
 func (s *HuntsService) Tools() []coremodel.Tool {
 	return []coremodel.Tool{{
 		Name: "music_start_hunt",
@@ -144,7 +135,9 @@ func (s *HuntsService) Tools() []coremodel.Tool {
 			"(Learning, Chorus or Full) by language and kind; tasteProfile; and otherSkips, the Songs Skipped as other never " +
 			"asked about, to ask the Owner about in the Hunt's message.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"kind":{"type":"string","enum":["scheduled","asked"]}},"required":["kind"]}`),
-		Handle:      s.startHuntTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.startHuntTool(ctx, arguments).Get()
+		},
 	}, {
 		Name: "music_finish_hunt",
 		Description: "Finishes the Song Hunt id, with a short summary, any errors, and askedOther: the ids of the Songs " +
@@ -152,73 +145,80 @@ func (s *HuntsService) Tools() []coremodel.Tool {
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"},"summary":{"type":"string"},` +
 			`"errors":{"type":"array","items":{"type":"string"}},"askedOther":{"type":"array","items":{"type":"string"}}},` +
 			`"required":["id","summary"]}`),
-		Handle: s.finishHuntTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.finishHuntTool(ctx, arguments).Get()
+		},
 	}, {
 		Name:        "music_list_hunts",
 		Description: "The latest Song Hunts' records, newest first, as {hunts: [...]}: at most limit, 1 to 50, 10 by default.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"limit":{"type":"integer","description":"1 to 50; 10 by default."}}}`),
 		ReadOnly:    true,
-		Handle:      s.listHuntsTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.listHuntsTool(ctx, arguments).Get()
+		},
 	}}
 }
 
-// The plans Nando gives a Song Hunt (ADR 0022).
 var (
 	starterPlan = model.Plan{Min: 18, Max: 22}
 	weeklyPlan  = model.Plan{Min: 3, Max: 5}
 	limitPlan   = model.Plan{Min: 1, Max: 2, OnlyBothClassics: true}
 )
 
-// now is Nando's time, as MongoDB keeps it.
+// now is as MongoDB keeps it.
 func (s *HuntsService) now() time.Time {
 	return s.core.Now().UTC().Truncate(time.Millisecond)
 }
 
-// startHuntTool starts a Song Hunt, and answers what its run reads.
-func (s *HuntsService) startHuntTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *HuntsService) startHuntTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
 		Kind model.HuntKind `json:"kind"`
 	}
 	if err := decode(arguments, &args, "music_start_hunt"); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
 	if args.Kind != model.ScheduledHunt && args.Kind != model.AskedHunt {
-		return nil, utils.Refusal{Message: fmt.Sprintf("kind must be scheduled or asked, not %q", args.Kind)}
+		return mo.Err[any](utils.Refusal{Message: fmt.Sprintf("kind must be scheduled or asked, not %q", args.Kind)})
 	}
 	if err := s.closeStuckHunt(ctx); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	settings, err := s.settings.savedOrDefault(ctx)
-	if err != nil {
-		return nil, err
+	saved := s.settings.savedOrDefault(ctx)
+	if saved.IsError() {
+		return mo.Err[any](saved.Error())
 	}
+	settings := saved.MustGet()
 	answer := model.HuntStartJSON{LearningLimit: settings.LearningLimit, TasteProfile: settings.TasteProfile.Text,
 		OtherSkips: []model.SongRefJSON{}}
-	last, err := s.hunts.LastFinished(ctx, false)
+	last := s.hunts.LastFinished(ctx, false)
 	switch {
-	case err == nil:
-		j := toHuntJSON(last)
+	case last.IsOk():
+		j := toHuntJSON(last.MustGet())
 		answer.LastFinished = &j
-	case !errors.Is(err, coreutils.ErrNotFound):
-		return nil, err
+	case !errors.Is(last.Error(), coreutils.ErrNotFound):
+		return mo.Err[any](last.Error())
 	}
-	counts, err := s.songs.CountByProgress(ctx)
-	if err != nil {
-		return nil, err
+	counts := s.songs.CountByProgress(ctx)
+	if counts.IsError() {
+		return mo.Err[any](counts.Error())
 	}
-	answer.Learning = counts[model.Learning]
-	if answer.Mix, err = s.mix(ctx, settings.MixTargets); err != nil {
-		return nil, err
+	answer.Learning = counts.MustGet()[model.Learning]
+	mix := s.mix(ctx, settings.MixTargets)
+	if mix.IsError() {
+		return mo.Err[any](mix.Error())
 	}
-	if answer.OtherSkips, err = s.otherSkips(ctx); err != nil {
-		return nil, err
+	answer.Mix = mix.MustGet()
+	otherSkips := s.otherSkips(ctx)
+	if otherSkips.IsError() {
+		return mo.Err[any](otherSkips.Error())
 	}
-	_, err = s.hunts.LastFinished(ctx, true)
+	answer.OtherSkips = otherSkips.MustGet()
+	withSongs := s.hunts.LastFinished(ctx, true)
 	switch {
-	case errors.Is(err, coreutils.ErrNotFound):
+	case errors.Is(withSongs.Error(), coreutils.ErrNotFound):
 		answer.Starter, answer.Plan = true, starterPlan
-	case err != nil:
-		return nil, err
+	case withSongs.IsError():
+		return mo.Err[any](withSongs.Error())
 	case answer.Learning >= settings.LearningLimit:
 		answer.Plan = limitPlan
 	default:
@@ -226,50 +226,49 @@ func (s *HuntsService) startHuntTool(ctx context.Context, arguments json.RawMess
 	}
 	hunt := model.Hunt{Kind: args.Kind, Starter: answer.Starter, StartedAt: s.now(), Plan: answer.Plan,
 		SongIDs: []string{}, Errors: []string{}, AskedOther: []string{}}
-	answer.ID, err = s.hunts.Insert(ctx, hunt)
-	if errors.Is(err, model.ErrHuntOpen) {
-		return nil, utils.Refusal{Message: "another Song Hunt started meanwhile: finish it with music_finish_hunt"}
+	id := s.hunts.Insert(ctx, hunt)
+	if errors.Is(id.Error(), model.ErrHuntOpen) {
+		return mo.Err[any](utils.Refusal{Message: "another Song Hunt started meanwhile: finish it with music_finish_hunt"})
 	}
-	if err != nil {
-		return nil, err
+	if id.IsError() {
+		return mo.Err[any](id.Error())
 	}
-	return answer, nil
+	answer.ID = id.MustGet()
+	return mo.Ok[any](answer)
 }
 
-// stuckAfter is how long a Song Hunt may stay unfinished before the next
-// start closes it as failed: a run that long has stopped.
+// stuckAfter is how long a run may take before the next start closes its Hunt as failed.
 const stuckAfter = 2 * time.Hour
 
-// closeStuckHunt closes the unfinished Song Hunt as failed if it started
-// stuckAfter ago or more, or refuses a new start while it is younger.
+// closeStuckHunt closes the open Hunt as failed once it is stuck, or refuses while it is younger.
 func (s *HuntsService) closeStuckHunt(ctx context.Context) error {
-	open, err := s.hunts.FindOpen(ctx)
-	if errors.Is(err, coreutils.ErrNotFound) {
+	open := s.hunts.FindOpen(ctx)
+	if errors.Is(open.Error(), coreutils.ErrNotFound) {
 		return nil
 	}
-	if err != nil {
-		return err
+	if open.IsError() {
+		return open.Error()
 	}
+	hunt := open.MustGet()
 	now := s.now()
-	if age := now.Sub(open.StartedAt); age < stuckAfter {
+	if age := now.Sub(hunt.StartedAt); age < stuckAfter {
 		return utils.Refusal{Message: fmt.Sprintf("the Song Hunt %s started %s ago and isn't finished: finish it with "+
-			"music_finish_hunt, or start another once it is 2 hours old", open.ID, age.Round(time.Minute))}
+			"music_finish_hunt, or start another once it is 2 hours old", hunt.ID, age.Round(time.Minute))}
 	}
-	err = s.hunts.Fail(ctx, open.ID, now, fmt.Sprintf("never finished: closed as failed when the next Song Hunt started at %s",
+	failed := s.hunts.Fail(ctx, hunt.ID, now, fmt.Sprintf("never finished: closed as failed when the next Song Hunt started at %s",
 		now.Format(time.RFC3339)))
-	if errors.Is(err, coreutils.ErrNotFound) {
-		// Finished or closed in the meantime.
+	if errors.Is(failed.Error(), coreutils.ErrNotFound) {
+		// Finished or closed meanwhile.
 		return nil
 	}
-	return err
+	return failed.Error()
 }
 
-// mix is the Mix Targets, and how the Songs the Owner kept stand against
-// them.
-func (s *HuntsService) mix(ctx context.Context, targets model.MixTargets) (model.MixJSON, error) {
-	kept, err := s.songs.List(ctx, model.SongFilter{Progress: []model.Progress{model.Learning, model.Chorus, model.Full}})
-	if err != nil {
-		return model.MixJSON{}, err
+// mix counts the kept Songs by language and kind.
+func (s *HuntsService) mix(ctx context.Context, targets model.MixTargets) mo.Result[model.MixJSON] {
+	kept := s.songs.List(ctx, model.SongFilter{Progress: []model.Progress{model.Learning, model.Chorus, model.Full}})
+	if kept.IsError() {
+		return mo.Err[model.MixJSON](kept.Error())
 	}
 	counts := map[string]int{}
 	for _, language := range languages {
@@ -278,31 +277,35 @@ func (s *HuntsService) mix(ctx context.Context, targets model.MixTargets) (model
 	for _, kind := range kinds {
 		counts[string(kind)] = 0
 	}
-	for _, song := range kept {
+	for _, song := range kept.MustGet() {
 		counts[string(song.Language)]++
 		counts[string(song.Kind)]++
 	}
-	return model.MixJSON{Targets: toMixTargetsJSON(targets), Kept: counts}, nil
+	return mo.Ok(model.MixJSON{Targets: toMixTargetsJSON(targets), Kept: counts})
 }
 
-// otherSkips are the Songs Skipped as other that the Music Assistant never
-// asked the Owner about, the longest Skipped first.
-func (s *HuntsService) otherSkips(ctx context.Context) ([]model.SongRefJSON, error) {
-	skipped, err := s.songs.List(ctx, model.SongFilter{Progress: []model.Progress{model.Skipped}, OldestFirst: true})
-	if err != nil {
-		return nil, err
+// waitingToBeAsked is whether song was Skipped as other and never asked about.
+func waitingToBeAsked(song model.Song) bool {
+	skip, ok := song.Skip.Get()
+	return ok && skip.Reason == mo.Some(model.OtherReason) && skip.AskedAt.IsAbsent()
+}
+
+// otherSkips are the longest Skipped first.
+func (s *HuntsService) otherSkips(ctx context.Context) mo.Result[[]model.SongRefJSON] {
+	skipped := s.songs.List(ctx, model.SongFilter{Progress: []model.Progress{model.Skipped}, OldestFirst: true})
+	if skipped.IsError() {
+		return mo.Err[[]model.SongRefJSON](skipped.Error())
 	}
 	refs := []model.SongRefJSON{}
-	for _, song := range skipped {
-		if k := song.Skip; k != nil && k.Reason != nil && *k.Reason == model.OtherReason && k.AskedAt == nil {
+	for _, song := range skipped.MustGet() {
+		if waitingToBeAsked(song) {
 			refs = append(refs, model.SongRefJSON{ID: song.ID, Title: song.Title, Artist: song.Artist})
 		}
 	}
-	return refs, nil
+	return mo.Ok(refs)
 }
 
-// finishHuntTool finishes a Song Hunt.
-func (s *HuntsService) finishHuntTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *HuntsService) finishHuntTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
 		ID         string   `json:"id"`
 		Summary    string   `json:"summary"`
@@ -310,94 +313,90 @@ func (s *HuntsService) finishHuntTool(ctx context.Context, arguments json.RawMes
 		AskedOther []string `json:"askedOther"`
 	}
 	if err := decode(arguments, &args, "music_finish_hunt"); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
 	if args.Errors == nil {
 		args.Errors = []string{}
 	}
-	if _, err := s.openHunt(ctx, args.ID); err != nil {
-		return nil, err
+	if open := s.openHunt(ctx, args.ID); open.IsError() {
+		return mo.Err[any](open.Error())
 	}
 	asked := []string{}
 	for _, id := range args.AskedOther {
 		if slices.Contains(asked, id) {
 			continue
 		}
-		song, err := s.songs.Find(ctx, id)
-		if errors.Is(err, coreutils.ErrNotFound) {
-			return nil, utils.Refusal{Message: "askedOther: there is no Song " + id}
+		found := s.songs.Find(ctx, id)
+		if errors.Is(found.Error(), coreutils.ErrNotFound) {
+			return mo.Err[any](utils.Refusal{Message: "askedOther: there is no Song " + id})
 		}
-		if err != nil {
-			return nil, err
+		if found.IsError() {
+			return mo.Err[any](found.Error())
 		}
-		if k := song.Skip; k == nil || k.Reason == nil || *k.Reason != model.OtherReason || k.AskedAt != nil {
-			return nil, utils.Refusal{Message: fmt.Sprintf("askedOther: %s by %s isn't a Song Skipped as other "+
-				"waiting to be asked about: send only otherSkips' ids", song.Title, song.Artist)}
+		song := found.MustGet()
+		if !waitingToBeAsked(song) {
+			return mo.Err[any](utils.Refusal{Message: fmt.Sprintf("askedOther: %s by %s isn't a Song Skipped as other "+
+				"waiting to be asked about: send only otherSkips' ids", song.Title, song.Artist)})
 		}
 		asked = append(asked, id)
 	}
 	now := s.now()
-	// Marked before the Hunt finishes: the run asked about them either way,
-	// and a Hunt finishes once, so a failure after finishing could never be
-	// retried and they would be asked about again.
-	if err := s.songs.MarkAsked(ctx, asked, now); err != nil {
-		return nil, err
+	// Marked before finishing, which can't be retried: the run asked either way.
+	if marked := s.songs.MarkAsked(ctx, asked, now); marked.IsError() {
+		return mo.Err[any](marked.Error())
 	}
-	err := s.hunts.Finish(ctx, args.ID, now, strings.TrimSpace(args.Summary), args.Errors, asked)
-	if errors.Is(err, coreutils.ErrNotFound) {
-		return nil, finishedRefusal(args.ID)
+	finished := s.hunts.Finish(ctx, args.ID, now, strings.TrimSpace(args.Summary), args.Errors, asked)
+	if errors.Is(finished.Error(), coreutils.ErrNotFound) {
+		return mo.Err[any](finishedRefusal(args.ID))
 	}
-	if err != nil {
-		return nil, err
+	if finished.IsError() {
+		return mo.Err[any](finished.Error())
 	}
-	hunt, err := s.hunts.Find(ctx, args.ID)
-	return toHuntJSON(hunt), err
+	hunt := s.hunts.Find(ctx, args.ID)
+	if hunt.IsError() {
+		return mo.Err[any](hunt.Error())
+	}
+	return mo.Ok[any](toHuntJSON(hunt.MustGet()))
 }
 
-// openHunt is the unfinished Song Hunt with id, or a Refusal saying there is
-// none.
-func (s *HuntsService) openHunt(ctx context.Context, id string) (model.Hunt, error) {
-	hunt, err := s.hunts.Find(ctx, id)
-	if errors.Is(err, coreutils.ErrNotFound) {
-		return hunt, utils.Refusal{Message: "there is no Song Hunt " + id + ": start one with music_start_hunt"}
+// openHunt refuses a Hunt that doesn't exist or is finished.
+func (s *HuntsService) openHunt(ctx context.Context, id string) mo.Result[model.Hunt] {
+	hunt := s.hunts.Find(ctx, id)
+	if errors.Is(hunt.Error(), coreutils.ErrNotFound) {
+		return mo.Err[model.Hunt](utils.Refusal{Message: "there is no Song Hunt " + id + ": start one with music_start_hunt"})
 	}
-	if err == nil && hunt.FinishedAt != nil {
-		return hunt, finishedRefusal(id)
+	if hunt.IsOk() && hunt.MustGet().FinishedAt.IsPresent() {
+		return mo.Err[model.Hunt](finishedRefusal(id))
 	}
-	return hunt, err
+	return hunt
 }
 
 func finishedRefusal(id string) error {
 	return utils.Refusal{Message: "the Song Hunt " + id + " is finished: a Hunt finishes once, and takes no more Songs"}
 }
 
-// listHuntsTool answers the latest Song Hunts.
-func (s *HuntsService) listHuntsTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *HuntsService) listHuntsTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
-		Limit *int `json:"limit"`
+		Limit mo.Option[int] `json:"limit"`
 	}
 	if err := decode(arguments, &args, "music_list_hunts"); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	limit := defaultHuntsLimit
-	if l := args.Limit; l != nil {
-		if *l < 1 || *l > maxHuntsLimit {
-			return nil, utils.Refusal{Message: fmt.Sprintf("limit must be 1 to %d", maxHuntsLimit)}
-		}
-		limit = *l
+	limit := args.Limit.OrElse(defaultHuntsLimit)
+	if limit < 1 || limit > maxHuntsLimit {
+		return mo.Err[any](utils.Refusal{Message: fmt.Sprintf("limit must be 1 to %d", maxHuntsLimit)})
 	}
-	list, err := s.hunts.List(ctx, limit)
-	if err != nil {
-		return nil, err
+	list := s.hunts.List(ctx, limit)
+	if list.IsError() {
+		return mo.Err[any](list.Error())
 	}
 	hunts := []model.HuntJSON{}
-	for _, hunt := range list {
+	for _, hunt := range list.MustGet() {
 		hunts = append(hunts, toHuntJSON(hunt))
 	}
-	return map[string]any{"hunts": hunts}, nil
+	return mo.Ok[any](map[string]any{"hunts": hunts})
 }
 
-// How many Song Hunts music_list_hunts answers.
 const (
 	defaultHuntsLimit = 10
 	maxHuntsLimit     = 50

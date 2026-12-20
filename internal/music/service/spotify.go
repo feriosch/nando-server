@@ -17,29 +17,22 @@ import (
 	"sync"
 	"time"
 
+	"github.com/samber/mo"
+
 	coremodel "github.com/feriosch/nando-server/internal/core/model"
 	coreutils "github.com/feriosch/nando-server/internal/core/utils"
 	"github.com/feriosch/nando-server/internal/music/model"
 	"github.com/feriosch/nando-server/internal/music/utils"
 )
 
-// SpotifyConfig is Nando's Spotify app, and where Spotify and the web app
-// are.
+// SpotifyConfig is Nando's Spotify app, and where Spotify and the web app are.
 type SpotifyConfig struct {
-	// ClientID and ClientSecret are the Spotify app's: without either,
-	// connecting sends the Owner back to ?spotify=failed and no Playlist Sync
-	// runs.
 	ClientID, ClientSecret string
-	// AccountsURL is Spotify's accounts service and APIURL its Web API.
-	AccountsURL, APIURL string
-	// RedirectURL is the callback route's own URL, as the Spotify app
-	// lists it, and WebURL the web app's.
-	RedirectURL, WebURL string
+	AccountsURL, APIURL    string
+	RedirectURL, WebURL    string
 }
 
-// SpotifyService connects Nando to the Owner's Spotify and keeps the Inbox
-// Playlist and the Karaoke Playlist matching the Songs: the Playlist Sync
-// (ADR 0022). Changes go one way, from Nando to Spotify.
+// SpotifyService connects the Owner's Spotify and runs the Playlist Sync (ADR 0022).
 type SpotifyService struct {
 	spotify model.SpotifyRepository
 	states  model.SpotifyStatesRepository
@@ -48,17 +41,13 @@ type SpotifyService struct {
 	cfg     SpotifyConfig
 	client  *http.Client
 
-	// syncing serializes the Playlist Syncs.
-	syncing sync.Mutex
-	// pending guards running, whether a sync runs in the background, done,
-	// closed once it stops, and again, whether a Song changed since it
-	// started.
+	syncing sync.Mutex // one Playlist Sync at a time
+	// pending guards the background sync: running, done once it stops, and again if a Song changed since it started.
 	pending        sync.Mutex
 	running, again bool
 	done           chan struct{}
 }
 
-// NewSpotify returns the SpotifyService.
 func NewSpotify(spotify model.SpotifyRepository, states model.SpotifyStatesRepository, songs model.SongsRepository,
 	core coremodel.CoreService, cfg SpotifyConfig) *SpotifyService {
 	cfg.AccountsURL, cfg.APIURL = strings.TrimSuffix(cfg.AccountsURL, "/"), strings.TrimSuffix(cfg.APIURL, "/")
@@ -68,25 +57,20 @@ func NewSpotify(spotify model.SpotifyRepository, states model.SpotifyStatesRepos
 	}
 }
 
-// configured is whether Nando has its Spotify app's credentials.
 func (s *SpotifyService) configured() bool {
 	return s.cfg.ClientID != "" && s.cfg.ClientSecret != ""
 }
 
-// Routes adds the web app's routes for Spotify to mux: connecting, its
-// callback, and disconnecting.
 func (s *SpotifyService) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/music/spotify/connect", s.connect)
 	mux.HandleFunc("GET /api/music/spotify/callback", s.callback)
 	mux.HandleFunc("POST /api/music/spotify/disconnect", s.disconnect)
 }
 
-// disconnect forgets Nando's tokens, so no Playlist Sync runs until the
-// Owner connects again. The playlists stay in Spotify, and Nando keeps their
-// IDs to use again.
+// disconnect keeps the playlists' IDs, as the playlists stay in Spotify.
 func (s *SpotifyService) disconnect(w http.ResponseWriter, r *http.Request) {
-	if err := s.spotify.Disconnect(r.Context(), ""); err != nil {
-		coreutils.ServerError(w, err)
+	if disconnected := s.spotify.Disconnect(r.Context(), ""); disconnected.IsError() {
+		coreutils.ServerError(w, disconnected.Error())
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -95,20 +79,17 @@ func (s *SpotifyService) disconnect(w http.ResponseWriter, r *http.Request) {
 // stateLifetime is how long the Owner has to consent in Spotify.
 const stateLifetime = 10 * time.Minute
 
-// scope is what Nando asks to do in the Owner's Spotify: read and change
-// their private playlists.
 const scope = "playlist-read-private playlist-modify-private"
 
-// connect sends the Owner to Spotify's consent page, with a new state that
-// its callback must bring back within stateLifetime.
+// connect sends the Owner to Spotify's consent page.
 func (s *SpotifyService) connect(w http.ResponseWriter, r *http.Request) {
 	if !s.configured() {
 		s.notSetUp(w, r)
 		return
 	}
 	state := rand.Text()
-	if err := s.states.Insert(r.Context(), hashOf(state), s.core.Now().Add(stateLifetime)); err != nil {
-		coreutils.ServerError(w, err)
+	if inserted := s.states.Insert(r.Context(), hashOf(state), s.core.Now().Add(stateLifetime)); inserted.IsError() {
+		coreutils.ServerError(w, inserted.Error())
 		return
 	}
 	query := url.Values{
@@ -121,24 +102,18 @@ func (s *SpotifyService) connect(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, s.cfg.AccountsURL+"/authorize?"+query.Encode(), http.StatusFound)
 }
 
-// notSetUp sends the Owner back to Music's Settings Section as a failed
-// connect when the server has no Spotify app yet. Both routes are page
-// navigations, so an error page would strand them outside Nando.
+// notSetUp redirects rather than answering an error: both routes are page navigations, and an error page would strand
+// the Owner outside Nando.
 func (s *SpotifyService) notSetUp(w http.ResponseWriter, r *http.Request) {
 	s.connectFailed(w, r, "the server has no Spotify app (SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET)")
 }
 
-// connectFailed logs why connecting Spotify failed and sends the Owner back
-// to Music's Settings Section as a failed connect.
 func (s *SpotifyService) connectFailed(w http.ResponseWriter, r *http.Request, why string) {
 	log.Printf("connect Spotify: %s", why)
 	http.Redirect(w, r, s.cfg.WebURL+"/settings?spotify=failed", http.StatusFound)
 }
 
-// callback is where Spotify sends the Owner back after its consent page:
-// with the state connect gave it, and a code to exchange for tokens. Once
-// connected, it runs a Playlist Sync, which creates the playlists, and sends
-// the Owner back to Music's Settings Section either way.
+// callback runs a Playlist Sync once connected, which creates the playlists.
 func (s *SpotifyService) callback(w http.ResponseWriter, r *http.Request) {
 	if !s.configured() {
 		s.notSetUp(w, r)
@@ -147,12 +122,12 @@ func (s *SpotifyService) callback(w http.ResponseWriter, r *http.Request) {
 	ctx, query := r.Context(), r.URL.Query()
 	failed := func(why string) { s.connectFailed(w, r, why) }
 	// Taken whatever else the query says, so it is never used twice.
-	kept, err := s.states.Take(ctx, hashOf(query.Get("state")), s.core.Now())
+	kept := s.states.Take(ctx, hashOf(query.Get("state")), s.core.Now())
 	switch {
-	case err != nil:
-		failed(err.Error())
+	case kept.IsError():
+		failed(kept.Error().Error())
 		return
-	case !kept:
+	case !kept.MustGet():
 		failed("the state is unknown, used or expired")
 		return
 	case query.Get("error") != "":
@@ -162,39 +137,37 @@ func (s *SpotifyService) callback(w http.ResponseWriter, r *http.Request) {
 		failed("Spotify sent no code")
 		return
 	}
-	tokens, err := s.requestTokens(ctx, url.Values{
+	tokens := s.requestTokens(ctx, url.Values{
 		"grant_type":   {"authorization_code"},
 		"code":         {query.Get("code")},
 		"redirect_uri": {s.cfg.RedirectURL},
 	}, "")
-	if err != nil {
-		failed(err.Error())
+	if tokens.IsError() {
+		failed(tokens.Error().Error())
 		return
 	}
-	if err := s.spotify.Connect(ctx, tokens, s.now()); err != nil {
-		failed(err.Error())
+	if connected := s.spotify.Connect(ctx, tokens.MustGet(), s.now()); connected.IsError() {
+		failed(connected.Error().Error())
 		return
 	}
-	if _, err := s.Sync(ctx); err != nil {
-		log.Printf("Playlist Sync after connecting Spotify: %v", err)
+	if synced := s.Sync(ctx); synced.IsError() {
+		log.Printf("Playlist Sync after connecting Spotify: %v", synced.Error())
 	}
 	http.Redirect(w, r, s.cfg.WebURL+"/settings?spotify=connected", http.StatusFound)
 }
 
-// now is Nando's time, as MongoDB keeps it.
+// now is as MongoDB keeps it.
 func (s *SpotifyService) now() time.Time {
 	return s.core.Now().UTC().Truncate(time.Millisecond)
 }
 
-// hashOf is how a state is kept: only its hash, so the database never holds
-// one the callback would take.
+// hashOf: only a state's hash is kept, so the database never holds one the callback would take.
 func hashOf(state string) string {
 	sum := sha256.Sum256([]byte(state))
 	return hex.EncodeToString(sum[:])
 }
 
-// WaitForSyncs waits for the Playlist Syncs running in the background, the
-// one running now and any it runs after it, until ctx is done.
+// WaitForSyncs waits for the background sync, and any it runs after it, until ctx is done.
 func (s *SpotifyService) WaitForSyncs(ctx context.Context) {
 	for {
 		s.pending.Lock()
@@ -211,19 +184,17 @@ func (s *SpotifyService) WaitForSyncs(ctx context.Context) {
 	}
 }
 
-// requestTokens asks Spotify's accounts service for tokens with form, as the
-// Spotify app, and returns them, keeping refresh as the refresh token when
-// Spotify sends no new one. A refusal is a *tokenError.
-func (s *SpotifyService) requestTokens(ctx context.Context, form url.Values, refresh string) (model.SpotifyTokens, error) {
+// requestTokens keeps refresh when Spotify sends no new refresh token. A refusal is a *tokenError.
+func (s *SpotifyService) requestTokens(ctx context.Context, form url.Values, refresh string) mo.Result[model.SpotifyTokens] {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.AccountsURL+"/api/token", strings.NewReader(form.Encode()))
 	if err != nil {
-		return model.SpotifyTokens{}, err
+		return mo.Err[model.SpotifyTokens](err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.SetBasicAuth(s.cfg.ClientID, s.cfg.ClientSecret)
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return model.SpotifyTokens{}, errUnreachable
+		return mo.Err[model.SpotifyTokens](errUnreachable)
 	}
 	defer resp.Body.Close()
 	var answer struct {
@@ -233,13 +204,13 @@ func (s *SpotifyService) requestTokens(ctx context.Context, form url.Values, ref
 		Error        string `json:"error"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&answer); err != nil && resp.StatusCode == http.StatusOK {
-		return model.SpotifyTokens{}, fmt.Errorf("Spotify's token answer isn't JSON: %w", err)
+		return mo.Err[model.SpotifyTokens](fmt.Errorf("Spotify's token answer isn't JSON: %w", err))
 	}
 	if resp.StatusCode != http.StatusOK {
-		return model.SpotifyTokens{}, &tokenError{status: resp.StatusCode, code: answer.Error}
+		return mo.Err[model.SpotifyTokens](&tokenError{status: resp.StatusCode, code: answer.Error})
 	}
 	if answer.AccessToken == "" {
-		return model.SpotifyTokens{}, errors.New("Spotify's token answer has no access token")
+		return mo.Err[model.SpotifyTokens](errors.New("Spotify's token answer has no access token"))
 	}
 	lifetime := time.Duration(answer.ExpiresIn) * time.Second
 	if lifetime <= 0 {
@@ -251,13 +222,12 @@ func (s *SpotifyService) requestTokens(ctx context.Context, form url.Values, ref
 		ExpiresAt: s.now().Add(lifetime),
 	}
 	if tokens.Refresh == "" {
-		return model.SpotifyTokens{}, errors.New("Spotify's token answer has no refresh token")
+		return mo.Err[model.SpotifyTokens](errors.New("Spotify's token answer has no refresh token"))
 	}
-	return tokens, nil
+	return mo.Ok(tokens)
 }
 
-// tokenError is Spotify's accounts service refusing a token request: its
-// status and OAuth error code, such as invalid_grant.
+// tokenError's code is OAuth's, such as invalid_grant.
 type tokenError struct {
 	status int
 	code   string
@@ -267,12 +237,9 @@ func (e *tokenError) Error() string {
 	return fmt.Sprintf("Spotify refused the token request: %d %s", e.status, e.code)
 }
 
-// errUnreachable is Spotify not answering. Its message says no more, as the
-// request's error could name what it sent.
+// errUnreachable says no more, as the request's own error could name what it sent.
 var errUnreachable = errors.New("Nando couldn't reach Spotify")
 
-// Tools are what the SpotifyService offers Connectors: running a Playlist
-// Sync now.
 func (s *SpotifyService) Tools() []coremodel.Tool {
 	return []coremodel.Tool{{
 		Name: "music_sync_playlists",
@@ -282,17 +249,22 @@ func (s *SpotifyService) Tools() []coremodel.Tool {
 			"Answers lastSync {at, ok, error}.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{}}`),
 		Handle: func(ctx context.Context, _ json.RawMessage) (any, error) {
-			if !s.configured() {
-				return nil, utils.Refusal{Message: "Spotify isn't set up on the server yet: Nando has no Spotify app"}
-			}
-			record, err := s.Sync(ctx)
-			if err != nil {
-				return nil, err
-			}
-			if record == nil {
-				return nil, utils.Refusal{Message: "Spotify isn't connected: the Owner connects it in Music's Settings Section in the web app"}
-			}
-			return toSyncRecordJSON(*record), nil
+			return s.syncPlaylistsTool(ctx).Get()
 		},
 	}}
+}
+
+func (s *SpotifyService) syncPlaylistsTool(ctx context.Context) mo.Result[any] {
+	if !s.configured() {
+		return mo.Err[any](utils.Refusal{Message: "Spotify isn't set up on the server yet: Nando has no Spotify app"})
+	}
+	synced := s.Sync(ctx)
+	if synced.IsError() {
+		return mo.Err[any](synced.Error())
+	}
+	record, ok := synced.MustGet().Get()
+	if !ok {
+		return mo.Err[any](utils.Refusal{Message: "Spotify isn't connected: the Owner connects it in Music's Settings Section in the web app"})
+	}
+	return mo.Ok[any](toSyncRecordJSON(record))
 }

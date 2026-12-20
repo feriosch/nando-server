@@ -3,33 +3,26 @@ package model
 import (
 	"context"
 	"time"
+
+	"github.com/samber/mo"
 )
 
-// Settings are Music's settings: one document (ADR 0022).
+// Settings is one document (ADR 0022).
 type Settings struct {
-	// LearningLimit is how many Songs at Learning hold back a Song Hunt.
-	LearningLimit int `bson:"learningLimit"`
-	// MixTargets are the shares Song Hunts aim for across the Songs the
-	// Owner kept.
-	MixTargets MixTargets `bson:"mixTargets"`
-	// TasteProfile is Claude's summary of what the Owner likes and doesn't.
-	TasteProfile TasteProfile `bson:"tasteProfile"`
-	// SongHunt is whether, and when, Nando asks for a Song Hunt.
-	SongHunt SongHuntTime `bson:"songHunt"`
+	LearningLimit int          `bson:"learningLimit"` // Songs at Learning that hold back a Song Hunt
+	MixTargets    MixTargets   `bson:"mixTargets"`
+	TasteProfile  TasteProfile `bson:"tasteProfile"`
+	SongHunt      SongHuntTime `bson:"songHunt"`
 }
 
-// SongHuntTime is whether, and when, Nando asks the Music Assistant for a
-// Song Hunt: on Weekday at Time, every week or every other one.
+// SongHuntTime is when Nando asks for a Song Hunt.
 type SongHuntTime struct {
 	Enabled bool         `bson:"enabled"`
 	Cadence Cadence      `bson:"cadence"`
 	Weekday time.Weekday `bson:"weekday"`
-	// Time is the clock time in the Owner Time Zone, "HH:MM" on the hour or
-	// half hour.
-	Time string `bson:"time"`
+	Time    string       `bson:"time"` // "HH:MM" in the Owner Time Zone, on the hour or half hour
 }
 
-// Cadence is how often a Song Hunt is asked for.
 type Cadence string
 
 const (
@@ -38,26 +31,21 @@ const (
 	Fortnightly Cadence = "fortnightly"
 )
 
-// MixTargets are running totals, never per Song Hunt: whole percentages by
-// language, which add up to 100, and the Classic share, Trending being the
-// rest.
+// MixTargets are shares of all the kept Songs, never of one Song Hunt.
 type MixTargets struct {
-	Languages    Languages `bson:"languages"`
-	ClassicShare int       `bson:"classicShare"`
+	Languages    Languages `bson:"languages"`    // whole percentages adding up to 100
+	ClassicShare int       `bson:"classicShare"` // Trending is the rest
 }
 
-// Languages are a whole percentage for each language a Song may be in.
 type Languages struct {
 	English  int `bson:"en"`
 	Japanese int `bson:"ja"`
 	Spanish  int `bson:"es"`
 }
 
-// TasteProfile is Claude's summary of the Owner's taste in music, and when
-// its text last changed: nil until it first does.
 type TasteProfile struct {
-	Text      string     `bson:"text"`
-	UpdatedAt *time.Time `bson:"updatedAt"`
+	Text      string               `bson:"text"`
+	UpdatedAt mo.Option[time.Time] `bson:"updatedAt"` // None until the text first changes
 }
 
 // DefaultSettings are the settings until the Owner first saves theirs.
@@ -72,55 +60,41 @@ func DefaultSettings() Settings {
 	}
 }
 
-// SettingsRepository reads and writes the settings collection.
 type SettingsRepository interface {
-	// Find returns the settings, or Core's utils.ErrNotFound if none were
-	// ever saved.
-	Find(ctx context.Context) (Settings, error)
-	Save(ctx context.Context, settings Settings) error
+	Find(ctx context.Context) mo.Result[Settings]
+	Save(ctx context.Context, settings Settings) mo.Result[bool]
 }
 
-// The JSON shapes below are what the Tools and the web app's route answer
-// with and are sent.
-
-// SettingsJSON is the settings as the Tools read and write them. A field left
-// out of a save is nil, and keeps its saved value.
+// SettingsJSON is what the Tools read and save: a field left out of a save keeps its value.
 type SettingsJSON struct {
-	LearningLimit *int              `json:"learningLimit"`
-	MixTargets    *MixTargetsJSON   `json:"mixTargets"`
-	TasteProfile  *TasteProfileJSON `json:"tasteProfile"`
-	SongHunt      *SongHuntJSON     `json:"songHunt"`
+	LearningLimit mo.Option[int]            `json:"learningLimit"`
+	MixTargets    mo.Option[MixTargetsJSON] `json:"mixTargets"`
+	TasteProfile  *TasteProfileJSON         `json:"tasteProfile"`
+	SongHunt      mo.Option[SongHuntJSON]   `json:"songHunt"`
 }
 
-// SettingsAnswerJSON is the settings as the Tools and the web app answer
-// with them: SettingsJSON, and how Nando stands with the Owner's Spotify,
-// which only connecting and disconnecting change.
+// SettingsAnswerJSON is what the Tools and the web app answer.
 type SettingsAnswerJSON struct {
 	SettingsJSON
 	Spotify SpotifyJSON `json:"spotify"`
 }
 
-// MixTargetsJSON is the Mix Targets. Languages are by their codes, en, ja
-// and es; a save that sends them replaces all three. A field left out of a
-// save is nil, and keeps its saved value.
+// MixTargetsJSON's Languages are by code (en, ja, es), and a save replaces all three.
 type MixTargetsJSON struct {
-	Languages    *map[string]int `json:"languages"`
-	ClassicShare *int            `json:"classicShare"`
+	Languages    mo.Option[map[string]int] `json:"languages"`
+	ClassicShare mo.Option[int]            `json:"classicShare"`
 }
 
-// TasteProfileJSON is the Taste Profile. A save sends only its text; Nando
-// sets updatedAt when the text changes.
+// TasteProfileJSON's UpdatedAt is set by Nando, never sent.
 type TasteProfileJSON struct {
-	Text      *string    `json:"text"`
-	UpdatedAt *time.Time `json:"updatedAt"`
+	Text      *string              `json:"text"`
+	UpdatedAt mo.Option[time.Time] `json:"updatedAt"`
 }
 
-// SongHuntJSON is when Nando asks for a Song Hunt; weekday is a lowercase
-// name, such as "thursday". A field left out of a save is nil, and keeps its
-// saved value.
+// SongHuntJSON's Weekday is a lowercase name, such as "thursday".
 type SongHuntJSON struct {
-	Enabled *bool    `json:"enabled"`
-	Cadence *Cadence `json:"cadence"`
-	Weekday *string  `json:"weekday"`
-	Time    *string  `json:"time"`
+	Enabled mo.Option[bool]    `json:"enabled"`
+	Cadence mo.Option[Cadence] `json:"cadence"`
+	Weekday mo.Option[string]  `json:"weekday"`
+	Time    mo.Option[string]  `json:"time"`
 }

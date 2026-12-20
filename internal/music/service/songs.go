@@ -21,25 +21,21 @@ import (
 	coreutils "github.com/feriosch/nando-server/internal/core/utils"
 	"github.com/feriosch/nando-server/internal/music/model"
 	"github.com/feriosch/nando-server/internal/music/utils"
+	"github.com/samber/mo"
 )
 
-// SongsService handles the Songs. Every change to a Song goes through it.
+// SongsService makes every change to a Song, and tells spotify of each, to keep the playlists matching.
 type SongsService struct {
-	songs model.SongsRepository
-	// hunts are the Song Hunts a Song suggested in one joins.
-	hunts *HuntsService
-	core  coremodel.CoreService
-	// spotify is told of every Song change, to keep the playlists matching.
+	songs   model.SongsRepository
+	hunts   *HuntsService
+	core    coremodel.CoreService
 	spotify *SpotifyService
 }
 
-// NewSongs returns the SongsService.
 func NewSongs(songs model.SongsRepository, hunts *HuntsService, core coremodel.CoreService, spotify *SpotifyService) *SongsService {
 	return &SongsService{songs: songs, hunts: hunts, core: core, spotify: spotify}
 }
 
-// Tools are what the SongsService offers Connectors: adding, reading,
-// changing and deleting Songs.
 func (s *SongsService) Tools() []coremodel.Tool {
 	id := `{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}`
 	return []coremodel.Tool{{
@@ -53,15 +49,20 @@ func (s *SongsService) Tools() []coremodel.Tool {
 			`"progress":{"type":"string","enum":["suggested","learning"]},` +
 			`"huntId":{"type":"string","description":"The unfinished Song Hunt that suggests the Song; only with progress suggested."}},` +
 			`"required":["title","artist","language","kind","crowd","notes"]}`),
-		Handle: s.addSongTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.addSongTool(ctx, arguments).Get()
+		},
 	}, {
 		Name:        "music_get_song",
 		Description: "The Song with id, with its Song Notes.",
 		InputSchema: json.RawMessage(id),
 		ReadOnly:    true,
 		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
-			song, err := s.find(ctx, arguments)
-			return toSongJSON(song, true), err
+			song := s.find(ctx, arguments)
+			if song.IsError() {
+				return nil, song.Error()
+			}
+			return toSongJSON(song.MustGet(), true), nil
 		},
 	}, {
 		Name: "music_update_song",
@@ -75,7 +76,9 @@ func (s *SongsService) Tools() []coremodel.Tool {
 			`"reason":{"type":"string","enum":["not_my_vibe","too_hard","nobody_sings","other"]},` +
 			`"note":{"type":"string","description":"What the Owner said put them off; \"\" takes it out."}}}},` +
 			`"required":["id"]}`),
-		Handle: s.updateSongTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.updateSongTool(ctx, arguments).Get()
+		},
 	}, {
 		Name: "music_list_songs",
 		Description: "Summaries of the Songs, without their Song Notes, newest Progress first, as {songs: [...]}: " +
@@ -86,7 +89,9 @@ func (s *SongsService) Tools() []coremodel.Tool {
 			`"language":` + languageSchema + `,"crowd":` + crowdSchema + `,"kind":` + kindSchema + `,` +
 			`"query":{"type":"string"},"limit":{"type":"integer","description":"1 to 200; 50 by default."}}}`),
 		ReadOnly: true,
-		Handle:   s.listSongsTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.listSongsTool(ctx, arguments).Get()
+		},
 	}, {
 		Name: "music_delete_song",
 		Description: "Deletes the Song with id for good. Only to undo a mistake, such as the wrong song, and only on the " +
@@ -94,20 +99,19 @@ func (s *SongsService) Tools() []coremodel.Tool {
 		InputSchema: json.RawMessage(id),
 		Destructive: true,
 		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
-			song, err := s.find(ctx, arguments)
-			if err != nil {
-				return nil, err
+			song := s.find(ctx, arguments)
+			if song.IsError() {
+				return nil, song.Error()
 			}
-			if err := s.delete(ctx, song); err != nil {
-				return nil, err
+			if deleted := s.delete(ctx, song.MustGet()); deleted.IsError() {
+				return nil, deleted.Error()
 			}
-			return map[string]string{"deleted": song.ID}, nil
+			return map[string]string{"deleted": song.MustGet().ID}, nil
 		},
 	}}
 }
 
-// songFieldsSchema is the JSON Schema of the fields music_add_song and
-// music_update_song share, as properties.
+// songFieldsSchema is the properties music_add_song and music_update_song share.
 const songFieldsSchema = `"title":{"type":"string"},` +
 	`"titleReading":{"type":"string","description":"The kana or romaji reading of a Japanese title."},` +
 	`"artist":{"type":"string"},` +
@@ -126,12 +130,10 @@ const songFieldsSchema = `"title":{"type":"string"},` +
 	`"japanese":{"type":"string","description":"Only for a ja Song: the chorus's readings and grammar; at most 1500 characters."}},` +
 	`"required":["gist","chorus"]}`
 
-// quoteSchema is the JSON Schema of a quote in Song Notes.
 const quoteSchema = `{"type":"object","properties":{` +
 	`"quote":{"type":"string","description":"A few words pointing to the line, at most 40 characters: never the line in full when it is longer."},` +
 	`"meaning":{"type":"string"}},"required":["quote","meaning"]}`
 
-// The values of a Song's fields, and their JSON Schemas.
 var (
 	languages  = []model.Language{model.English, model.Japanese, model.Spanish}
 	kinds      = []model.Kind{model.Classic, model.Trending}
@@ -146,76 +148,73 @@ const (
 	progressSchema = `{"type":"string","enum":["suggested","learning","chorus","full","skipped"]}`
 )
 
-// How many Songs music_list_songs answers.
 const (
 	defaultListLimit = 50
 	maxListLimit     = 200
 )
 
-// listSongsTool answers the Songs music_list_songs asks for.
-func (s *SongsService) listSongsTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *SongsService) listSongsTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
 		Progress []model.Progress `json:"progress"`
 		Language model.Language   `json:"language"`
 		Crowd    model.Crowd      `json:"crowd"`
 		Kind     model.Kind       `json:"kind"`
 		Query    string           `json:"query"`
-		Limit    *int             `json:"limit"`
+		Limit    mo.Option[int]   `json:"limit"`
 	}
 	if err := decode(arguments, &args, "music_list_songs"); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
 	filter := model.SongFilter{Progress: args.Progress, Language: args.Language, Crowd: args.Crowd, Kind: args.Kind,
 		Query: strings.TrimSpace(args.Query), Limit: defaultListLimit}
 	for _, p := range args.Progress {
 		if !slices.Contains(progresses, p) {
-			return nil, utils.Refusal{Message: fmt.Sprintf("progress %q isn't suggested, learning, chorus, full or skipped", p)}
+			return mo.Err[any](utils.Refusal{Message: fmt.Sprintf("progress %q isn't suggested, learning, chorus, full or skipped", p)})
 		}
 	}
 	switch {
 	case args.Language != "" && !slices.Contains(languages, args.Language):
-		return nil, utils.Refusal{Message: fmt.Sprintf("language must be en, ja or es, not %q", args.Language)}
+		return mo.Err[any](utils.Refusal{Message: fmt.Sprintf("language must be en, ja or es, not %q", args.Language)})
 	case args.Crowd != "" && !slices.Contains(crowds, args.Crowd):
-		return nil, utils.Refusal{Message: fmt.Sprintf("crowd must be japanese, international or both, not %q", args.Crowd)}
+		return mo.Err[any](utils.Refusal{Message: fmt.Sprintf("crowd must be japanese, international or both, not %q", args.Crowd)})
 	case args.Kind != "" && !slices.Contains(kinds, args.Kind):
-		return nil, utils.Refusal{Message: fmt.Sprintf("kind must be classic or trending, not %q", args.Kind)}
+		return mo.Err[any](utils.Refusal{Message: fmt.Sprintf("kind must be classic or trending, not %q", args.Kind)})
 	}
-	if l := args.Limit; l != nil {
-		if *l < 1 || *l > maxListLimit {
-			return nil, utils.Refusal{Message: fmt.Sprintf("limit must be 1 to %d", maxListLimit)}
+	if l, ok := args.Limit.Get(); ok {
+		if l < 1 || l > maxListLimit {
+			return mo.Err[any](utils.Refusal{Message: fmt.Sprintf("limit must be 1 to %d", maxListLimit)})
 		}
-		filter.Limit = *l
+		filter.Limit = l
 	}
-	list, err := s.songs.List(ctx, filter)
-	if err != nil {
-		return nil, err
+	list := s.songs.List(ctx, filter)
+	if list.IsError() {
+		return mo.Err[any](list.Error())
 	}
 	songs := []model.SongJSON{}
-	for _, song := range list {
+	for _, song := range list.MustGet() {
 		songs = append(songs, toSongJSON(song, false))
 	}
-	return map[string]any{"songs": songs}, nil
+	return mo.Ok[any](map[string]any{"songs": songs})
 }
 
-// now is Nando's time, as MongoDB keeps it, so an answer reads as a later
-// get does.
+// now is truncated as MongoDB keeps it, so an answer reads as a later get does.
 func (s *SongsService) now() time.Time {
 	return s.core.Now().UTC().Truncate(time.Millisecond)
 }
 
 // find is the Song whose id the arguments give.
-func (s *SongsService) find(ctx context.Context, arguments json.RawMessage) (model.Song, error) {
+func (s *SongsService) find(ctx context.Context, arguments json.RawMessage) mo.Result[model.Song] {
 	var args struct {
 		ID string `json:"id"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil || args.ID == "" {
-		return model.Song{}, utils.Refusal{Message: "give the Song's id"}
+		return mo.Err[model.Song](utils.Refusal{Message: "give the Song's id"})
 	}
-	song, err := s.songs.Find(ctx, args.ID)
-	if errors.Is(err, coreutils.ErrNotFound) {
-		return song, utils.Refusal{Message: "there is no Song " + args.ID}
+	song := s.songs.Find(ctx, args.ID)
+	if errors.Is(song.Error(), coreutils.ErrNotFound) {
+		return mo.Err[model.Song](utils.Refusal{Message: "there is no Song " + args.ID})
 	}
-	return song, err
+	return song
 }
 
 // decode reads a Tool's arguments into v, refusing any field v hasn't.
@@ -231,33 +230,43 @@ func decode(arguments json.RawMessage, v any, tool string) error {
 	return nil
 }
 
-// addSongTool adds a Song from what music_add_song is sent.
-func (s *SongsService) addSongTool(ctx context.Context, arguments json.RawMessage) (any, error) {
-	var args model.AddSongJSON
+// addSongArgs and updateSongArgs shadow the nested objects with pointers: a mo.Option decodes its value without
+// decode's refusal of unknown fields.
+type addSongArgs struct {
+	model.AddSongJSON
+	Links *model.LinksJSON `json:"links"`
+	Notes *model.NotesJSON `json:"notes"`
+}
+
+type updateSongArgs struct {
+	model.UpdateSongJSON
+	Links *model.LinksJSON      `json:"links"`
+	Notes *model.NotesJSON      `json:"notes"`
+	Skip  *model.SkipChangeJSON `json:"skip"`
+}
+
+func (s *SongsService) addSongTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
+	var args addSongArgs
 	if err := decode(arguments, &args, "music_add_song"); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
 	song := model.Song{
 		Title: args.Title, Artist: args.Artist, Language: args.Language, Kind: args.Kind, Crowd: args.Crowd,
 		Karaoke: args.Karaoke, Progress: model.Suggested, Source: model.FromHunt,
 	}
-	if p := args.Progress; p != nil {
-		switch *p {
+	if p, ok := args.Progress.Get(); ok {
+		switch p {
 		case model.Suggested:
 		case model.Learning:
-			// A Song the Owner asked for themselves.
 			song.Progress, song.Source = model.Learning, model.FromOwner
 		default:
-			return nil, utils.Refusal{Message: fmt.Sprintf("progress: a Song is added as suggested or learning, not %q", *p)}
+			return mo.Err[any](utils.Refusal{Message: fmt.Sprintf("progress: a Song is added as suggested or learning, not %q", p)})
 		}
-	}
-	if args.TitleReading != nil {
-		song.TitleReading = *args.TitleReading
 	}
 	if l := args.Links; l != nil {
 		links, err := changedLinks(model.Links{}, *l)
 		if err != nil {
-			return nil, err
+			return mo.Err[any](err)
 		}
 		song.Links = links
 	}
@@ -265,85 +274,76 @@ func (s *SongsService) addSongTool(ctx context.Context, arguments json.RawMessag
 		song.Notes = fromNotesJSON(*args.Notes)
 	}
 	song.Title, song.Artist = strings.TrimSpace(song.Title), strings.TrimSpace(song.Artist)
-	song.TitleReading = strings.TrimSpace(song.TitleReading)
-	if args.HuntID != nil {
+	song.TitleReading = strings.TrimSpace(args.TitleReading.OrEmpty())
+	if huntID, ok := args.HuntID.Get(); ok {
 		if song.Progress != model.Suggested {
-			return nil, utils.Refusal{Message: "huntId is only for a Song suggested in a Song Hunt, whose progress is suggested"}
+			return mo.Err[any](utils.Refusal{Message: "huntId is only for a Song suggested in a Song Hunt, whose progress is suggested"})
 		}
-		if _, err := s.hunts.openHunt(ctx, *args.HuntID); err != nil {
-			return nil, err
+		if hunt := s.hunts.openHunt(ctx, huntID); hunt.IsError() {
+			return mo.Err[any](hunt.Error())
 		}
 		song.HuntID = args.HuntID
 	}
-	song, err := s.add(ctx, song)
-	if err != nil {
-		return nil, err
+	added := s.add(ctx, song)
+	if added.IsError() {
+		return mo.Err[any](added.Error())
 	}
-	if song.HuntID != nil {
-		// A Hunt finished in the moment since openHunt keeps its Songs as
-		// they were: the Song still names it. The Song is saved already, so
-		// failing to list it in the Hunt is only logged: an error would have
-		// the run add it again, and be refused as a duplicate.
-		if err := s.hunts.hunts.AddSong(ctx, *song.HuntID, song.ID); err != nil && !errors.Is(err, coreutils.ErrNotFound) {
-			log.Printf("music: list Song %s in Song Hunt %s: %v", song.ID, *song.HuntID, err)
+	song = added.MustGet()
+	if huntID, ok := song.HuntID.Get(); ok {
+		// The Song is saved already, so failing to list it in its Hunt is only logged: an error would have the run add
+		// it again, and be refused as a duplicate. A Hunt that finished meanwhile keeps its Songs as they were.
+		if listed := s.hunts.hunts.AddSong(ctx, huntID, song.ID); listed.IsError() && !errors.Is(listed.Error(), coreutils.ErrNotFound) {
+			log.Printf("music: list Song %s in Song Hunt %s: %v", song.ID, huntID, listed.Error())
 		}
 	}
-	return toSongJSON(song, true), nil
+	return mo.Ok[any](toSongJSON(song, true))
 }
 
-// add adds song, Suggested from a Song Hunt or Learning from the Owner, and
-// returns it as saved.
-func (s *SongsService) add(ctx context.Context, song model.Song) (model.Song, error) {
+func (s *SongsService) add(ctx context.Context, song model.Song) mo.Result[model.Song] {
 	if err := validate(song); err != nil {
-		return song, err
+		return mo.Err[model.Song](err)
 	}
 	song.Key = songKey(song.Title, song.Artist)
 	now := s.now()
 	song.AddedAt, song.ProgressAt = now, now
 	if song.Progress != model.Suggested {
-		song.DecidedAt = &now
+		song.DecidedAt = mo.Some(now)
 	}
-	id, err := s.songs.Insert(ctx, song)
-	if errors.Is(err, model.ErrSongExists) {
-		return song, s.exists(ctx, song.Key)
+	id := s.songs.Insert(ctx, song)
+	if errors.Is(id.Error(), model.ErrSongExists) {
+		return mo.Err[model.Song](s.exists(ctx, song.Key))
 	}
-	if err != nil {
-		return song, err
+	if id.IsError() {
+		return mo.Err[model.Song](id.Error())
 	}
-	song.ID = id
-	s.spotify.SongChanged(ctx, nil, &song)
-	return song, nil
+	song.ID = id.MustGet()
+	s.spotify.SongChanged(ctx, mo.None[model.Song](), mo.Some(song))
+	return mo.Ok(song)
 }
 
-// updateSongTool changes the fields music_update_song is sent of a Song.
-func (s *SongsService) updateSongTool(ctx context.Context, arguments json.RawMessage) (any, error) {
-	var args model.UpdateSongJSON
+func (s *SongsService) updateSongTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
+	var args updateSongArgs
 	if err := decode(arguments, &args, "music_update_song"); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	song, err := s.find(ctx, arguments)
-	if err != nil {
-		return nil, err
+	found := s.find(ctx, arguments)
+	if found.IsError() {
+		return mo.Err[any](found.Error())
 	}
+	song := found.MustGet()
 	before := song
-	if args.Title != nil {
-		song.Title = strings.TrimSpace(*args.Title)
+	if title, ok := args.Title.Get(); ok {
+		song.Title = strings.TrimSpace(title)
 	}
-	if args.TitleReading != nil {
-		song.TitleReading = strings.TrimSpace(*args.TitleReading)
+	if reading, ok := args.TitleReading.Get(); ok {
+		song.TitleReading = strings.TrimSpace(reading)
 	}
-	if args.Artist != nil {
-		song.Artist = strings.TrimSpace(*args.Artist)
+	if artist, ok := args.Artist.Get(); ok {
+		song.Artist = strings.TrimSpace(artist)
 	}
-	if args.Language != nil {
-		song.Language = *args.Language
-	}
-	if args.Kind != nil {
-		song.Kind = *args.Kind
-	}
-	if args.Crowd != nil {
-		song.Crowd = *args.Crowd
-	}
+	song.Language = args.Language.OrElse(song.Language)
+	song.Kind = args.Kind.OrElse(song.Kind)
+	song.Crowd = args.Crowd.OrElse(song.Crowd)
 	for system, on := range args.Karaoke {
 		switch system {
 		case "dam":
@@ -351,156 +351,148 @@ func (s *SongsService) updateSongTool(ctx context.Context, arguments json.RawMes
 		case "joysound":
 			song.Karaoke.Joysound = on
 		default:
-			return nil, utils.Refusal{Message: fmt.Sprintf("karaoke.%s isn't a karaoke system: send dam or joysound", system)}
+			return mo.Err[any](utils.Refusal{Message: fmt.Sprintf("karaoke.%s isn't a karaoke system: send dam or joysound", system)})
 		}
 	}
-	if args.Links != nil {
-		if song.Links, err = changedLinks(song.Links, *args.Links); err != nil {
-			return nil, err
+	if l := args.Links; l != nil {
+		links, err := changedLinks(song.Links, *l)
+		if err != nil {
+			return mo.Err[any](err)
 		}
+		song.Links = links
 	}
 	if args.Notes != nil {
 		song.Notes = fromNotesJSON(*args.Notes)
 	}
 	was := song.Progress
-	if to := args.Progress; to != nil {
-		if !slices.Contains(progresses, *to) {
-			return nil, utils.Refusal{Message: fmt.Sprintf("progress must be suggested, learning, chorus, full or skipped, not %q", *to)}
+	if to, ok := args.Progress.Get(); ok {
+		if !slices.Contains(progresses, to) {
+			return mo.Err[any](utils.Refusal{Message: fmt.Sprintf("progress must be suggested, learning, chorus, full or skipped, not %q", to)})
 		}
-		var reason *model.SkipReason
+		reason := mo.None[model.SkipReason]()
 		if args.Skip != nil {
 			reason = args.Skip.Reason
 		}
-		if *to == model.Skipped && was != model.Skipped && reason == nil {
+		if to == model.Skipped && was != model.Skipped && reason.IsAbsent() {
 			// The Music Assistant skips a Song only for a reason the Owner gave.
-			return nil, skipReasonRefusal
+			return mo.Err[any](skipReasonRefusal)
 		}
-		if err := moveProgress(&song, *to, reason, s.now()); err != nil {
-			return nil, err
+		if err := moveProgress(&song, to, reason, s.now()); err != nil {
+			return mo.Err[any](err)
 		}
 	}
 	if j := args.Skip; j != nil {
 		if song.Progress != model.Skipped {
-			return nil, utils.Refusal{Message: "skip is only for a Song that is skipped, or moving to skipped"}
+			return mo.Err[any](utils.Refusal{Message: "skip is only for a Song that is skipped, or moving to skipped"})
 		}
-		if song.Skip == nil {
-			song.Skip = &model.Skip{}
-		}
-		if j.Reason != nil {
-			if !slices.Contains(skipReasons, *j.Reason) {
-				return nil, utils.Refusal{Message: fmt.Sprintf("skip.reason must be not_my_vibe, too_hard, nobody_sings or other, not %q", *j.Reason)}
+		skip := song.Skip.OrEmpty()
+		if reason, ok := j.Reason.Get(); ok {
+			if !slices.Contains(skipReasons, reason) {
+				return mo.Err[any](utils.Refusal{Message: fmt.Sprintf("skip.reason must be not_my_vibe, too_hard, nobody_sings or other, not %q", reason)})
 			}
-			song.Skip.Reason = j.Reason
+			skip.Reason = j.Reason
 		}
-		if j.Note != nil {
-			song.Skip.Note = strings.TrimSpace(*j.Note)
+		if note, ok := j.Note.Get(); ok {
+			skip.Note = strings.TrimSpace(note)
 		}
+		song.Skip = mo.Some(skip)
 	}
-	song, err = s.save(ctx, before, song)
-	return toSongJSON(song, true), err
+	saved := s.save(ctx, before, song)
+	if saved.IsError() {
+		return mo.Err[any](saved.Error())
+	}
+	return mo.Ok[any](toSongJSON(saved.MustGet(), true))
 }
 
-// skipReasons are the Skip Reasons.
 var skipReasons = []model.SkipReason{model.NotMyVibe, model.TooHard, model.NobodySings, model.OtherReason}
 
 var skipReasonRefusal = utils.Refusal{Message: "moving to skipped takes a skip.reason: not_my_vibe, too_hard, nobody_sings or other"}
 
-// moveProgress moves song to the Progress to at now, by the rules the Tools
-// and the Owner's taps in the web app share: a Song moving to Skipped keeps
-// its Skip Reason, which may be nil but not another value, one leaving it
-// loses its skip, and a Song is decided once, when it first leaves
-// Suggested. Moving to the Progress it has changes nothing.
-func moveProgress(song *model.Song, to model.Progress, reason *model.SkipReason, now time.Time) error {
+// moveProgress follows the rules the Tools and the Owner's taps share (info.md).
+func moveProgress(song *model.Song, to model.Progress, reason mo.Option[model.SkipReason], now time.Time) error {
 	if to == song.Progress {
 		return nil
 	}
-	song.Skip = nil
+	song.Skip = mo.None[model.Skip]()
 	if to == model.Skipped {
-		if reason != nil && !slices.Contains(skipReasons, *reason) {
+		if r, ok := reason.Get(); ok && !slices.Contains(skipReasons, r) {
 			return skipReasonRefusal
 		}
-		song.Skip = &model.Skip{Reason: reason}
+		song.Skip = mo.Some(model.Skip{Reason: reason})
 	}
 	song.Progress, song.ProgressAt = to, now
-	if to != model.Suggested && song.DecidedAt == nil {
-		song.DecidedAt = &now
+	if to != model.Suggested && song.DecidedAt.IsAbsent() {
+		song.DecidedAt = mo.Some(now)
 	}
 	return nil
 }
 
-// save saves song, the existing Song before with changes, and returns it as
-// saved. It saves nothing if the Song moved from before's Progress since, so
-// a Tool and the Owner's tap at the same moment can't undo each other.
-func (s *SongsService) save(ctx context.Context, before, song model.Song) (model.Song, error) {
+// save saves song, changed from before, only while it is still at before's Progress, so a Tool and the Owner's tap
+// at the same moment can't undo each other.
+func (s *SongsService) save(ctx context.Context, before, song model.Song) mo.Result[model.Song] {
 	if err := validate(song); err != nil {
-		return song, err
+		return mo.Err[model.Song](err)
 	}
 	song.Key = songKey(song.Title, song.Artist)
-	err := s.songs.Replace(ctx, song, before.Progress)
-	if err == nil {
-		s.spotify.SongChanged(ctx, &before, &song)
-	}
+	err := s.songs.Replace(ctx, song, before.Progress).Error()
 	switch {
+	case err == nil:
+		s.spotify.SongChanged(ctx, mo.Some(before), mo.Some(song))
+		return mo.Ok(song)
 	case errors.Is(err, model.ErrSongExists):
-		return song, s.exists(ctx, song.Key)
+		return mo.Err[model.Song](s.exists(ctx, song.Key))
 	case errors.Is(err, coreutils.ErrNotFound):
-		return song, utils.Refusal{Message: "there is no Song " + song.ID}
+		return mo.Err[model.Song](utils.Refusal{Message: "there is no Song " + song.ID})
 	case errors.Is(err, model.ErrSongChanged):
-		return song, utils.Refusal{Message: "the Song's Progress changed meanwhile: get it again, and change it from there"}
+		return mo.Err[model.Song](utils.Refusal{Message: "the Song's Progress changed meanwhile: get it again, and change it from there"})
 	}
-	return song, err
+	return mo.Err[model.Song](err)
 }
 
-// tap moves song, read at one of the Progresses from, to the Progress to,
-// with reason for a Skip, as the Owner tapped in the web app, and returns it
-// as saved. It saves only the Progress and what moves with it, so a Tool's
-// change to the Song's other fields meanwhile is kept. A Song at another
-// Progress, or moved meanwhile, is refused; a Song gone meanwhile is Core's
-// utils.ErrNotFound.
-func (s *SongsService) tap(ctx context.Context, song model.Song, from []model.Progress, to model.Progress, reason *model.SkipReason) (model.Song, error) {
+// tap moves song, read at one of from, to the Progress to, as the Owner tapped in the web app. It saves only the
+// Progress and what moves with it, so a Tool's change meanwhile is kept.
+func (s *SongsService) tap(ctx context.Context, song model.Song, from []model.Progress, to model.Progress, reason mo.Option[model.SkipReason]) mo.Result[model.Song] {
 	if !slices.Contains(from, song.Progress) {
-		return song, utils.Refusal{Message: fmt.Sprintf("the Song is %s", song.Progress)}
+		return mo.Err[model.Song](utils.Refusal{Message: fmt.Sprintf("the Song is %s", song.Progress)})
 	}
 	before, was := song, song.Progress
 	if err := moveProgress(&song, to, reason, s.now()); err != nil {
-		return song, err
+		return mo.Err[model.Song](err)
 	}
-	saved, err := s.songs.MoveProgress(ctx, song, was)
-	if errors.Is(err, model.ErrSongChanged) {
-		return song, utils.Refusal{Message: "the Song's Progress changed meanwhile"}
+	saved := s.songs.MoveProgress(ctx, song, was)
+	if errors.Is(saved.Error(), model.ErrSongChanged) {
+		return mo.Err[model.Song](utils.Refusal{Message: "the Song's Progress changed meanwhile"})
 	}
-	if err != nil {
-		return saved, err
+	if saved.IsOk() {
+		s.spotify.SongChanged(ctx, mo.Some(before), mo.Some(saved.MustGet()))
 	}
-	s.spotify.SongChanged(ctx, &before, &saved)
-	return saved, nil
+	return saved
 }
 
-// delete deletes song.
-func (s *SongsService) delete(ctx context.Context, song model.Song) error {
-	if err := s.songs.Delete(ctx, song.ID); err != nil {
-		return err
+func (s *SongsService) delete(ctx context.Context, song model.Song) mo.Result[bool] {
+	deleted := s.songs.Delete(ctx, song.ID)
+	if deleted.IsOk() {
+		s.spotify.SongChanged(ctx, mo.Some(song), mo.None[model.Song]())
 	}
-	s.spotify.SongChanged(ctx, &song, nil)
-	return nil
+	return deleted
 }
 
 // exists is the Refusal of a Song with key, which another Song has.
 func (s *SongsService) exists(ctx context.Context, key string) error {
-	other, err := s.songs.FindKey(ctx, key)
-	if errors.Is(err, coreutils.ErrNotFound) {
+	other := s.songs.FindKey(ctx, key)
+	if errors.Is(other.Error(), coreutils.ErrNotFound) {
 		// The other Song changed or went between the write and this read.
 		return utils.Refusal{Message: "Nando has a Song with this title and artist already: list the Songs to find it"}
 	}
-	if err != nil {
-		return err
+	if other.IsError() {
+		return other.Error()
 	}
+	o := other.MustGet()
 	return utils.Refusal{Message: fmt.Sprintf("Nando has this Song already: %s by %s, id %s, at %s",
-		other.Title, other.Artist, other.ID, other.Progress)}
+		o.Title, o.Artist, o.ID, o.Progress)}
 }
 
-// songKey is a Song's title and artist as Nando tells Songs apart: NFKC, in
-// lower case, without punctuation, symbols (such as ~ and ♪) or spaces.
+// songKey tells Songs apart (info.md).
 func songKey(title, artist string) string {
 	return keyPart(title) + "/" + keyPart(artist)
 }
@@ -514,30 +506,19 @@ func keyPart(s string) string {
 	}, strings.ToLower(norm.NFKC.String(s)))
 }
 
-func deref(s *string) string {
-	if s == nil {
-		return ""
-	}
-	return *s
-}
-
-// orNull is s, or nil if it is "".
+// orNull is nil for "", as Tool answers keep texts as pointers.
 func orNull(s string) *string {
-	if s == "" {
-		return nil
-	}
-	return &s
+	return mo.EmptyableToOption(s).ToPointer()
 }
 
-// fromNotesJSON is the Song Notes j gives, their text trimmed.
+// fromNotesJSON trims the notes' texts.
 func fromNotesJSON(j model.NotesJSON) model.Notes {
-	notes := model.Notes{Gist: strings.TrimSpace(j.Gist), Chorus: []model.Quote{}, Japanese: strings.TrimSpace(deref(j.Japanese))}
+	notes := model.Notes{Gist: strings.TrimSpace(j.Gist), Chorus: []model.Quote{}, Japanese: strings.TrimSpace(mo.PointerToOption(j.Japanese).OrEmpty())}
 	for _, q := range j.Chorus {
 		notes.Chorus = append(notes.Chorus, fromQuoteJSON(q))
 	}
 	if j.Verse != nil {
-		verse := fromQuoteJSON(*j.Verse)
-		notes.Verse = &verse
+		notes.Verse = mo.Some(fromQuoteJSON(*j.Verse))
 	}
 	return notes
 }
@@ -546,8 +527,6 @@ func fromQuoteJSON(q model.QuoteJSON) model.Quote {
 	return model.Quote{Quote: strings.TrimSpace(q.Quote), Meaning: strings.TrimSpace(q.Meaning)}
 }
 
-// toSongJSON is song as the Tools answer it, with its Song Notes if
-// withNotes.
 func toSongJSON(song model.Song, withNotes bool) model.SongJSON {
 	j := model.SongJSON{
 		ID: song.ID, Title: song.Title, TitleReading: orNull(song.TitleReading), Artist: song.Artist,
@@ -560,8 +539,8 @@ func toSongJSON(song model.Song, withNotes bool) model.SongJSON {
 		Progress: song.Progress, Source: song.Source, HuntID: song.HuntID,
 		AddedAt: song.AddedAt, ProgressAt: song.ProgressAt, DecidedAt: song.DecidedAt,
 	}
-	if song.Skip != nil {
-		j.Skip = &model.SkipJSON{Reason: song.Skip.Reason, Note: song.Skip.Note, AskedAt: song.Skip.AskedAt}
+	if skip, ok := song.Skip.Get(); ok {
+		j.Skip = &model.SkipJSON{Reason: skip.Reason, Note: skip.Note, AskedAt: skip.AskedAt}
 	}
 	if withNotes {
 		n := song.Notes
@@ -569,16 +548,15 @@ func toSongJSON(song model.Song, withNotes bool) model.SongJSON {
 		for _, q := range n.Chorus {
 			notes.Chorus = append(notes.Chorus, model.QuoteJSON(q))
 		}
-		if n.Verse != nil {
-			notes.Verse = &model.QuoteJSON{Quote: n.Verse.Quote, Meaning: n.Verse.Meaning}
+		if verse, ok := n.Verse.Get(); ok {
+			notes.Verse = &model.QuoteJSON{Quote: verse.Quote, Meaning: verse.Meaning}
 		}
 		j.Notes = &notes
 	}
 	return j
 }
 
-// changedLinks is links with the ones j gives, "" taking one out, or a
-// Refusal saying what's wrong with them.
+// changedLinks is links with the ones j gives, "" taking one out.
 func changedLinks(links model.Links, j model.LinksJSON) (model.Links, error) {
 	if j.SpotifyTrackID != nil {
 		id, ok := spotifyTrackID(strings.TrimSpace(*j.SpotifyTrackID))
@@ -605,8 +583,7 @@ func changedLinks(links model.Links, j model.LinksJSON) (model.Links, error) {
 	return links, nil
 }
 
-// isOn is whether s is "", or an https URL on one of sites or their
-// subdomains.
+// isOn is whether s is "", or an https URL on one of sites or their subdomains.
 func isOn(s string, sites ...string) bool {
 	if s == "" {
 		return true
@@ -638,7 +615,7 @@ func validate(song model.Song) error {
 	case !slices.Contains(crowds, song.Crowd):
 		return utils.Refusal{Message: fmt.Sprintf("crowd must be japanese, international or both, not %q", song.Crowd)}
 	case song.Source == model.FromHunt && song.Progress == model.Suggested && song.Language != model.Spanish &&
-		!isTrue(song.Karaoke.DAM) && !isTrue(song.Karaoke.Joysound):
+		!song.Karaoke.DAM.OrEmpty() && !song.Karaoke.Joysound.OrEmpty():
 		// Karaoke Availability: the Owner can sing a suggestion in Japan.
 		return utils.Refusal{Message: "a Suggested Song in English or Japanese must be on DAM or JOYSOUND: " +
 			"set karaoke.dam or karaoke.joysound to true once you checked, or suggest another Song"}
@@ -646,22 +623,13 @@ func validate(song model.Song) error {
 	return validateNotes(song.Notes, song.Language)
 }
 
-func isTrue(b *bool) bool { return b != nil && *b }
-
 // The limits of Song Notes (ADR 0022).
 const (
-	// maxNoteText is the most characters the gist and the Japanese notes
-	// each hold.
-	maxNoteText = 1500
-	// maxQuote is the most characters a quote holds: a pointer to a line,
-	// never a line in full when it is longer.
-	maxQuote = 40
-	// maxChorusLines is the most chorus lines the notes explain.
+	maxNoteText    = 1500 // the gist's and the Japanese notes' characters
+	maxQuote       = 40   // a pointer to a line, never a line in full when it is longer
 	maxChorusLines = 12
 )
 
-// validateNotes refuses Song Notes, for a Song in language, that break a
-// rule of theirs, saying which.
 func validateNotes(notes model.Notes, language model.Language) error {
 	if notes.Gist == "" {
 		return utils.Refusal{Message: "give the Song's notes, with notes.gist: what the Song is about, and why everyone knows it"}
@@ -673,8 +641,8 @@ func validateNotes(notes model.Notes, language model.Language) error {
 		return utils.Refusal{Message: fmt.Sprintf("notes.chorus has %d lines: it explains 1 to %d", n, maxChorusLines)}
 	}
 	quotes := slices.Clone(notes.Chorus)
-	if notes.Verse != nil {
-		quotes = append(quotes, *notes.Verse)
+	if verse, ok := notes.Verse.Get(); ok {
+		quotes = append(quotes, verse)
 	}
 	for _, q := range quotes {
 		if q.Quote == "" || q.Meaning == "" {
@@ -696,12 +664,10 @@ func validateNotes(notes model.Notes, language model.Language) error {
 	return nil
 }
 
-// bareTrackID is a Spotify track's ID.
 var bareTrackID = regexp.MustCompile(`^[0-9A-Za-z]{22}$`)
 
-// spotifyTrackID is the bare ID of the Spotify track s gives as its ID, its
-// spotify:track: URI or its open.spotify.com/track/ URL, and whether s is
-// one; "" is no track.
+// spotifyTrackID is the bare ID of a Spotify track's ID, spotify:track: URI or open.spotify.com/track/ URL, and
+// whether s is one; "" is no track.
 func spotifyTrackID(s string) (string, bool) {
 	if s == "" {
 		return "", true

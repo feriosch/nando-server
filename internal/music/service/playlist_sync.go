@@ -15,37 +15,37 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/samber/mo"
+
 	coreutils "github.com/feriosch/nando-server/internal/core/utils"
 	"github.com/feriosch/nando-server/internal/music/model"
 )
 
-// syncTimeout is the longest a Playlist Sync runs.
 const syncTimeout = 30 * time.Second
 
-// Sync runs a Playlist Sync now, after any running one, and records how it
-// went in lastSync: making the Inbox Playlist and the Karaoke Playlist match
-// the Songs, creating either one Nando has no ID for, or whose ID Spotify no
-// longer knows. It returns the record, or nil if Nando isn't connected to
-// Spotify, when nothing runs. It runs on a context detached from ctx, as a
-// sync half done is worth finishing. Only an error reading the connection or
-// saving the record is returned: any other, Spotify's or Nando's own during
-// the sync, such as reading the Songs, is recorded, Nando's also logged.
-func (s *SpotifyService) Sync(ctx context.Context) (*model.SyncRecord, error) {
+// Sync runs a Playlist Sync after any running one, and answers its record, or None while not connected. It answers
+// only an error reading the connection or saving the record: the others are recorded.
+func (s *SpotifyService) Sync(ctx context.Context) mo.Result[mo.Option[model.SyncRecord]] {
+	none := mo.Ok(mo.None[model.SyncRecord]())
 	if !s.configured() {
-		return nil, nil
+		return none
 	}
 	s.syncing.Lock()
 	defer s.syncing.Unlock()
+	// Detached, as a sync half done is worth finishing.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), syncTimeout)
 	defer cancel()
-	spotify, err := s.spotify.Find(ctx)
-	if err != nil || spotify.Tokens == nil {
-		return nil, err
+	found := s.spotify.Find(ctx)
+	if found.IsError() {
+		return mo.Err[mo.Option[model.SyncRecord]](found.Error())
 	}
-	err = s.match(ctx, spotify)
+	spotify := found.MustGet()
+	if spotify.Tokens.IsAbsent() {
+		return none
+	}
+	err := s.match(ctx, spotify)
 	if errors.Is(err, errDisconnected) {
-		// The Owner disconnected meanwhile: nothing to record.
-		return nil, nil
+		return none
 	}
 	record := model.SyncRecord{At: s.now()}
 	var spotifyErr *spotifyError
@@ -61,61 +61,55 @@ func (s *SpotifyService) Sync(ctx context.Context) (*model.SyncRecord, error) {
 	// Recorded even when the sync ran out of time.
 	saveCtx, cancelSave := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancelSave()
-	if err := s.spotify.SaveSync(saveCtx, record, spotify.Changes); err != nil {
-		return nil, err
+	if saved := s.spotify.SaveSync(saveCtx, record, spotify.Changes); saved.IsError() {
+		return mo.Err[mo.Option[model.SyncRecord]](saved.Error())
 	}
-	return &record, nil
+	return mo.Ok(mo.Some(record))
 }
 
-// syncInterval is how often the tick runs a Playlist Sync while the last
-// one went well, to undo changes made in Spotify.
+// syncInterval undoes changes made in Spotify.
 const syncInterval = 24 * time.Hour
 
-// RunAtTick runs a Playlist Sync once a day, and at every tick while the
-// last one failed or a Song change is left unsynced, its background sync
-// stopped short. It never fails the tick: a sync's error is in lastSync, and
-// any other is logged.
+// RunAtTick never fails the tick: a sync's error is in lastSync, and any other is logged.
 func (s *SpotifyService) RunAtTick(ctx context.Context) error {
 	if !s.configured() {
 		return nil
 	}
-	spotify, err := s.spotify.Find(ctx)
-	if err != nil {
-		log.Printf("Playlist Sync at the tick: %v", err)
+	found := s.spotify.Find(ctx)
+	if found.IsError() {
+		log.Printf("Playlist Sync at the tick: %v", found.Error())
 		return nil
 	}
-	last := spotify.LastSync
-	if spotify.Tokens == nil || last != nil && last.Error == "" && s.core.Now().Sub(last.At) < syncInterval &&
+	spotify := found.MustGet()
+	last, synced := spotify.LastSync.Get()
+	if spotify.Tokens.IsAbsent() || synced && last.Error == "" && s.core.Now().Sub(last.At) < syncInterval &&
 		spotify.Synced >= spotify.Changes {
 		return nil
 	}
-	if _, err := s.Sync(ctx); err != nil {
-		log.Printf("Playlist Sync at the tick: %v", err)
+	if result := s.Sync(ctx); result.IsError() {
+		log.Printf("Playlist Sync at the tick: %v", result.Error())
 	}
 	return nil
 }
 
-// SongChanged starts a Playlist Sync in the background if the change from
-// before to after, either nil for a Song added or deleted, touches the
-// playlists: one Song leaving, joining or moving between them, or changing
-// its track in one. It counts the change first, for the tick to make up for
-// a sync that never finishes, but never waits for the sync.
-func (s *SpotifyService) SongChanged(ctx context.Context, before, after *model.Song) {
+// SongChanged syncs in the background if the change moved a track in the playlists; before is None for a Song added,
+// after for one deleted. It counts the change first, for the tick to make up for a sync that never finishes.
+func (s *SpotifyService) SongChanged(ctx context.Context, before, after mo.Option[model.Song]) {
 	if !s.configured() || placeOf(before) == placeOf(after) {
 		return
 	}
-	if err := s.spotify.CountChange(ctx); err != nil {
-		log.Printf("count a Song change for the Playlist Sync: %v", err)
+	if counted := s.spotify.CountChange(ctx); counted.IsError() {
+		log.Printf("count a Song change for the Playlist Sync: %v", counted.Error())
 	}
 	s.syncInBackground()
 }
 
-// place is where a Song stands in the playlists: the playlist it is in, by
-// name, and its track there; empty if it is in neither.
+// place is a Song's playlist, by name, and its track there: empty if in neither.
 type place struct{ playlist, track string }
 
-func placeOf(song *model.Song) place {
-	if song == nil || song.Links.SpotifyTrackID == "" {
+func placeOf(option mo.Option[model.Song]) place {
+	song, ok := option.Get()
+	if !ok || song.Links.SpotifyTrackID == "" {
 		return place{}
 	}
 	for _, p := range []playlist{inboxPlaylist, karaokePlaylist} {
@@ -126,9 +120,7 @@ func placeOf(song *model.Song) place {
 	return place{}
 }
 
-// syncInBackground runs a Playlist Sync in the background. Asked for while
-// one runs there, it runs one more after it, which covers every change made
-// meanwhile.
+// syncInBackground, asked while a sync runs, runs one more after it, covering every change made meanwhile.
 func (s *SpotifyService) syncInBackground() {
 	s.pending.Lock()
 	defer s.pending.Unlock()
@@ -142,8 +134,8 @@ func (s *SpotifyService) syncInBackground() {
 	go func() {
 		defer close(done)
 		for {
-			if _, err := s.Sync(context.Background()); err != nil {
-				log.Printf("Playlist Sync: %v", err)
+			if result := s.Sync(context.Background()); result.IsError() {
+				log.Printf("Playlist Sync: %v", result.Error())
 			}
 			s.pending.Lock()
 			if !s.again {
@@ -157,21 +149,16 @@ func (s *SpotifyService) syncInBackground() {
 	}()
 }
 
-// errDisconnected is the Owner disconnecting Spotify during a sync.
+// errDisconnected is the Owner disconnecting during a sync: nothing to record.
 var errDisconnected = errors.New("the Owner disconnected Spotify")
 
-// errReconnect is Spotify refusing Nando's refresh token: the Owner must
-// connect again.
 var errReconnect = errors.New("Spotify no longer accepts Nando's connection: connect Spotify again in Music's settings")
 
-// playlist is one of the two playlists Nando keeps.
 type playlist struct {
 	name, description string
-	// progresses are the Progresses of the Songs it holds.
-	progresses []model.Progress
+	progresses        []model.Progress // of the Songs it holds
 }
 
-// The Inbox Playlist and the Karaoke Playlist.
 var (
 	inboxPlaylist = playlist{
 		name:        "Nando Inbox",
@@ -185,48 +172,50 @@ var (
 	}
 )
 
-// match makes both playlists match the Songs, by spotify's tokens and
-// playlist IDs.
+// match makes both playlists match the Songs, creating one Nando has no ID for or Spotify no longer knows.
 func (s *SpotifyService) match(ctx context.Context, spotify model.Spotify) error {
-	token, err := s.accessToken(ctx, *spotify.Tokens)
-	if err != nil {
-		return err
+	token := s.accessToken(ctx, spotify.Tokens.MustGet())
+	if token.IsError() {
+		return token.Error()
 	}
-	songs, err := s.songs.List(ctx, model.SongFilter{Progress: slices.Concat(inboxPlaylist.progresses, karaokePlaylist.progresses)})
-	if err != nil {
-		return err
+	songs := s.songs.List(ctx, model.SongFilter{Progress: slices.Concat(inboxPlaylist.progresses, karaokePlaylist.progresses)})
+	if songs.IsError() {
+		return songs.Error()
 	}
 	ids := []*string{&spotify.InboxPlaylistID, &spotify.KaraokePlaylistID}
 	for i, p := range []playlist{inboxPlaylist, karaokePlaylist} {
 		id := ids[i]
 		var have []string
 		if *id != "" {
-			have, err = s.readItems(ctx, token, *id)
+			items := s.readItems(ctx, token.MustGet(), *id)
 			var spotifyErr *spotifyError
-			if errors.As(err, &spotifyErr) && spotifyErr.status == http.StatusNotFound {
+			if errors.As(items.Error(), &spotifyErr) && spotifyErr.status == http.StatusNotFound {
 				// Deleted in Spotify: Nando makes it again.
-				*id, have, err = "", nil, nil
+				*id, items = "", mo.Ok[[]string](nil)
 			}
-			if err != nil {
-				return err
+			if items.IsError() {
+				return items.Error()
 			}
+			have = items.MustGet()
 		}
 		if *id == "" {
-			if *id, err = s.createPlaylist(ctx, token, p); err != nil {
-				return err
+			created := s.createPlaylist(ctx, token.MustGet(), p)
+			if created.IsError() {
+				return created.Error()
 			}
-			if err := s.spotify.SavePlaylists(ctx, spotify.InboxPlaylistID, spotify.KaraokePlaylistID); err != nil {
-				return err
+			*id = created.MustGet()
+			if saved := s.spotify.SavePlaylists(ctx, spotify.InboxPlaylistID, spotify.KaraokePlaylistID); saved.IsError() {
+				return saved.Error()
 			}
 		}
-		if err := s.matchPlaylist(ctx, token, *id, have, p.uris(songs)); err != nil {
+		if err := s.matchPlaylist(ctx, token.MustGet(), *id, have, p.uris(songs.MustGet())); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// uris are the Spotify URIs of the tracks of the Songs p holds, of songs.
+// uris are of the tracks of the Songs p holds.
 func (p playlist) uris(songs []model.Song) []string {
 	uris := []string{}
 	for _, song := range songs {
@@ -237,14 +226,10 @@ func (p playlist) uris(songs []model.Song) []string {
 	return uris
 }
 
-// batch is the most items Spotify adds to or removes from a playlist in one
-// request.
+// batch is the most items Spotify adds or removes in one request.
 const batch = 100
 
-// matchPlaylist makes the playlist with id, which holds the items have, hold
-// the tracks want once each, in no particular order: it removes what
-// shouldn't be there, and every track that is there more than once, then
-// adds what's missing.
+// matchPlaylist makes the playlist hold each track of want once, in no particular order.
 func (s *SpotifyService) matchPlaylist(ctx context.Context, token, id string, have, want []string) error {
 	count, wanted := map[string]int{}, map[string]bool{}
 	for _, uri := range have {
@@ -282,18 +267,15 @@ func (s *SpotifyService) matchPlaylist(ctx context.Context, token, id string, ha
 	return nil
 }
 
-// pageSize is the most items Spotify answers a page of a playlist with.
 const pageSize = 50
 
-// readItems is the URI of every item in the playlist with id, paging
-// through all of it. An item with no track, such as one no longer
-// available, is left out.
-func (s *SpotifyService) readItems(ctx context.Context, token, id string) ([]string, error) {
+// readItems leaves out an item with no track, such as one no longer available.
+func (s *SpotifyService) readItems(ctx context.Context, token, id string) mo.Result[[]string] {
 	uris := []string{}
 	for offset := 0; ; {
 		var page struct {
 			Items []struct {
-				// Item is the track, which the older shape called Track.
+				// The older shape called Item Track.
 				Item  *struct{ URI string } `json:"item"`
 				Track *struct{ URI string } `json:"track"`
 			} `json:"items"`
@@ -301,7 +283,7 @@ func (s *SpotifyService) readItems(ctx context.Context, token, id string) ([]str
 		}
 		path := fmt.Sprintf("/playlists/%s/items?limit=%d&offset=%d", url.PathEscape(id), pageSize, offset)
 		if err := s.call(ctx, token, http.MethodGet, path, nil, &page); err != nil {
-			return nil, err
+			return mo.Err[[]string](err)
 		}
 		for _, item := range page.Items {
 			track := cmp.Or(item.Item, item.Track)
@@ -310,64 +292,64 @@ func (s *SpotifyService) readItems(ctx context.Context, token, id string) ([]str
 			}
 		}
 		if page.Next == nil || len(page.Items) == 0 {
-			return uris, nil
+			return mo.Ok(uris)
 		}
 		offset += len(page.Items)
 	}
 }
 
-// accessToken is an access token for the Web API, from tokens, refreshed
-// first if it expires within a minute.
-func (s *SpotifyService) accessToken(ctx context.Context, tokens model.SpotifyTokens) (string, error) {
+// accessToken refreshes the tokens first if they expire within a minute.
+func (s *SpotifyService) accessToken(ctx context.Context, tokens model.SpotifyTokens) mo.Result[string] {
 	if s.core.Now().Before(tokens.ExpiresAt.Add(-time.Minute)) {
-		return tokens.Access, nil
+		return mo.Ok(tokens.Access)
 	}
-	fresh, err := s.requestTokens(ctx, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tokens.Refresh}}, tokens.Refresh)
+	fresh := s.requestTokens(ctx, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {tokens.Refresh}}, tokens.Refresh)
 	var refused *tokenError
-	if errors.As(err, &refused) && refused.code == "invalid_grant" {
-		// The Owner removed Nando's access in Spotify, or the refresh token
-		// expired: only connecting again helps.
-		if err := s.spotify.Disconnect(ctx, tokens.Refresh); err != nil {
-			return "", err
+	if errors.As(fresh.Error(), &refused) && refused.code == "invalid_grant" {
+		// Access removed in Spotify, or the refresh token expired: only connecting again helps.
+		if disconnected := s.spotify.Disconnect(ctx, tokens.Refresh); disconnected.IsError() {
+			return mo.Err[string](disconnected.Error())
 		}
-		return "", errReconnect
+		return mo.Err[string](errReconnect)
 	}
-	if err != nil {
-		return "", err
+	if fresh.IsError() {
+		return mo.Err[string](fresh.Error())
 	}
-	err = s.spotify.Refresh(ctx, tokens.Refresh, fresh)
-	if errors.Is(err, coreutils.ErrNotFound) {
-		return "", errDisconnected
+	refreshed := s.spotify.Refresh(ctx, tokens.Refresh, fresh.MustGet())
+	if errors.Is(refreshed.Error(), coreutils.ErrNotFound) {
+		return mo.Err[string](errDisconnected)
 	}
-	return fresh.Access, err
+	if refreshed.IsError() {
+		return mo.Err[string](refreshed.Error())
+	}
+	return mo.Ok(fresh.MustGet().Access)
 }
 
-// createPlaylist creates p, private, in the Owner's Spotify, and returns its
-// ID.
-func (s *SpotifyService) createPlaylist(ctx context.Context, token string, p playlist) (string, error) {
+// createPlaylist creates p, private.
+func (s *SpotifyService) createPlaylist(ctx context.Context, token string, p playlist) mo.Result[string] {
 	var created struct {
 		ID string `json:"id"`
 	}
 	err := s.call(ctx, token, http.MethodPost, "/me/playlists",
 		map[string]any{"name": p.name, "public": false, "description": p.description}, &created)
-	if err == nil && created.ID == "" {
-		err = errors.New("Spotify created a playlist without an ID")
+	if err != nil {
+		return mo.Err[string](err)
 	}
-	return created.ID, err
+	if created.ID == "" {
+		return mo.Err[string](errors.New("Spotify created a playlist without an ID"))
+	}
+	return mo.Ok(created.ID)
 }
 
-// spotifyError is the Web API answering a request with an error status.
 type spotifyError struct {
 	status       int
 	method, path string
-	// retryAfter is how long a 429 asks to wait, or -1 if it doesn't say.
-	retryAfter time.Duration
+	retryAfter   time.Duration // -1 if a 429 doesn't say
 }
 
 func (e *spotifyError) Error() string {
 	if e.status == http.StatusForbidden {
-		// Since March 2026, a Development Mode app works only while its
-		// owner has Premium (ADR 0022).
+		// A Development Mode app works only while its owner has Premium (ADR 0022).
 		return "Spotify refused: is the Owner's Premium active?"
 	}
 	if e.status == http.StatusTooManyRequests {
@@ -376,14 +358,10 @@ func (e *spotifyError) Error() string {
 	return fmt.Sprintf("Spotify answered %d to %s %s", e.status, e.method, e.path)
 }
 
-// maxRetryAfter is the longest a Playlist Sync waits for Spotify when it
-// answers 429, Too Many Requests.
 const maxRetryAfter = 30 * time.Second
 
-// call sends method to the Web API's path, under its URL, with token and
-// body as JSON, if not nil, and decodes the answer into out, if not nil. A
-// 429 is tried once more after its Retry-After, if that is at most
-// maxRetryAfter: else the sync gives up until the next one.
+// call sends body and decodes into out, either if not nil. A 429 is tried once more after its Retry-After, if that is
+// at most maxRetryAfter: else the sync gives up until the next one.
 func (s *SpotifyService) call(ctx context.Context, token, method, path string, body, out any) error {
 	err := s.callOnce(ctx, token, method, path, body, out)
 	var spotifyErr *spotifyError
@@ -399,7 +377,6 @@ func (s *SpotifyService) call(ctx context.Context, token, method, path string, b
 	return s.callOnce(ctx, token, method, path, body, out)
 }
 
-// callOnce is call without trying again.
 func (s *SpotifyService) callOnce(ctx context.Context, token, method, path string, body, out any) error {
 	var payload []byte
 	if body != nil {
@@ -441,7 +418,6 @@ func (s *SpotifyService) callOnce(ctx context.Context, token, method, path strin
 	return nil
 }
 
-// pathOnly is path without its query.
 func pathOnly(path string) string {
 	u, err := url.Parse(path)
 	if err != nil {

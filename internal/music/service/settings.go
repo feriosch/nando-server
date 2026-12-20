@@ -11,104 +11,96 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/samber/mo"
+
 	coremodel "github.com/feriosch/nando-server/internal/core/model"
 	coreutils "github.com/feriosch/nando-server/internal/core/utils"
 	"github.com/feriosch/nando-server/internal/music/model"
 	"github.com/feriosch/nando-server/internal/music/utils"
 )
 
-// SettingsService handles Music's settings. Only the Music Assistant changes
-// them, through its Tools; the web app only reads them (ADR 0022).
+// SettingsService: only the Music Assistant changes the settings, and the web app only reads them (ADR 0022).
 type SettingsService struct {
 	settings model.SettingsRepository
 	spotify  model.SpotifyRepository
 	core     coremodel.CoreService
 }
 
-// NewSettings returns the SettingsService.
 func NewSettings(settings model.SettingsRepository, spotify model.SpotifyRepository, core coremodel.CoreService) *SettingsService {
 	return &SettingsService{settings: settings, spotify: spotify, core: core}
 }
 
-// savedOrDefault returns the saved settings, or the defaults if none were saved.
-func (s *SettingsService) savedOrDefault(ctx context.Context) (model.Settings, error) {
-	settings, err := s.settings.Find(ctx)
-	if errors.Is(err, coreutils.ErrNotFound) {
-		return model.DefaultSettings(), nil
+func (s *SettingsService) savedOrDefault(ctx context.Context) mo.Result[model.Settings] {
+	settings := s.settings.Find(ctx)
+	if errors.Is(settings.Error(), coreutils.ErrNotFound) {
+		return mo.Ok(model.DefaultSettings())
 	}
-	return settings, err
+	return settings
 }
 
-// Routes adds the web app's read of the settings, for Music's Settings
-// Section, which only shows them: the Music Assistant changes them.
 func (s *SettingsService) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/music/settings", s.getSettings)
 }
 
 func (s *SettingsService) getSettings(w http.ResponseWriter, r *http.Request) {
-	answer, err := s.answer(r.Context())
-	if err != nil {
-		coreutils.ServerError(w, err)
+	answer := s.answer(r.Context())
+	if answer.IsError() {
+		coreutils.ServerError(w, answer.Error())
 		return
 	}
-	coreutils.WriteJSON(w, http.StatusOK, answer)
+	coreutils.WriteJSON(w, http.StatusOK, answer.MustGet())
 }
 
-// answer is the settings as the Tools and the web app answer with them.
-func (s *SettingsService) answer(ctx context.Context) (model.SettingsAnswerJSON, error) {
-	settings, err := s.savedOrDefault(ctx)
-	if err != nil {
-		return model.SettingsAnswerJSON{}, err
+func (s *SettingsService) answer(ctx context.Context) mo.Result[model.SettingsAnswerJSON] {
+	settings := s.savedOrDefault(ctx)
+	if settings.IsError() {
+		return mo.Err[model.SettingsAnswerJSON](settings.Error())
 	}
-	spotify, err := s.spotify.Find(ctx)
-	return toAnswer(settings, spotify), err
+	spotify := s.spotify.Find(ctx)
+	if spotify.IsError() {
+		return mo.Err[model.SettingsAnswerJSON](spotify.Error())
+	}
+	return mo.Ok(toAnswer(settings.MustGet(), spotify.MustGet()))
 }
 
-// toAnswer is settings as the Tools and the web app answer with them, with
-// how Nando stands with the Owner's Spotify, as spotify says.
 func toAnswer(settings model.Settings, spotify model.Spotify) model.SettingsAnswerJSON {
-	mixTargets := toMixTargetsJSON(settings.MixTargets)
 	return model.SettingsAnswerJSON{
 		SettingsJSON: model.SettingsJSON{
-			LearningLimit: &settings.LearningLimit,
-			MixTargets:    &mixTargets,
+			LearningLimit: mo.Some(settings.LearningLimit),
+			MixTargets:    mo.Some(toMixTargetsJSON(settings.MixTargets)),
 			TasteProfile:  &model.TasteProfileJSON{Text: &settings.TasteProfile.Text, UpdatedAt: settings.TasteProfile.UpdatedAt},
-			SongHunt:      toSongHuntJSON(settings.SongHunt),
+			SongHunt:      mo.Some(toSongHuntJSON(settings.SongHunt)),
 		},
 		Spotify: toSpotifyJSON(spotify),
 	}
 }
 
-// toSpotifyJSON is how Nando stands with the Owner's Spotify, as spotify
-// says: never a token.
+// toSpotifyJSON never has a token.
 func toSpotifyJSON(spotify model.Spotify) model.SpotifyJSON {
-	j := model.SpotifyJSON{Connected: spotify.Tokens != nil, ConnectedAt: spotify.ConnectedAt}
-	if r := spotify.LastSync; r != nil {
-		j.LastSync = toSyncRecordJSON(*r)
+	j := model.SpotifyJSON{Connected: spotify.Tokens.IsPresent(), ConnectedAt: spotify.ConnectedAt}
+	if r, ok := spotify.LastSync.Get(); ok {
+		j.LastSync = toSyncRecordJSON(r)
 	}
 	return j
 }
 
-// toMixTargetsJSON is m as the Tools answer it.
 func toMixTargetsJSON(m model.MixTargets) model.MixTargetsJSON {
 	l := m.Languages
 	languages := map[string]int{"en": l.English, "ja": l.Japanese, "es": l.Spanish}
-	return model.MixTargetsJSON{Languages: &languages, ClassicShare: &m.ClassicShare}
+	return model.MixTargetsJSON{Languages: mo.Some(languages), ClassicShare: mo.Some(m.ClassicShare)}
 }
 
-// toSongHuntJSON is when Nando asks for a Song Hunt, as the Tools and the
-// web app answer it.
-func toSongHuntJSON(h model.SongHuntTime) *model.SongHuntJSON {
-	weekday := strings.ToLower(h.Weekday.String())
-	return &model.SongHuntJSON{Enabled: &h.Enabled, Cadence: &h.Cadence, Weekday: &weekday, Time: &h.Time}
+func toSongHuntJSON(h model.SongHuntTime) model.SongHuntJSON {
+	return model.SongHuntJSON{
+		Enabled: mo.Some(h.Enabled), Cadence: mo.Some(h.Cadence),
+		Weekday: mo.Some(strings.ToLower(h.Weekday.String())), Time: mo.Some(h.Time),
+	}
 }
 
 func toSyncRecordJSON(r model.SyncRecord) *model.SyncRecordJSON {
 	return &model.SyncRecordJSON{At: r.At, OK: r.Error == "", Error: r.Error}
 }
 
-// Tools are what the SettingsService offers Connectors: reading and changing
-// Music's settings.
 func (s *SettingsService) Tools() []coremodel.Tool {
 	return []coremodel.Tool{{
 		Name: "music_get_settings",
@@ -120,7 +112,7 @@ func (s *SettingsService) Tools() []coremodel.Tool {
 		InputSchema: json.RawMessage(`{"type":"object","properties":{}}`),
 		ReadOnly:    true,
 		Handle: func(ctx context.Context, _ json.RawMessage) (any, error) {
-			return s.answer(ctx)
+			return s.answer(ctx).Get()
 		},
 	}, {
 		Name: "music_save_settings",
@@ -140,148 +132,156 @@ func (s *SettingsService) Tools() []coremodel.Tool {
 			`"cadence":{"type":"string","enum":["weekly","fortnightly"],"description":"fortnightly skips the week after a finished Song Hunt."},` +
 			`"weekday":{"type":"string","enum":["monday","tuesday","wednesday","thursday","friday","saturday","sunday"]},` +
 			`"time":{"type":"string","description":"HH:MM on the hour or half hour, in the Owner Time Zone."}}}}}`),
-		Handle: s.saveSettingsTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.saveSettingsTool(ctx, arguments).Get()
+		},
 	}}
 }
 
-// The limits of the settings (ADR 0022).
 const (
 	minLearningLimit = 1
 	maxLearningLimit = 100
-	// maxTasteProfile is the most characters the Taste Profile's text holds.
-	maxTasteProfile = 4000
+	maxTasteProfile  = 4000 // characters
 )
 
-// saveSettingsTool changes the settings fields given.
-func (s *SettingsService) saveSettingsTool(ctx context.Context, arguments json.RawMessage) (any, error) {
-	var args model.SettingsJSON
-	// A misplaced or misspelled field, such as classicShare outside
-	// mixTargets, is refused rather than dropped while the rest saves.
+// settingsArgs are what music_save_settings is sent. Its objects are pointers, as a mo.Option would let a misspelled
+// field inside them through.
+type settingsArgs struct {
+	LearningLimit mo.Option[int]          `json:"learningLimit"`
+	MixTargets    *model.MixTargetsJSON   `json:"mixTargets"`
+	TasteProfile  *model.TasteProfileJSON `json:"tasteProfile"`
+	SongHunt      *model.SongHuntJSON     `json:"songHunt"`
+}
+
+func (s *SettingsService) saveSettingsTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
+	var args settingsArgs
+	// A misplaced field, such as classicShare outside mixTargets, is refused rather than dropped.
 	decoder := json.NewDecoder(bytes.NewReader(arguments))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&args); err != nil {
 		if field, ok := strings.CutPrefix(err.Error(), "json: unknown field "); ok {
-			return nil, utils.Refusal{Message: fmt.Sprintf("%s isn't a setting: send learningLimit, mixTargets "+
-				"{languages, classicShare}, tasteProfile {text} or songHunt {enabled, cadence, weekday, time}", field)}
+			return mo.Err[any](utils.Refusal{Message: fmt.Sprintf("%s isn't a setting: send learningLimit, mixTargets "+
+				"{languages, classicShare}, tasteProfile {text} or songHunt {enabled, cadence, weekday, time}", field)})
 		}
-		return nil, utils.Refusal{Message: "send learningLimit as a whole number, mixTargets with languages as an object of " +
-			"whole percentages by language and classicShare as a whole percentage, tasteProfile with its text, and songHunt with enabled as a boolean and cadence, weekday and time as text"}
+		return mo.Err[any](utils.Refusal{Message: "send learningLimit as a whole number, mixTargets with languages as an object of " +
+			"whole percentages by language and classicShare as a whole percentage, tasteProfile with its text, and songHunt with enabled as a boolean and cadence, weekday and time as text"})
 	}
-	if args.LearningLimit == nil && args.MixTargets == nil && args.TasteProfile == nil && args.SongHunt == nil {
-		return nil, utils.Refusal{Message: "give learningLimit, mixTargets, tasteProfile, songHunt or several"}
+	if args.LearningLimit.IsAbsent() && args.MixTargets == nil && args.TasteProfile == nil && args.SongHunt == nil {
+		return mo.Err[any](utils.Refusal{Message: "give learningLimit, mixTargets, tasteProfile, songHunt or several"})
 	}
-	settings, err := s.savedOrDefault(ctx)
-	if err != nil {
-		return nil, err
+	saved := s.savedOrDefault(ctx)
+	if saved.IsError() {
+		return mo.Err[any](saved.Error())
 	}
+	settings := saved.MustGet()
 	// Read before saving, so the answer can't fail once the save is done.
-	spotify, err := s.spotify.Find(ctx)
-	if err != nil {
-		return nil, err
+	spotify := s.spotify.Find(ctx)
+	if spotify.IsError() {
+		return mo.Err[any](spotify.Error())
 	}
-	if l := args.LearningLimit; l != nil {
-		if *l < minLearningLimit || *l > maxLearningLimit {
-			return nil, utils.Refusal{Message: fmt.Sprintf("learningLimit must be %d to %d", minLearningLimit, maxLearningLimit)}
+	if l, ok := args.LearningLimit.Get(); ok {
+		if l < minLearningLimit || l > maxLearningLimit {
+			return mo.Err[any](utils.Refusal{Message: fmt.Sprintf("learningLimit must be %d to %d", minLearningLimit, maxLearningLimit)})
 		}
-		settings.LearningLimit = *l
+		settings.LearningLimit = l
 	}
 	if m := args.MixTargets; m != nil {
-		if settings.MixTargets, err = changedMixTargets(settings.MixTargets, *m); err != nil {
-			return nil, err
+		mix := changedMixTargets(settings.MixTargets, *m)
+		if mix.IsError() {
+			return mo.Err[any](mix.Error())
 		}
+		settings.MixTargets = mix.MustGet()
 	}
 	if t := args.TasteProfile; t != nil {
 		if t.Text == nil {
-			return nil, utils.Refusal{Message: "tasteProfile must give its text; Nando sets updatedAt"}
+			return mo.Err[any](utils.Refusal{Message: "tasteProfile must give its text; Nando sets updatedAt"})
 		}
 		text := strings.TrimSpace(*t.Text)
 		if n := utf8.RuneCountInString(text); n > maxTasteProfile {
-			return nil, utils.Refusal{Message: fmt.Sprintf("tasteProfile.text has %d characters: it holds at most %d", n, maxTasteProfile)}
+			return mo.Err[any](utils.Refusal{Message: fmt.Sprintf("tasteProfile.text has %d characters: it holds at most %d", n, maxTasteProfile)})
 		}
 		if text != settings.TasteProfile.Text {
 			// As MongoDB keeps it, so the answer reads as a later get does.
 			now := s.core.Now().UTC().Truncate(time.Millisecond)
-			settings.TasteProfile = model.TasteProfile{Text: text, UpdatedAt: &now}
+			settings.TasteProfile = model.TasteProfile{Text: text, UpdatedAt: mo.Some(now)}
 		}
 	}
 	if h := args.SongHunt; h != nil {
-		if settings.SongHunt, err = changedSongHunt(settings.SongHunt, *h); err != nil {
-			return nil, err
+		hunt := changedSongHunt(settings.SongHunt, *h)
+		if hunt.IsError() {
+			return mo.Err[any](hunt.Error())
 		}
+		settings.SongHunt = hunt.MustGet()
 	}
-	if err := s.settings.Save(ctx, settings); err != nil {
-		return nil, err
+	if saved := s.settings.Save(ctx, settings); saved.IsError() {
+		return mo.Err[any](saved.Error())
 	}
-	return toAnswer(settings, spotify), nil
+	return mo.Ok[any](toAnswer(settings, spotify.MustGet()))
 }
 
-// changedMixTargets is m with the fields j gives, or a Refusal saying what's
-// wrong with them.
-func changedMixTargets(m model.MixTargets, j model.MixTargetsJSON) (model.MixTargets, error) {
-	if j.Languages == nil && j.ClassicShare == nil {
-		return m, utils.Refusal{Message: "mixTargets must give languages, classicShare or both"}
+func changedMixTargets(m model.MixTargets, j model.MixTargetsJSON) mo.Result[model.MixTargets] {
+	if j.Languages.IsAbsent() && j.ClassicShare.IsAbsent() {
+		return mo.Err[model.MixTargets](utils.Refusal{Message: "mixTargets must give languages, classicShare or both"})
 	}
-	if j.Languages != nil {
+	if shares, ok := j.Languages.Get(); ok {
 		var languages model.Languages
 		fields := map[string]*int{"en": &languages.English, "ja": &languages.Japanese, "es": &languages.Spanish}
 		total := 0
-		for code, share := range *j.Languages {
+		for code, share := range shares {
 			field, ok := fields[code]
 			if !ok {
-				return m, utils.Refusal{Message: fmt.Sprintf("mixTargets.languages: %q isn't en, ja or es", code)}
+				return mo.Err[model.MixTargets](utils.Refusal{Message: fmt.Sprintf("mixTargets.languages: %q isn't en, ja or es", code)})
 			}
 			if share < 0 || share > 100 {
-				return m, utils.Refusal{Message: fmt.Sprintf("mixTargets.languages.%s must be a whole percentage, 0 to 100", code)}
+				return mo.Err[model.MixTargets](utils.Refusal{Message: fmt.Sprintf("mixTargets.languages.%s must be a whole percentage, 0 to 100", code)})
 			}
 			*field = share
 			total += share
 		}
 		if total != 100 {
-			return m, utils.Refusal{Message: fmt.Sprintf("mixTargets.languages add up to %d: they must add up to 100", total)}
+			return mo.Err[model.MixTargets](utils.Refusal{Message: fmt.Sprintf("mixTargets.languages add up to %d: they must add up to 100", total)})
 		}
 		m.Languages = languages
 	}
-	if c := j.ClassicShare; c != nil {
-		if *c < 0 || *c > 100 {
-			return m, utils.Refusal{Message: "mixTargets.classicShare must be a whole percentage, 0 to 100"}
+	if c, ok := j.ClassicShare.Get(); ok {
+		if c < 0 || c > 100 {
+			return mo.Err[model.MixTargets](utils.Refusal{Message: "mixTargets.classicShare must be a whole percentage, 0 to 100"})
 		}
-		m.ClassicShare = *c
+		m.ClassicShare = c
 	}
-	return m, nil
+	return mo.Ok(m)
 }
 
-// changedSongHunt is h with the fields j gives, or a Refusal saying what's
-// wrong with them.
-func changedSongHunt(h model.SongHuntTime, j model.SongHuntJSON) (model.SongHuntTime, error) {
-	if j.Enabled == nil && j.Cadence == nil && j.Weekday == nil && j.Time == nil {
-		return h, utils.Refusal{Message: "songHunt must give enabled, cadence, weekday, time or several"}
+func changedSongHunt(h model.SongHuntTime, j model.SongHuntJSON) mo.Result[model.SongHuntTime] {
+	if j.Enabled.IsAbsent() && j.Cadence.IsAbsent() && j.Weekday.IsAbsent() && j.Time.IsAbsent() {
+		return mo.Err[model.SongHuntTime](utils.Refusal{Message: "songHunt must give enabled, cadence, weekday, time or several"})
 	}
-	if j.Enabled != nil {
-		h.Enabled = *j.Enabled
+	if e, ok := j.Enabled.Get(); ok {
+		h.Enabled = e
 	}
-	if c := j.Cadence; c != nil {
-		if *c != model.Weekly && *c != model.Fortnightly {
-			return h, utils.Refusal{Message: fmt.Sprintf("songHunt.cadence must be weekly or fortnightly, not %q", *c)}
+	if c, ok := j.Cadence.Get(); ok {
+		if c != model.Weekly && c != model.Fortnightly {
+			return mo.Err[model.SongHuntTime](utils.Refusal{Message: fmt.Sprintf("songHunt.cadence must be weekly or fortnightly, not %q", c)})
 		}
-		h.Cadence = *c
+		h.Cadence = c
 	}
-	if w := j.Weekday; w != nil {
-		day, ok := weekdays[*w]
+	if w, ok := j.Weekday.Get(); ok {
+		day, ok := weekdays[w]
 		if !ok {
-			return h, utils.Refusal{Message: fmt.Sprintf("songHunt.weekday must be a weekday in lower case, such as thursday, not %q", *w)}
+			return mo.Err[model.SongHuntTime](utils.Refusal{Message: fmt.Sprintf("songHunt.weekday must be a weekday in lower case, such as thursday, not %q", w)})
 		}
 		h.Weekday = day
 	}
-	if t := j.Time; t != nil {
-		if !coreutils.IsHalfHour(*t) {
-			return h, utils.Refusal{Message: fmt.Sprintf("songHunt.time must be HH:MM on the hour or half hour, not %q", *t)}
+	if t, ok := j.Time.Get(); ok {
+		if !coreutils.IsHalfHour(t) {
+			return mo.Err[model.SongHuntTime](utils.Refusal{Message: fmt.Sprintf("songHunt.time must be HH:MM on the hour or half hour, not %q", t)})
 		}
-		h.Time = *t
+		h.Time = t
 	}
-	return h, nil
+	return mo.Ok(h)
 }
 
-// weekdays are the weekdays by their API names, such as "thursday".
+// weekdays are by their API names, such as "thursday".
 var weekdays = func() map[string]time.Weekday {
 	m := map[string]time.Weekday{}
 	for d := time.Sunday; d <= time.Saturday; d++ {
