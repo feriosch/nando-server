@@ -7,120 +7,111 @@ import (
 	"math"
 	"net/http"
 
+	"github.com/samber/mo"
+
 	"github.com/feriosch/nando-server/internal/calories/model"
 	"github.com/feriosch/nando-server/internal/calories/utils"
 	coremodel "github.com/feriosch/nando-server/internal/core/model"
 	coreutils "github.com/feriosch/nando-server/internal/core/utils"
 )
 
-// WeighInsService handles requests and Tools about Weigh-ins (ADR 0012). It
-// asks Core for Today, to know which week a Weigh-in is in.
+// WeighInsService keeps the Owner's weekly weight (ADR 0012).
 type WeighInsService struct {
 	weighIns model.WeighInsRepository
 	core     coremodel.CoreService
 }
 
-// NewWeighIns returns the WeighInsService.
 func NewWeighIns(weighIns model.WeighInsRepository, core coremodel.CoreService) *WeighInsService {
 	return &WeighInsService{weighIns: weighIns, core: core}
 }
 
-// Routes adds the Weigh-in routes to mux, /api/calories/weigh-ins and the
-// Weight Home Card's /api/calories/weight-card. The web app only reads them:
-// the Calories Assistant logs Weigh-ins, through the Tools.
 func (s *WeighInsService) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/calories/weigh-ins", s.listWeighIns)
 	mux.HandleFunc("GET /api/calories/weight-card", s.getWeightCard)
 }
 
-// round1 rounds x to 1 decimal.
 func round1(x float64) float64 {
 	return math.Round(x*10) / 10
 }
 
-// bmi is the body mass index for kg at heightCm, to 1 decimal. It is always
-// derived, never stored.
+// bmi is always derived, never stored.
 func bmi(kg float64, heightCm int) float64 {
 	m := float64(heightCm) / 100
 	return round1(kg / (m * m))
 }
 
-// weightCard is the Weight Home Card: the latest Weigh-in, its BMI once the
-// Owner's height is set in Core, and its change since the week before if
-// that week has one.
-func (s *WeighInsService) weightCard(ctx context.Context) (model.WeightCardJSON, error) {
-	var card model.WeightCardJSON
-	latest, err := s.weighIns.FindLatest(ctx)
-	if errors.Is(err, coreutils.ErrNotFound) {
-		return card, nil
+func (s *WeighInsService) weightCard(ctx context.Context) mo.Result[model.WeightCardJSON] {
+	latestRes := s.weighIns.FindLatest(ctx)
+	if latestRes.IsError() {
+		if errors.Is(latestRes.Error(), coreutils.ErrNotFound) {
+			return mo.Ok(model.WeightCardJSON{})
+		}
+		return mo.Err[model.WeightCardJSON](latestRes.Error())
 	}
-	if err != nil {
-		return card, err
-	}
-	card.Latest = &model.WeighInJSON{Week: latest.Week, Kg: latest.Kg}
+	latest := latestRes.MustGet()
+	card := model.WeightCardJSON{Latest: mo.Some(model.WeighInJSON{Week: latest.Week, Kg: latest.Kg})}
 	heightCm, err := s.core.HeightCm(ctx)
 	if err != nil {
-		return card, err
+		return mo.Err[model.WeightCardJSON](err)
 	}
 	if heightCm != 0 {
-		b := bmi(latest.Kg, heightCm)
-		card.BMI = &b
+		card.BMI = mo.Some(bmi(latest.Kg, heightCm))
 	}
-	previous, err := s.weighIns.Find(ctx, latest.Week.AddDays(-7))
-	switch {
-	case err == nil:
-		change := round1(latest.Kg - previous.Kg)
-		card.Change = &change
-	case !errors.Is(err, coreutils.ErrNotFound):
-		return card, err
+	previousRes := s.weighIns.Find(ctx, latest.Week.AddDays(-7))
+	if previousRes.IsError() {
+		if errors.Is(previousRes.Error(), coreutils.ErrNotFound) {
+			return mo.Ok(card)
+		}
+		return mo.Err[model.WeightCardJSON](previousRes.Error())
 	}
-	return card, nil
+	card.Change = mo.Some(round1(latest.Kg - previousRes.MustGet().Kg))
+	return mo.Ok(card)
 }
 
 func (s *WeighInsService) getWeightCard(w http.ResponseWriter, r *http.Request) {
-	card, err := s.weightCard(r.Context())
-	if err != nil {
-		coreutils.ServerError(w, err)
+	card := s.weightCard(r.Context())
+	if card.IsError() {
+		coreutils.ServerError(w, card.Error())
 		return
 	}
-	coreutils.WriteJSON(w, http.StatusOK, card)
+	coreutils.WriteJSON(w, http.StatusOK, card.MustGet())
 }
 
-// listJSON is what the Weigh-in Tools answer: every Weigh-in with the Weight
-// Home Card's numbers.
-func (s *WeighInsService) listJSON(ctx context.Context) (model.WeighInsJSON, error) {
-	list, err := s.list(ctx)
-	if err != nil {
-		return model.WeighInsJSON{}, err
+// listJSON is what the Weigh-in Tools answer.
+func (s *WeighInsService) listJSON(ctx context.Context) mo.Result[model.WeighInsJSON] {
+	list := s.list(ctx)
+	if list.IsError() {
+		return mo.Err[model.WeighInsJSON](list.Error())
 	}
-	card, err := s.weightCard(ctx)
-	return model.WeighInsJSON{WeighIns: list, WeightCardJSON: card}, err
+	card := s.weightCard(ctx)
+	if card.IsError() {
+		return mo.Err[model.WeighInsJSON](card.Error())
+	}
+	return mo.Ok(model.WeighInsJSON{WeighIns: list.MustGet(), WeightCardJSON: card.MustGet()})
 }
 
-// list is every Weigh-in as the API shows it, newest first.
-func (s *WeighInsService) list(ctx context.Context) ([]model.WeighInJSON, error) {
-	weighIns, err := s.weighIns.List(ctx)
-	if err != nil {
-		return nil, err
+func (s *WeighInsService) list(ctx context.Context) mo.Result[[]model.WeighInJSON] {
+	weighInsRes := s.weighIns.List(ctx)
+	if weighInsRes.IsError() {
+		return mo.Err[[]model.WeighInJSON](weighInsRes.Error())
 	}
+	weighIns := weighInsRes.MustGet()
 	list := make([]model.WeighInJSON, len(weighIns))
 	for i, weighIn := range weighIns {
 		list[i] = model.WeighInJSON{Week: weighIn.Week, Kg: weighIn.Kg}
 	}
-	return list, nil
+	return mo.Ok(list)
 }
 
 func (s *WeighInsService) listWeighIns(w http.ResponseWriter, r *http.Request) {
-	list, err := s.list(r.Context())
-	if err != nil {
-		coreutils.ServerError(w, err)
+	list := s.list(r.Context())
+	if list.IsError() {
+		coreutils.ServerError(w, list.Error())
 		return
 	}
-	coreutils.WriteJSON(w, http.StatusOK, list)
+	coreutils.WriteJSON(w, http.StatusOK, list.MustGet())
 }
 
-// Tools are what the WeighInsService offers Connectors: reading, logging and
-// deleting Weigh-ins.
 func (s *WeighInsService) Tools() []coremodel.Tool {
 	return []coremodel.Tool{{
 		Name: "calories_list_weigh_ins",
@@ -130,7 +121,7 @@ func (s *WeighInsService) Tools() []coremodel.Tool {
 		InputSchema: json.RawMessage(`{"type":"object","properties":{}}`),
 		ReadOnly:    true,
 		Handle: func(ctx context.Context, _ json.RawMessage) (any, error) {
-			return s.listJSON(ctx)
+			return s.listJSON(ctx).Get()
 		},
 	}, {
 		Name: "calories_log_weigh_in",
@@ -142,7 +133,9 @@ func (s *WeighInsService) Tools() []coremodel.Tool {
 			`"kg":{"type":"number","exclusiveMinimum":0,"maximum":500,"description":"The weight, to 1 decimal."},` +
 			`"day":{"type":"string","description":"Any Day of the week weighed in, YYYY-MM-DD; today if left out."}},` +
 			`"required":["kg"]}`),
-		Handle: s.logWeighInTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.logWeighInTool(ctx, arguments).Get()
+		},
 	}, {
 		Name: "calories_delete_weigh_in",
 		Description: "Deletes the Weigh-in for the week of day (YYYY-MM-DD, any Day of that week), for one logged " +
@@ -151,76 +144,76 @@ func (s *WeighInsService) Tools() []coremodel.Tool {
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"day":{"type":"string",` +
 			`"description":"Any Day of the week, YYYY-MM-DD."}},"required":["day"]}`),
 		Destructive: true,
-		Handle:      s.deleteWeighInTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.deleteWeighInTool(ctx, arguments).Get()
+		},
 	}}
 }
 
-func (s *WeighInsService) deleteWeighInTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *WeighInsService) deleteWeighInTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
 		Day string `json:"day"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil || args.Day == "" {
-		return nil, utils.Invalid("day must be YYYY-MM-DD")
+		return mo.Err[any](utils.Invalid("day must be YYYY-MM-DD"))
 	}
-	week, err := s.editableWeek(ctx, args.Day)
-	if err != nil {
-		return nil, err
+	week := s.editableWeek(ctx, args.Day)
+	if week.IsError() {
+		return mo.Err[any](week.Error())
 	}
-	if err := s.weighIns.Delete(ctx, week); err != nil {
-		return nil, err
+	deletion := s.weighIns.Delete(ctx, week.MustGet())
+	if deletion.IsError() {
+		return mo.Err[any](deletion.Error())
 	}
-	return s.listJSON(ctx)
+	return mo.TupleToResult[any](s.listJSON(ctx).Get())
 }
 
-func (s *WeighInsService) logWeighInTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *WeighInsService) logWeighInTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
-		Kg  *float64 `json:"kg"`
-		Day string   `json:"day"`
+		Kg  mo.Option[float64] `json:"kg"`
+		Day string             `json:"day"`
 	}
-	if err := json.Unmarshal(arguments, &args); err != nil || args.Kg == nil {
-		return nil, utils.Invalid("kg must be a number")
+	if err := json.Unmarshal(arguments, &args); err != nil || args.Kg.IsAbsent() {
+		return mo.Err[any](utils.Invalid("kg must be a number"))
 	}
-	week, err := s.editableWeek(ctx, args.Day)
-	if err != nil {
-		return nil, err
+	week := s.editableWeek(ctx, args.Day)
+	if week.IsError() {
+		return mo.Err[any](week.Error())
 	}
-	kg, err := toTenths(*args.Kg)
-	if err != nil {
-		return nil, utils.Invalid(err.Error())
+	kg := toTenths(args.Kg.MustGet())
+	if kg.IsError() {
+		return mo.Err[any](utils.Invalid(kg.Error().Error()))
 	}
-	weighIn := model.WeighIn{Week: week, Kg: kg}
-	if err := s.weighIns.Save(ctx, weighIn); err != nil {
-		return nil, err
+	saveRes := s.weighIns.Save(ctx, model.WeighIn{Week: week.MustGet(), Kg: kg.MustGet()})
+	if saveRes.IsError() {
+		return mo.Err[any](saveRes.Error())
 	}
-	return s.listJSON(ctx)
+	return mo.TupleToResult[any](s.listJSON(ctx).Get())
 }
 
-// editableWeek returns the week of day, the Monday it starts on (today's if
-// day is ""), if its Weigh-in can be changed: only this week's and last
-// week's can. Otherwise it refuses.
-func (s *WeighInsService) editableWeek(ctx context.Context, day string) (coremodel.Day, error) {
-	parsed, err := toolDay(ctx, s.core, day)
-	if err != nil {
-		return "", err
+// editableWeek is the Monday of day's week, or of today's if day is "". It refuses any but this week and last week.
+func (s *WeighInsService) editableWeek(ctx context.Context, day string) mo.Result[coremodel.Day] {
+	parsed := toolDay(ctx, s.core, day)
+	if parsed.IsError() {
+		return parsed
 	}
 	today, err := s.core.Today(ctx)
 	if err != nil {
-		return "", err
+		return mo.Err[coremodel.Day](err)
 	}
-	week, thisWeek := parsed.Week(), today.Week()
+	week, thisWeek := parsed.MustGet().Week(), today.Week()
 	if week != thisWeek && week != thisWeek.AddDays(-7) {
-		return "", utils.Invalid("only this week's and last week's Weigh-ins can be changed, Monday " +
-			string(thisWeek.AddDays(-7)) + " onwards")
+		return mo.Err[coremodel.Day](utils.Invalid("only this week's and last week's Weigh-ins can be changed, Monday " +
+			string(thisWeek.AddDays(-7)) + " onwards"))
 	}
-	return week, nil
+	return mo.Ok(week)
 }
 
-// toTenths checks that kg is a weight to at most 1 decimal and returns it
-// rounded to exactly that, as 72.4 may arrive as 72.40000000000001.
-func toTenths(kg float64) (float64, error) {
+// toTenths also rounds kg, as 72.4 may arrive as 72.40000000000001.
+func toTenths(kg float64) mo.Result[float64] {
 	tenths := math.Round(kg * 10)
 	if math.Abs(kg*10-tenths) > 1e-6 || tenths <= 0 || tenths > 5000 {
-		return 0, errors.New("kg must be more than 0 and at most 500, to at most 1 decimal")
+		return mo.Errf[float64]("kg must be more than 0 and at most 500, to at most 1 decimal")
 	}
-	return tenths / 10, nil
+	return mo.Ok(tenths / 10)
 }

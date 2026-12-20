@@ -3,50 +3,42 @@ package model
 import (
 	"context"
 
+	"github.com/samber/mo"
+
 	coremodel "github.com/feriosch/nando-server/internal/core/model"
 )
 
-// WeighIn is the Owner's weight for one week, Monday to Sunday in the Owner
-// Time Zone. There is at most one per week; a later one replaces it.
+// WeighIn is the Owner's weight for one week, Monday to Sunday (ADR 0012).
 type WeighIn struct {
-	// Week is the Monday the week starts on.
-	Week coremodel.Day `bson:"_id"`
-	// Kg is the weight to 1 decimal.
-	Kg float64 `bson:"kg"`
+	Week coremodel.Day `bson:"_id"` // the week's Monday
+	Kg   float64       `bson:"kg"`  // to 1 decimal
 }
 
-// WeighInsRepository reads and writes the weigh_ins collection.
+// WeighInsRepository takes a week as its Monday.
 type WeighInsRepository interface {
-	// Save stores weighIn, replacing any for the same week.
-	Save(ctx context.Context, weighIn WeighIn) error
-	// Find returns the Weigh-in for the week starting on Monday week.
-	Find(ctx context.Context, week coremodel.Day) (WeighIn, error)
-	// FindLatest returns the newest week's Weigh-in.
-	FindLatest(ctx context.Context) (WeighIn, error)
-	// List returns every Weigh-in, newest first.
-	List(ctx context.Context) ([]WeighIn, error)
-	Delete(ctx context.Context, week coremodel.Day) error
+	// Save replaces any for the same week.
+	Save(ctx context.Context, weighIn WeighIn) mo.Result[bool]
+	Find(ctx context.Context, week coremodel.Day) mo.Result[WeighIn]
+	FindLatest(ctx context.Context) mo.Result[WeighIn]
+	// List is newest first.
+	List(ctx context.Context) mo.Result[[]WeighIn]
+	// Delete succeeds even if the week has none.
+	Delete(ctx context.Context, week coremodel.Day) mo.Result[bool]
 }
 
-// The JSON shapes below are what the API answers with.
-
-// WeighInJSON is a Weigh-in as the API shows it.
 type WeighInJSON struct {
 	Week coremodel.Day `json:"week"`
 	Kg   float64       `json:"kg"`
 }
 
-// WeightCardJSON is the Weight Home Card: the latest Weigh-in, its BMI (once
-// the Owner's height is set in Core) and its change since the week before
-// (if that week has one). Each is null without it.
+// WeightCardJSON is the Weight Home Card.
 type WeightCardJSON struct {
-	Latest *WeighInJSON `json:"latest"`
-	BMI    *float64     `json:"bmi"`
-	Change *float64     `json:"change"`
+	Latest mo.Option[WeighInJSON] `json:"latest"`
+	BMI    mo.Option[float64]     `json:"bmi"`    // null until the Owner's height is set in Core
+	Change mo.Option[float64]     `json:"change"` // null if the week before has no Weigh-in
 }
 
-// WeighInsJSON is what the Weigh-in Tools answer: every Weigh-in, newest
-// first, with the Weight Home Card's BMI and change of the latest.
+// WeighInsJSON is what the Weigh-in Tools answer.
 type WeighInsJSON struct {
 	WeighIns []WeighInJSON `json:"weighIns"`
 	WeightCardJSON

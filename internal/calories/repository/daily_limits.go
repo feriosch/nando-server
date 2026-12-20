@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 
+	"github.com/samber/mo"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -10,28 +11,31 @@ import (
 	"github.com/feriosch/nando-server/internal/calories/model"
 )
 
-// NewDailyLimits returns the DailyLimitsRepository over the daily_limits
-// collection in db.
 func NewDailyLimits(db *mongo.Database) model.DailyLimitsRepository {
 	return dailyLimits{collection: db.Collection("daily_limits")}
 }
 
-// dailyLimits is the daily_limits collection, one document per Day a Daily
-// Limit took effect, keyed by that Day.
 type dailyLimits struct {
 	collection *mongo.Collection
 }
 
-func (r dailyLimits) Save(ctx context.Context, limit model.DailyLimit) error {
-	_, err := r.collection.ReplaceOne(ctx, bson.D{{Key: "_id", Value: limit.EffectiveFrom}}, limit, options.Replace().SetUpsert(true))
-	return err
+func (r dailyLimits) Save(ctx context.Context, limit model.DailyLimit) mo.Result[bool] {
+	res, err := r.collection.ReplaceOne(ctx, bson.D{{Key: "_id", Value: limit.EffectiveFrom}}, limit, options.Replace().SetUpsert(true))
+	if err != nil {
+		return mo.Err[bool](err)
+	}
+	return mo.Ok(res.Acknowledged)
 }
 
-func (r dailyLimits) List(ctx context.Context) (model.DailyLimits, error) {
+func (r dailyLimits) List(ctx context.Context) mo.Result[model.DailyLimits] {
 	cursor, err := r.collection.Find(ctx, bson.D{}, options.Find().SetSort(bson.D{{Key: "_id", Value: 1}}))
 	if err != nil {
-		return nil, err
+		return mo.Err[model.DailyLimits](err)
 	}
-	list := model.DailyLimits{}
-	return list, cursor.All(ctx, &list)
+	var list model.DailyLimits
+	err = cursor.All(ctx, &list)
+	if err != nil {
+		return mo.Err[model.DailyLimits](err)
+	}
+	return mo.Ok(list)
 }

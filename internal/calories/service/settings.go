@@ -8,69 +8,67 @@ import (
 	"strings"
 	"time"
 
+	"github.com/samber/mo"
+
 	"github.com/feriosch/nando-server/internal/calories/model"
 	coremodel "github.com/feriosch/nando-server/internal/core/model"
 	coreutils "github.com/feriosch/nando-server/internal/core/utils"
 )
 
-// SettingsService handles requests about when the Module's Notifications
-// are sent.
+// SettingsService is about when the Module's Notifications are sent.
 type SettingsService struct {
 	settings model.SettingsRepository
 }
 
-// NewSettings returns the SettingsService.
 func NewSettings(settings model.SettingsRepository) *SettingsService {
 	return &SettingsService{settings: settings}
 }
 
-// Routes adds the settings route to mux, /api/calories/settings. The web app
-// only reads it: the Calories Assistant changes it, through
-// calories_save_settings.
 func (s *SettingsService) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/calories/settings", s.getSettings)
 }
 
-// savedOrDefault returns the saved settings, or the defaults if none were saved.
-func (s *SettingsService) savedOrDefault(ctx context.Context) (model.Settings, error) {
-	settings, err := s.settings.Find(ctx)
-	if errors.Is(err, coreutils.ErrNotFound) {
-		return model.DefaultSettings, nil
+func (s *SettingsService) savedOrDefault(ctx context.Context) mo.Result[model.Settings] {
+	settingsRes := s.settings.Find(ctx)
+	if settingsRes.IsError() {
+		if errors.Is(settingsRes.Error(), coreutils.ErrNotFound) {
+			return mo.Ok(model.DefaultSettings)
+		}
+		return settingsRes
 	}
-	if err == nil && settings.WeighInReminder.Time == "" {
+	settings := settingsRes.MustGet()
+	if settings.WeighInReminder.Time == "" {
 		// Saved before the Weigh-in reminder moved here: it is off, at its default time.
 		settings.WeighInReminder = model.DefaultSettings.WeighInReminder
 	}
-	return settings, err
+	return mo.Ok(settings)
 }
 
 func (s *SettingsService) getSettings(w http.ResponseWriter, r *http.Request) {
-	settings, err := s.savedOrDefault(r.Context())
-	if err != nil {
-		coreutils.ServerError(w, err)
+	settings := s.savedOrDefault(r.Context())
+	if settings.IsError() {
+		coreutils.ServerError(w, settings.Error())
 		return
 	}
-	coreutils.WriteJSON(w, http.StatusOK, toSettingsJSON(settings))
+	coreutils.WriteJSON(w, http.StatusOK, toSettingsJSON(settings.MustGet()))
 }
 
 func toSettingsJSON(settings model.Settings) model.SettingsJSON {
 	return model.SettingsJSON{
-		NoEntriesReminder: toNotificationSettingJSON(settings.NoEntriesReminder),
-		EveningSummary:    toNotificationSettingJSON(settings.EveningSummary),
-		WeighInReminder: &model.WeighInReminderJSON{
-			Enabled: &settings.WeighInReminder.Enabled,
+		NoEntriesReminder: mo.Some(toNotificationSettingJSON(settings.NoEntriesReminder)),
+		EveningSummary:    mo.Some(toNotificationSettingJSON(settings.EveningSummary)),
+		WeighInReminder: mo.Some(model.WeighInReminderJSON{
+			Enabled: mo.Some(settings.WeighInReminder.Enabled),
 			Weekday: strings.ToLower(settings.WeighInReminder.Weekday.String()),
 			Time:    settings.WeighInReminder.Time,
-		},
+		}),
 	}
 }
 
-func toNotificationSettingJSON(setting model.NotificationSetting) *model.NotificationSettingJSON {
-	return &model.NotificationSettingJSON{Enabled: &setting.Enabled, Time: setting.Time}
+func toNotificationSettingJSON(setting model.NotificationSetting) model.NotificationSettingJSON {
+	return model.NotificationSettingJSON{Enabled: mo.Some(setting.Enabled), Time: setting.Time}
 }
 
-// Tools are what the SettingsService offers Connectors: reading and changing
-// when the Calories Notifications are sent.
 func (s *SettingsService) Tools() []coremodel.Tool {
 	setting := `{"type":"object","properties":{` +
 		`"enabled":{"type":"boolean","description":"Whether it is sent."},` +
@@ -88,8 +86,7 @@ func (s *SettingsService) Tools() []coremodel.Tool {
 		InputSchema: json.RawMessage(`{"type":"object","properties":{}}`),
 		ReadOnly:    true,
 		Handle: func(ctx context.Context, _ json.RawMessage) (any, error) {
-			settings, err := s.savedOrDefault(ctx)
-			return toSettingsJSON(settings), err
+			return s.getSettingsTool(ctx).Get()
 		},
 	}, {
 		Name: "calories_save_settings",
@@ -97,39 +94,56 @@ func (s *SettingsService) Tools() []coremodel.Tool {
 			"one, only the fields given: such as noEntriesReminder {time: \"13:30\"} alone. Answers the settings.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"noEntriesReminder":` + setting +
 			`,"eveningSummary":` + setting + `,"weighInReminder":` + weekly + `}}`),
-		Handle: s.saveSettingsTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.saveSettingsTool(ctx, arguments).Get()
+		},
 	}}
 }
 
-// saveSettingsTool changes the Notification settings and fields given.
-func (s *SettingsService) saveSettingsTool(ctx context.Context, arguments json.RawMessage) (any, error) {
-	var args model.SettingsJSON
-	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, errors.New("noEntriesReminder and eveningSummary must each be {enabled, time}, and weighInReminder {enabled, weekday, time}")
+func (s *SettingsService) getSettingsTool(ctx context.Context) mo.Result[any] {
+	settings := s.savedOrDefault(ctx)
+	if settings.IsError() {
+		return mo.Err[any](settings.Error())
 	}
-	if args.NoEntriesReminder == nil && args.EveningSummary == nil && args.WeighInReminder == nil {
-		return nil, errors.New("give noEntriesReminder, eveningSummary, weighInReminder or several")
-	}
-	settings, err := s.savedOrDefault(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if settings.NoEntriesReminder, err = changed("noEntriesReminder", settings.NoEntriesReminder, args.NoEntriesReminder); err != nil {
-		return nil, err
-	}
-	if settings.EveningSummary, err = changed("eveningSummary", settings.EveningSummary, args.EveningSummary); err != nil {
-		return nil, err
-	}
-	if settings.WeighInReminder, err = changedWeekly(settings.WeighInReminder, args.WeighInReminder); err != nil {
-		return nil, err
-	}
-	if err := s.settings.Save(ctx, settings); err != nil {
-		return nil, err
-	}
-	return toSettingsJSON(settings), nil
+	return mo.Ok[any](toSettingsJSON(settings.MustGet()))
 }
 
-// weekdays are the weekdays by their API names, such as "monday".
+func (s *SettingsService) saveSettingsTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
+	var args model.SettingsJSON
+	if err := json.Unmarshal(arguments, &args); err != nil {
+		return mo.Err[any](errors.New("noEntriesReminder and eveningSummary must each be {enabled, time}, and weighInReminder {enabled, weekday, time}"))
+	}
+	if args.NoEntriesReminder.IsAbsent() && args.EveningSummary.IsAbsent() && args.WeighInReminder.IsAbsent() {
+		return mo.Err[any](errors.New("give noEntriesReminder, eveningSummary, weighInReminder or several"))
+	}
+	settingsRes := s.savedOrDefault(ctx)
+	if settingsRes.IsError() {
+		return mo.Err[any](settingsRes.Error())
+	}
+	settings := settingsRes.MustGet()
+	noEntriesReminder := changed("noEntriesReminder", settings.NoEntriesReminder, args.NoEntriesReminder)
+	if noEntriesReminder.IsError() {
+		return mo.Err[any](noEntriesReminder.Error())
+	}
+	eveningSummary := changed("eveningSummary", settings.EveningSummary, args.EveningSummary)
+	if eveningSummary.IsError() {
+		return mo.Err[any](eveningSummary.Error())
+	}
+	weighInReminder := changedWeekly(settings.WeighInReminder, args.WeighInReminder)
+	if weighInReminder.IsError() {
+		return mo.Err[any](weighInReminder.Error())
+	}
+	settings.NoEntriesReminder = noEntriesReminder.MustGet()
+	settings.EveningSummary = eveningSummary.MustGet()
+	settings.WeighInReminder = weighInReminder.MustGet()
+	saveRes := s.settings.Save(ctx, settings)
+	if saveRes.IsError() {
+		return mo.Err[any](saveRes.Error())
+	}
+	return mo.Ok[any](toSettingsJSON(settings))
+}
+
+// weekdays are by their API names, such as "monday".
 var weekdays = func() map[string]time.Weekday {
 	m := map[string]time.Weekday{}
 	for d := time.Sunday; d <= time.Saturday; d++ {
@@ -138,51 +152,47 @@ var weekdays = func() map[string]time.Weekday {
 	return m
 }()
 
-// changedWeekly is the Weigh-in reminder with the fields j gives, or
-// explains what's wrong with them. A nil j changes nothing.
-func changedWeekly(reminder model.WeighInReminder, j *model.WeighInReminderJSON) (model.WeighInReminder, error) {
-	if j == nil {
-		return reminder, nil
+// changedWeekly is reminder with the fields that were sent.
+func changedWeekly(reminder model.WeighInReminder, sent mo.Option[model.WeighInReminderJSON]) mo.Result[model.WeighInReminder] {
+	j, ok := sent.Get()
+	if !ok {
+		return mo.Ok(reminder)
 	}
-	if j.Enabled == nil && j.Weekday == "" && j.Time == "" {
-		return reminder, errors.New("weighInReminder must give enabled, weekday, time or several")
+	if j.Enabled.IsAbsent() && j.Weekday == "" && j.Time == "" {
+		return mo.Errf[model.WeighInReminder]("weighInReminder must give enabled, weekday, time or several")
 	}
-	if j.Enabled != nil {
-		reminder.Enabled = *j.Enabled
-	}
+	reminder.Enabled = j.Enabled.OrElse(reminder.Enabled)
 	if j.Weekday != "" {
 		weekday, ok := weekdays[j.Weekday]
 		if !ok {
-			return reminder, errors.New("weighInReminder.weekday must be a weekday such as monday")
+			return mo.Errf[model.WeighInReminder]("weighInReminder.weekday must be a weekday such as monday")
 		}
 		reminder.Weekday = weekday
 	}
 	if j.Time != "" {
 		if !coreutils.IsHalfHour(j.Time) {
-			return reminder, errors.New("weighInReminder.time must be HH:MM on the hour or half hour")
+			return mo.Errf[model.WeighInReminder]("weighInReminder.time must be HH:MM on the hour or half hour")
 		}
 		reminder.Time = j.Time
 	}
-	return reminder, nil
+	return mo.Ok(reminder)
 }
 
-// changed is setting with the fields j gives, or explains what's wrong with
-// them. A nil j changes nothing.
-func changed(field string, setting model.NotificationSetting, j *model.NotificationSettingJSON) (model.NotificationSetting, error) {
-	if j == nil {
-		return setting, nil
+// changed is setting with the fields that were sent.
+func changed(field string, setting model.NotificationSetting, sent mo.Option[model.NotificationSettingJSON]) mo.Result[model.NotificationSetting] {
+	j, ok := sent.Get()
+	if !ok {
+		return mo.Ok(setting)
 	}
-	if j.Enabled == nil && j.Time == "" {
-		return setting, errors.New(field + " must give enabled, time or both")
+	if j.Enabled.IsAbsent() && j.Time == "" {
+		return mo.Errf[model.NotificationSetting]("%s must give enabled, time or both", field)
 	}
-	if j.Enabled != nil {
-		setting.Enabled = *j.Enabled
-	}
+	setting.Enabled = j.Enabled.OrElse(setting.Enabled)
 	if j.Time != "" {
 		if !coreutils.IsHalfHour(j.Time) {
-			return setting, errors.New(field + ".time must be HH:MM on the hour or half hour")
+			return mo.Errf[model.NotificationSetting]("%s.time must be HH:MM on the hour or half hour", field)
 		}
 		setting.Time = j.Time
 	}
-	return setting, nil
+	return mo.Ok(setting)
 }

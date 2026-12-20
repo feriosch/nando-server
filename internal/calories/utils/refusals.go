@@ -1,7 +1,6 @@
 package utils
 
-// Refusal is a Tool call the Module turns down, saying why: the Tool shows
-// the Connector's model its Message, and changes nothing.
+// Refusal is a Tool call that is turned down and changes nothing. The Connector's model reads its Message.
 type Refusal struct {
 	Message string
 }

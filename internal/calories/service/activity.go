@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/samber/mo"
+
 	"github.com/feriosch/nando-server/internal/calories/model"
 	"github.com/feriosch/nando-server/internal/calories/utils"
 	coremodel "github.com/feriosch/nando-server/internal/core/model"
@@ -17,87 +19,73 @@ import (
 )
 
 const (
-	// healthSyncRoute is the route the Health Sync Shortcut calls with a Sync
-	// Key (ADR 0015).
-	healthSyncRoute = "POST /api/calories/health-sync"
-	// maxSteps is the most steps a Health Sync takes for a Day.
-	maxSteps = 200000
-	// maxWalkKm is the longest a Treadmill Walk may be.
-	maxWalkKm = 100
-	// strideFactor is a walking stride as a share of the Owner's height.
-	strideFactor = 0.415
-	// kcalPerKgKm estimates a walk's kcal from the Owner's weight and its km.
-	kcalPerKgKm = 0.5
+	healthSyncRoute = "POST /api/calories/health-sync" // called with a Sync Key (ADR 0015)
+	maxSteps        = 200000                           // in a Day
+	maxWalkKm       = 100
+	strideFactor    = 0.415 // a walking stride as a share of the Owner's height
+	kcalPerKgKm     = 0.5   // estimates a walk's kcal from the Owner's weight and its km
 )
 
-// ActivityService takes the Health Syncs the Owner's iPhone sends and the
-// Treadmill Walks the Calories Assistant logs, and answers what a Day's
-// Steps and Burned Calories come from.
+// ActivityService takes Health Syncs and Treadmill Walks, which Steps and Burned Calories come from.
 type ActivityService struct {
 	healthSyncs model.HealthSyncsRepository
 	walks       model.TreadmillWalksRepository
-	// weighIns give the Owner's weight, to estimate a walk's kcal.
-	weighIns model.WeighInsRepository
-	core     coremodel.CoreService
-	now      func() time.Time
+	weighIns    model.WeighInsRepository // the Owner's weight, to estimate a walk's kcal
+	core        coremodel.CoreService
+	now         func() time.Time
 }
 
-// NewActivity returns the ActivityService, with now as its clock.
 func NewActivity(healthSyncs model.HealthSyncsRepository, walks model.TreadmillWalksRepository,
 	weighIns model.WeighInsRepository, core coremodel.CoreService, now func() time.Time) *ActivityService {
 	return &ActivityService{healthSyncs: healthSyncs, walks: walks, weighIns: weighIns, core: core, now: now}
 }
 
-// Routes adds the Health Sync route to mux, under /api/calories/.
 func (s *ActivityService) Routes(mux *http.ServeMux) {
 	mux.HandleFunc(healthSyncRoute, s.healthSync)
 }
 
-// SyncKeyRoutes are the routes a Sync Key may call: the Health Sync's.
+// SyncKeyRoutes are the routes a Sync Key may call.
 func (s *ActivityService) SyncKeyRoutes() []string {
 	return []string{healthSyncRoute}
 }
 
-// dayActivity returns what day's Steps and Burned Calories come from.
-func (s *ActivityService) dayActivity(ctx context.Context, day coremodel.Day) (model.DayActivity, error) {
-	byDay, err := s.activityBetween(ctx, day, day)
-	return byDay[day], err
+func (s *ActivityService) dayActivity(ctx context.Context, day coremodel.Day) mo.Result[model.DayActivity] {
+	byDay := s.activityBetween(ctx, day, day)
+	if byDay.IsError() {
+		return mo.Err[model.DayActivity](byDay.Error())
+	}
+	return mo.Ok(byDay.MustGet()[day])
 }
 
-// activityBetween returns what the Steps and Burned Calories of each Day from
-// from to to come from. A Day with neither a Health Sync nor a walk is left
-// out.
-func (s *ActivityService) activityBetween(ctx context.Context, from, to coremodel.Day) (map[coremodel.Day]model.DayActivity, error) {
-	syncs, err := s.healthSyncs.ListBetween(ctx, from, to)
-	if err != nil {
-		return nil, err
+// activityBetween includes both Days, and leaves out those with nothing synced or logged.
+func (s *ActivityService) activityBetween(ctx context.Context, from, to coremodel.Day) mo.Result[map[coremodel.Day]model.DayActivity] {
+	syncs := s.healthSyncs.ListBetween(ctx, from, to)
+	if syncs.IsError() {
+		return mo.Err[map[coremodel.Day]model.DayActivity](syncs.Error())
 	}
-	walks, err := s.walks.ListBetween(ctx, from, to)
-	if err != nil {
-		return nil, err
+	walks := s.walks.ListBetween(ctx, from, to)
+	if walks.IsError() {
+		return mo.Err[map[coremodel.Day]model.DayActivity](walks.Error())
 	}
 	byDay := map[coremodel.Day]model.DayActivity{}
-	for _, sync := range syncs {
+	for _, sync := range syncs.MustGet() {
 		a := byDay[sync.Day]
-		a.HealthSync = &sync
+		a.HealthSync = mo.Some(sync)
 		byDay[sync.Day] = a
 	}
-	for _, walk := range walks {
+	for _, walk := range walks.MustGet() {
 		a := byDay[walk.Day]
 		a.Walks = append(a.Walks, walk)
 		byDay[walk.Day] = a
 	}
-	return byDay, nil
+	return mo.Ok(byDay)
 }
 
-// healthSync takes the Days the Health Sync Shortcut sends, each replacing
-// that Day's last Health Sync. Only today and yesterday are taken, and other
-// Days left out; if any Day is malformed, none is taken.
+// healthSync takes no Day if any is malformed.
 func (s *ActivityService) healthSync(w http.ResponseWriter, r *http.Request) {
 	var req model.HealthSyncRequestJSON
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		// Health's sums are often fractional: say so, rather than blame the
-		// body's shape.
+		// Health's sums are often fractional: say so, rather than blame the body's shape.
 		var typeErr *json.UnmarshalTypeError
 		if errors.As(err, &typeErr) && strings.HasPrefix(typeErr.Value, "number ") {
 			http.Error(w, "steps and activeKcal must be whole numbers: round them in the Shortcut", http.StatusBadRequest)
@@ -111,60 +99,58 @@ func (s *ActivityService) healthSync(w http.ResponseWriter, r *http.Request) {
 		coreutils.ServerError(w, err)
 		return
 	}
-	syncs, err := s.checkHealthSync(req, today)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	syncsRes := s.checkHealthSync(req, today)
+	if syncsRes.IsError() {
+		http.Error(w, syncsRes.Error().Error(), http.StatusBadRequest)
 		return
 	}
-	for _, sync := range syncs {
-		if err := s.healthSyncs.Save(r.Context(), sync); err != nil {
-			coreutils.ServerError(w, err)
+	for _, sync := range syncsRes.MustGet() {
+		saveRes := s.healthSyncs.Save(r.Context(), sync)
+		if saveRes.IsError() {
+			coreutils.ServerError(w, saveRes.Error())
 			return
 		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// checkHealthSync returns the Health Syncs req sends, or explains what is
-// wrong with it.
-func (s *ActivityService) checkHealthSync(req model.HealthSyncRequestJSON, today coremodel.Day) ([]model.HealthSync, error) {
+func (s *ActivityService) checkHealthSync(req model.HealthSyncRequestJSON, today coremodel.Day) mo.Result[[]model.HealthSync] {
 	if len(req.Days) == 0 {
-		return nil, errors.New("days must have at least one Day")
+		return mo.Errf[[]model.HealthSync]("days must have at least one Day")
 	}
 	now := s.now()
 	var syncs []model.HealthSync
 	for _, d := range req.Days {
 		day, err := coremodel.ParseDay(d.Day)
 		if err != nil {
-			return nil, fmt.Errorf("each day must be YYYY-MM-DD, not %q", d.Day)
+			return mo.Errf[[]model.HealthSync]("each day must be YYYY-MM-DD, not %q", d.Day)
 		}
-		if d.Steps == nil || *d.Steps < 0 || *d.Steps > maxSteps {
-			return nil, fmt.Errorf("steps must be a whole number from 0 to %d", maxSteps)
+		steps, ok := d.Steps.Get()
+		if !ok || steps < 0 || steps > maxSteps {
+			return mo.Errf[[]model.HealthSync]("steps must be a whole number from 0 to %d", maxSteps)
 		}
-		if _, err := utils.CheckKcal("activeKcal", d.ActiveKcal); err != nil {
-			return nil, err
+		activeKcal := utils.CheckKcal("activeKcal", d.ActiveKcal)
+		if activeKcal.IsError() {
+			return mo.Err[[]model.HealthSync](activeKcal.Error())
 		}
-		// The iPhone's Days may not be the Owner Time Zone's while the Owner
-		// travels (ADR 0015): a Day other than today or yesterday is left
-		// out, so the others still land.
+		// While the Owner travels, the iPhone's Days may not be Nando's (ADR 0015): the others still land.
 		if day != today && day != today.AddDays(-1) {
 			continue
 		}
-		syncs = append(syncs, model.HealthSync{Day: day, Steps: *d.Steps, ActiveKcal: *d.ActiveKcal, SyncedAt: now})
+		syncs = append(syncs, model.HealthSync{Day: day, Steps: steps, ActiveKcal: activeKcal.MustGet(), SyncedAt: now})
 	}
-	return syncs, nil
+	return mo.Ok(syncs)
 }
 
-// toActivityJSON is a, as the Day view shows it.
 func toActivityJSON(a model.DayActivity) model.ActivityJSON {
 	view := model.ActivityJSON{Walks: make([]model.TreadmillWalkJSON, len(a.Walks))}
-	if a.HealthSync != nil {
-		view.HealthSync = &model.HealthSyncJSON{
-			Steps:      a.HealthSync.Steps,
-			ActiveKcal: a.HealthSync.ActiveKcal,
-			SyncedAt:   utcString(a.HealthSync.SyncedAt),
-			Corrected:  a.HealthSync.Corrected,
-		}
+	if sync, ok := a.HealthSync.Get(); ok {
+		view.HealthSync = mo.Some(model.HealthSyncJSON{
+			Steps:      sync.Steps,
+			ActiveKcal: sync.ActiveKcal,
+			SyncedAt:   utcString(sync.SyncedAt),
+			Corrected:  sync.Corrected,
+		})
 	}
 	for i, walk := range a.Walks {
 		view.Walks[i] = toWalkJSON(walk)
@@ -184,57 +170,56 @@ func toWalkJSON(walk model.TreadmillWalk) model.TreadmillWalkJSON {
 	}
 }
 
-// toActivityTotalsJSON is a's Steps and Burned Calories.
 func toActivityTotalsJSON(a model.DayActivity) model.ActivityTotalsJSON {
 	return model.ActivityTotalsJSON{Steps: a.Steps(), BurnedCalories: a.BurnedCalories()}
 }
 
-// utcString writes t in UTC, as the API writes every moment.
 func utcString(t time.Time) string {
 	return t.UTC().Format("2006-01-02T15:04:05Z")
 }
 
-// walkSteps is how many steps km takes at heightCm, at a stride of 0.415 of
-// the height. It is nil without a height.
-func walkSteps(km float64, heightCm int) *int {
+// walkSteps is None without a height.
+func walkSteps(km float64, heightCm int) mo.Option[int] {
 	if heightCm <= 0 {
-		return nil
+		return mo.None[int]()
 	}
-	steps := int(math.Round(km * 100000 / (strideFactor * float64(heightCm))))
-	return &steps
+	return mo.Some(int(math.Round(km * 100000 / (strideFactor * float64(heightCm)))))
 }
 
-// checkKm rounds km to 2 decimals and checks it is more than 0 and at most
-// 100.
-func checkKm(km *float64) (float64, error) {
-	if km == nil || *km <= 0 || *km > maxWalkKm {
-		return 0, utils.Invalid(fmt.Sprintf("km must be more than 0 and at most %d", maxWalkKm))
+// checkKm also rounds km to 2 decimals.
+func checkKm(km mo.Option[float64]) mo.Result[float64] {
+	value, ok := km.Get()
+	if !ok || value <= 0 || value > maxWalkKm {
+		return mo.Err[float64](utils.Invalid(fmt.Sprintf("km must be more than 0 and at most %d", maxWalkKm)))
 	}
-	return math.Round(*km*100) / 100, nil
+	return mo.Ok(math.Round(value*100) / 100)
 }
 
-// walkKcal is kcal if it was sent, as read off the treadmill's screen, or
-// else an estimate from km and the latest Weigh-in, which it says it is. With
-// neither, it refuses, asking for the screen's kcal.
-func (s *ActivityService) walkKcal(ctx context.Context, km float64, kcal *int) (int, bool, error) {
-	if kcal != nil {
-		checked, err := utils.CheckKcal("kcal", kcal)
-		if err != nil {
-			return 0, false, utils.Invalid(err.Error())
+type burnedKcal struct {
+	kcal      int
+	estimated bool // not read off the treadmill's screen
+}
+
+// walkKcal is kcal if it was sent, or else an estimate from km and the latest Weigh-in. With neither, it refuses.
+func (s *ActivityService) walkKcal(ctx context.Context, km float64, kcal mo.Option[int]) mo.Result[burnedKcal] {
+	if kcal.IsPresent() {
+		checked := utils.CheckKcal("kcal", kcal)
+		if checked.IsError() {
+			return mo.Err[burnedKcal](utils.Invalid(checked.Error().Error()))
 		}
-		return checked, false, nil
+		return mo.Ok(burnedKcal{kcal: checked.MustGet()})
 	}
-	latest, err := s.weighIns.FindLatest(ctx)
-	if errors.Is(err, coreutils.ErrNotFound) {
-		return 0, false, utils.Invalid("there's no Weigh-in to estimate this walk's kcal from: ask the Owner for the kcal on the treadmill's screen")
+	latest := s.weighIns.FindLatest(ctx)
+	if latest.IsError() {
+		if errors.Is(latest.Error(), coreutils.ErrNotFound) {
+			return mo.Err[burnedKcal](utils.Invalid("there's no Weigh-in to estimate this walk's kcal from: ask the Owner for the kcal on the treadmill's screen"))
+		}
+		return mo.Err[burnedKcal](latest.Error())
 	}
-	if err != nil {
-		return 0, false, err
-	}
-	return int(math.Round(kcalPerKgKm * latest.Kg * km)), true, nil
+	return mo.Ok(burnedKcal{kcal: int(math.Round(kcalPerKgKm * latest.MustGet().Kg * km)), estimated: true})
 }
 
-// checkEditable refuses unless day is in the Editable Window.
+// checkEditable refuses a day outside the Editable Window.
 func (s *ActivityService) checkEditable(ctx context.Context, day coremodel.Day) error {
 	today, err := s.core.Today(ctx)
 	if err != nil {
@@ -246,29 +231,25 @@ func (s *ActivityService) checkEditable(ctx context.Context, day coremodel.Day) 
 	return nil
 }
 
-// walkChangedJSON is what a Tool that changed a Treadmill Walk answers: the
-// walk, and its Day's Steps and Burned Calories now.
+// walkChangedJSON has the Day's totals with the change.
 type walkChangedJSON struct {
 	Walk model.TreadmillWalkJSON `json:"walk"`
 	Day  dayActivityJSON         `json:"day"`
 }
 
-// dayActivityJSON is a Day's Steps and Burned Calories.
 type dayActivityJSON struct {
 	Day coremodel.Day `json:"day"`
 	model.ActivityTotalsJSON
 }
 
-// dayTotals answers day's Steps and Burned Calories now.
-func (s *ActivityService) dayTotals(ctx context.Context, day coremodel.Day) (dayActivityJSON, error) {
-	activity, err := s.dayActivity(ctx, day)
-	if err != nil {
-		return dayActivityJSON{}, err
+func (s *ActivityService) dayTotals(ctx context.Context, day coremodel.Day) mo.Result[dayActivityJSON] {
+	activity := s.dayActivity(ctx, day)
+	if activity.IsError() {
+		return mo.Err[dayActivityJSON](activity.Error())
 	}
-	return dayActivityJSON{Day: day, ActivityTotalsJSON: toActivityTotalsJSON(activity)}, nil
+	return mo.Ok(dayActivityJSON{Day: day, ActivityTotalsJSON: toActivityTotalsJSON(activity.MustGet())})
 }
 
-// Tools are what the ActivityService offers Connectors.
 func (s *ActivityService) Tools() []coremodel.Tool {
 	return []coremodel.Tool{{
 		Name: "calories_log_walk",
@@ -281,7 +262,9 @@ func (s *ActivityService) Tools() []coremodel.Tool {
 			`"km":{"type":"number","description":"How far, more than 0 and at most 100."},` +
 			`"kcal":{"type":"integer","description":"The kcal on the treadmill's screen; leave out to estimate."}},` +
 			`"required":["km"]}`),
-		Handle: s.logWalkTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.logWalkTool(ctx, arguments).Get()
+		},
 	}, {
 		Name: "calories_update_walk",
 		Description: "Corrects a Treadmill Walk: only the values sent change. A new km gives it new Steps from the Owner's height, " +
@@ -292,14 +275,18 @@ func (s *ActivityService) Tools() []coremodel.Tool {
 			`"km":{"type":"number","description":"More than 0 and at most 100."},` +
 			`"kcal":{"type":"integer","description":"The kcal on the treadmill's screen."}},` +
 			`"required":["id"]}`),
-		Handle: s.updateWalkTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.updateWalkTool(ctx, arguments).Get()
+		},
 	}, {
 		Name: "calories_delete_walk",
 		Description: "Deletes a Treadmill Walk logged by mistake. It can't be undone. " +
 			"Its Day must be in the Editable Window, today and the 7 Days before it. Answers its Day's Steps and Burned Calories without it.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}`),
 		Destructive: true,
-		Handle:      s.deleteWalkTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.deleteWalkTool(ctx, arguments).Get()
+		},
 	}, {
 		Name: "calories_correct_health_sync",
 		Description: "Sets a Day's Health Sync to the steps and active kcal the Owner gives from the Health app, for a Day whose last " +
@@ -311,159 +298,183 @@ func (s *ActivityService) Tools() []coremodel.Tool {
 			`"steps":{"type":"integer","description":"The Day's steps in the Health app, 0 to 200000."},` +
 			`"activeKcal":{"type":"integer","description":"The Day's active kcal (Active Energy, the Move ring) in the Health app, 0 to 10000."}},` +
 			`"required":["steps","activeKcal"]}`),
-		Handle: s.correctHealthSyncTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.correctHealthSyncTool(ctx, arguments).Get()
+		},
 	}}
 }
 
-// editableWalk returns the walk with id if its Day is in the Editable
-// Window, or refuses.
-func (s *ActivityService) editableWalk(ctx context.Context, id string) (model.TreadmillWalk, error) {
-	walk, err := s.walks.Find(ctx, id)
-	if errors.Is(err, coreutils.ErrNotFound) {
-		return walk, utils.Refusal{Message: "there's no such Treadmill Walk"}
-	} else if err != nil {
-		return walk, err
+// editableWalk refuses a walk on a Day outside the Editable Window.
+func (s *ActivityService) editableWalk(ctx context.Context, id string) mo.Result[model.TreadmillWalk] {
+	walkRes := s.walks.Find(ctx, id)
+	if walkRes.IsError() {
+		if errors.Is(walkRes.Error(), coreutils.ErrNotFound) {
+			return mo.Err[model.TreadmillWalk](utils.Refusal{Message: "there's no such Treadmill Walk"})
+		}
+		return mo.Err[model.TreadmillWalk](walkRes.Error())
 	}
-	return walk, s.checkEditable(ctx, walk.Day)
+	walk := walkRes.MustGet()
+	if err := s.checkEditable(ctx, walk.Day); err != nil {
+		return mo.Err[model.TreadmillWalk](err)
+	}
+	return mo.Ok(walk)
 }
 
-func (s *ActivityService) updateWalkTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *ActivityService) updateWalkTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
-		ID   string   `json:"id"`
-		Km   *float64 `json:"km"`
-		Kcal *int     `json:"kcal"`
+		ID   string             `json:"id"`
+		Km   mo.Option[float64] `json:"km"`
+		Kcal mo.Option[int]     `json:"kcal"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	walk, err := s.editableWalk(ctx, args.ID)
-	if err != nil {
-		return nil, err
+	walkRes := s.editableWalk(ctx, args.ID)
+	if walkRes.IsError() {
+		return mo.Err[any](walkRes.Error())
 	}
-	if args.Km != nil {
-		if walk.Km, err = checkKm(args.Km); err != nil {
-			return nil, err
+	walk := walkRes.MustGet()
+	if args.Km.IsPresent() {
+		km := checkKm(args.Km)
+		if km.IsError() {
+			return mo.Err[any](km.Error())
 		}
 		heightCm, err := s.core.HeightCm(ctx)
 		if err != nil {
-			return nil, err
+			return mo.Err[any](err)
 		}
-		walk.Steps = walkSteps(walk.Km, heightCm)
+		walk.Km, walk.Steps = km.MustGet(), walkSteps(km.MustGet(), heightCm)
 	}
-	if args.Kcal != nil || (args.Km != nil && walk.KcalEstimated) {
-		if walk.Kcal, walk.KcalEstimated, err = s.walkKcal(ctx, walk.Km, args.Kcal); err != nil {
-			return nil, err
+	if args.Kcal.IsPresent() || (args.Km.IsPresent() && walk.KcalEstimated) {
+		burned := s.walkKcal(ctx, walk.Km, args.Kcal)
+		if burned.IsError() {
+			return mo.Err[any](burned.Error())
 		}
+		walk.Kcal, walk.KcalEstimated = burned.MustGet().kcal, burned.MustGet().estimated
 	}
-	if err := s.walks.Update(ctx, walk); err != nil {
-		return nil, err
+	updateRes := s.walks.Update(ctx, walk)
+	if updateRes.IsError() {
+		return mo.Err[any](updateRes.Error())
 	}
-	return s.walkChanged(ctx, walk)
+	return mo.TupleToResult[any](s.walkChanged(ctx, walk).Get())
 }
 
-func (s *ActivityService) deleteWalkTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *ActivityService) deleteWalkTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
 		ID string `json:"id"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	walk, err := s.editableWalk(ctx, args.ID)
-	if err != nil {
-		return nil, err
+	walkRes := s.editableWalk(ctx, args.ID)
+	if walkRes.IsError() {
+		return mo.Err[any](walkRes.Error())
 	}
-	if err := s.walks.Delete(ctx, walk.ID); err != nil {
-		return nil, err
+	walk := walkRes.MustGet()
+	deletion := s.walks.Delete(ctx, walk.ID)
+	if deletion.IsError() {
+		return mo.Err[any](deletion.Error())
 	}
-	totals, err := s.dayTotals(ctx, walk.Day)
-	if err != nil {
-		return nil, err
+	totals := s.dayTotals(ctx, walk.Day)
+	if totals.IsError() {
+		return mo.Err[any](totals.Error())
 	}
-	return struct {
+	return mo.Ok[any](struct {
 		Day dayActivityJSON `json:"day"`
-	}{totals}, nil
+	}{totals.MustGet()})
 }
 
-func (s *ActivityService) logWalkTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *ActivityService) logWalkTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
-		Day  string   `json:"day"`
-		Km   *float64 `json:"km"`
-		Kcal *int     `json:"kcal"`
+		Day  string             `json:"day"`
+		Km   mo.Option[float64] `json:"km"`
+		Kcal mo.Option[int]     `json:"kcal"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	day, err := toolDay(ctx, s.core, args.Day)
-	if err != nil {
-		return nil, err
+	dayRes := toolDay(ctx, s.core, args.Day)
+	if dayRes.IsError() {
+		return mo.Err[any](dayRes.Error())
 	}
+	day := dayRes.MustGet()
 	if err := s.checkEditable(ctx, day); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	km, err := checkKm(args.Km)
-	if err != nil {
-		return nil, err
+	kmRes := checkKm(args.Km)
+	if kmRes.IsError() {
+		return mo.Err[any](kmRes.Error())
 	}
-	kcal, estimated, err := s.walkKcal(ctx, km, args.Kcal)
-	if err != nil {
-		return nil, err
+	km := kmRes.MustGet()
+	burnedRes := s.walkKcal(ctx, km, args.Kcal)
+	if burnedRes.IsError() {
+		return mo.Err[any](burnedRes.Error())
 	}
+	burned := burnedRes.MustGet()
 	heightCm, err := s.core.HeightCm(ctx)
 	if err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	walk := model.TreadmillWalk{Day: day, Km: km, Steps: walkSteps(km, heightCm), Kcal: kcal, KcalEstimated: estimated, LoggedAt: s.now()}
-	if walk.ID, err = s.walks.Insert(ctx, walk); err != nil {
-		return nil, err
+	walk := model.TreadmillWalk{
+		Day: day, Km: km, Steps: walkSteps(km, heightCm),
+		Kcal: burned.kcal, KcalEstimated: burned.estimated, LoggedAt: s.now(),
 	}
-	return s.walkChanged(ctx, walk)
+	insertion := s.walks.Insert(ctx, walk)
+	if insertion.IsError() {
+		return mo.Err[any](insertion.Error())
+	}
+	walk.ID = insertion.MustGet()
+	return mo.TupleToResult[any](s.walkChanged(ctx, walk).Get())
 }
 
-// walkChanged answers walk, and its Day's Steps and Burned Calories now.
-func (s *ActivityService) walkChanged(ctx context.Context, walk model.TreadmillWalk) (walkChangedJSON, error) {
-	totals, err := s.dayTotals(ctx, walk.Day)
-	if err != nil {
-		return walkChangedJSON{}, err
+func (s *ActivityService) walkChanged(ctx context.Context, walk model.TreadmillWalk) mo.Result[walkChangedJSON] {
+	totals := s.dayTotals(ctx, walk.Day)
+	if totals.IsError() {
+		return mo.Err[walkChangedJSON](totals.Error())
 	}
-	return walkChangedJSON{Walk: toWalkJSON(walk), Day: totals}, nil
+	return mo.Ok(walkChangedJSON{Walk: toWalkJSON(walk), Day: totals.MustGet()})
 }
 
-func (s *ActivityService) correctHealthSyncTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *ActivityService) correctHealthSyncTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
-		Day        string `json:"day"`
-		Steps      *int   `json:"steps"`
-		ActiveKcal *int   `json:"activeKcal"`
+		Day        string         `json:"day"`
+		Steps      mo.Option[int] `json:"steps"`
+		ActiveKcal mo.Option[int] `json:"activeKcal"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
 		var typeErr *json.UnmarshalTypeError
 		if errors.As(err, &typeErr) {
-			return nil, utils.Invalid("steps and activeKcal must be whole numbers, and day YYYY-MM-DD")
+			return mo.Err[any](utils.Invalid("steps and activeKcal must be whole numbers, and day YYYY-MM-DD"))
 		}
-		return nil, err
+		return mo.Err[any](err)
 	}
-	day, err := toolDay(ctx, s.core, args.Day)
-	if err != nil {
-		return nil, err
+	dayRes := toolDay(ctx, s.core, args.Day)
+	if dayRes.IsError() {
+		return mo.Err[any](dayRes.Error())
 	}
+	day := dayRes.MustGet()
 	if err := s.checkEditable(ctx, day); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	if args.Steps == nil || *args.Steps < 0 || *args.Steps > maxSteps {
-		return nil, utils.Invalid(fmt.Sprintf("steps must be a whole number from 0 to %d", maxSteps))
+	steps, ok := args.Steps.Get()
+	if !ok || steps < 0 || steps > maxSteps {
+		return mo.Err[any](utils.Invalid(fmt.Sprintf("steps must be a whole number from 0 to %d", maxSteps)))
 	}
-	activeKcal, err := utils.CheckKcal("activeKcal", args.ActiveKcal)
-	if err != nil {
-		return nil, utils.Invalid(err.Error())
+	activeKcal := utils.CheckKcal("activeKcal", args.ActiveKcal)
+	if activeKcal.IsError() {
+		return mo.Err[any](utils.Invalid(activeKcal.Error().Error()))
 	}
-	sync := model.HealthSync{Day: day, Steps: *args.Steps, ActiveKcal: activeKcal, SyncedAt: s.now(), Corrected: true}
-	if err := s.healthSyncs.Save(ctx, sync); err != nil {
-		return nil, err
+	saveRes := s.healthSyncs.Save(ctx, model.HealthSync{
+		Day: day, Steps: steps, ActiveKcal: activeKcal.MustGet(), SyncedAt: s.now(), Corrected: true,
+	})
+	if saveRes.IsError() {
+		return mo.Err[any](saveRes.Error())
 	}
-	totals, err := s.dayTotals(ctx, day)
-	if err != nil {
-		return nil, err
+	totals := s.dayTotals(ctx, day)
+	if totals.IsError() {
+		return mo.Err[any](totals.Error())
 	}
-	return struct {
+	return mo.Ok[any](struct {
 		Day dayActivityJSON `json:"day"`
-	}{totals}, nil
+	}{totals.MustGet()})
 }
