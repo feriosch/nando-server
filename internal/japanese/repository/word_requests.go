@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/samber/mo"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -14,24 +15,20 @@ import (
 	"github.com/feriosch/nando-server/internal/japanese/model"
 )
 
-// NewWordRequests returns the WordRequestsRepository over the word_requests
-// collection in db, first creating any indexes it lacks.
-func NewWordRequests(ctx context.Context, db *mongo.Database) (model.WordRequestsRepository, error) {
+func NewWordRequests(ctx context.Context, db *mongo.Database) mo.Result[model.WordRequestsRepository] {
 	collection := db.Collection("word_requests")
-	// At most one open Word Request asks for the same thing.
 	_, err := collection.Indexes().CreateOne(ctx, mongo.IndexModel{
 		Keys: bson.D{{Key: "key", Value: 1}},
 		Options: options.Index().SetUnique(true).SetName("one_open_per_key").
 			SetPartialFilterExpression(bson.D{{Key: "state", Value: bson.D{{Key: "$in", Value: model.OpenStates}}}}),
 	})
 	if err != nil {
-		return nil, err
+		return mo.Err[model.WordRequestsRepository](err)
 	}
-	return wordRequests{collection: collection}, nil
+	return mo.Ok[model.WordRequestsRepository](wordRequests{collection: collection})
 }
 
-// askKey is what a Word Request asks for: the text to add, or the Word to
-// improve, whose spelling may change while it is open.
+// askKey names the Word to improve by its id, as its spelling may change while the Word Request is open.
 func askKey(request model.WordRequest) string {
 	if request.Kind == model.ImproveWord {
 		return string(model.ImproveWord) + ":" + request.WordID
@@ -39,15 +36,13 @@ func askKey(request model.WordRequest) string {
 	return string(request.Kind) + ":" + request.Text
 }
 
-// wordRequests is the word_requests collection.
 type wordRequests struct {
 	collection *mongo.Collection
 }
 
-// wordRequestDocument is a Word Request as it is stored.
 type wordRequestDocument struct {
 	ID bson.ObjectID `bson:"_id"`
-	// Key is what it asks for (askKey), unique among open Word Requests.
+	// Key is askKey's, unique among open Word Requests.
 	Key         string   `bson:"key"`
 	Text        string   `bson:"text"`
 	Kind        string   `bson:"kind"`
@@ -60,13 +55,12 @@ type wordRequestDocument struct {
 	Suggestions []string `bson:"suggestions,omitempty"`
 	Question    string   `bson:"question,omitempty"`
 	Choices     []string `bson:"choices,omitempty"`
-	// Decks and ShownDecks keep the field names from when only Leeches
-	// could be named.
-	Decks       []string   `bson:"leeches,omitempty"`
-	ShownDecks  []string   `bson:"shownLeeches,omitempty"`
-	CreatedAt   time.Time  `bson:"createdAt"`
-	UpdatedAt   time.Time  `bson:"updatedAt"`
-	DismissedAt *time.Time `bson:"dismissedAt,omitempty"`
+	// Decks and ShownDecks keep their names from when only Leeches could be named.
+	Decks       []string             `bson:"leeches,omitempty"`
+	ShownDecks  []string             `bson:"shownLeeches,omitempty"`
+	CreatedAt   time.Time            `bson:"createdAt"`
+	UpdatedAt   time.Time            `bson:"updatedAt"`
+	DismissedAt mo.Option[time.Time] `bson:"dismissedAt,omitempty"`
 }
 
 func (d wordRequestDocument) wordRequest() model.WordRequest {
@@ -90,7 +84,7 @@ func (d wordRequestDocument) wordRequest() model.WordRequest {
 	}
 }
 
-func (r wordRequests) InsertUnlessOpen(ctx context.Context, request model.WordRequest) (model.WordRequest, bool, error) {
+func (r wordRequests) InsertUnlessOpen(ctx context.Context, request model.WordRequest) mo.Result[model.StoredWordRequest] {
 	key := askKey(request)
 	id := bson.NewObjectID()
 	_, err := r.collection.InsertOne(ctx, wordRequestDocument{
@@ -107,10 +101,10 @@ func (r wordRequests) InsertUnlessOpen(ctx context.Context, request model.WordRe
 	})
 	if err == nil {
 		request.ID = id.Hex()
-		return request, true, nil
+		return mo.Ok(model.StoredWordRequest{Request: request, Created: true})
 	}
 	if !mongo.IsDuplicateKeyError(err) {
-		return model.WordRequest{}, false, err
+		return mo.Err[model.StoredWordRequest](err)
 	}
 	var open wordRequestDocument
 	err = r.collection.FindOne(ctx, bson.D{
@@ -118,14 +112,13 @@ func (r wordRequests) InsertUnlessOpen(ctx context.Context, request model.WordRe
 		{Key: "state", Value: bson.D{{Key: "$in", Value: model.OpenStates}}},
 	}).Decode(&open)
 	if err != nil {
-		// It finished between the insert and this read: rare enough to
-		// let the Owner tap again.
-		return model.WordRequest{}, false, err
+		// It finished between the insert and this read: rare enough to let the Owner tap again.
+		return mo.Err[model.StoredWordRequest](err)
 	}
-	return open.wordRequest(), false, nil
+	return mo.Ok(model.StoredWordRequest{Request: open.wordRequest()})
 }
 
-func (r wordRequests) GetListed(ctx context.Context, finishedAfter time.Time) ([]model.WordRequest, error) {
+func (r wordRequests) GetListed(ctx context.Context, finishedAfter time.Time) mo.Result[[]model.WordRequest] {
 	filter := bson.D{
 		{Key: "dismissedAt", Value: bson.D{{Key: "$exists", Value: false}}},
 		{Key: "$or", Value: bson.A{
@@ -136,69 +129,69 @@ func (r wordRequests) GetListed(ctx context.Context, finishedAfter time.Time) ([
 	}
 	cursor, err := r.collection.Find(ctx, filter, options.Find().SetSort(bson.D{{Key: "createdAt", Value: -1}, {Key: "_id", Value: -1}}))
 	if err != nil {
-		return nil, err
+		return mo.Err[[]model.WordRequest](err)
 	}
 	var docs []wordRequestDocument
 	if err := cursor.All(ctx, &docs); err != nil {
-		return nil, err
+		return mo.Err[[]model.WordRequest](err)
 	}
 	requests := make([]model.WordRequest, len(docs))
 	for i, d := range docs {
 		requests[i] = d.wordRequest()
 	}
-	return requests, nil
+	return mo.Ok(requests)
 }
 
-func (r wordRequests) GetOpenImprove(ctx context.Context, wordID string) (model.WordRequest, error) {
+func (r wordRequests) GetOpenImprove(ctx context.Context, wordID string) mo.Result[model.WordRequest] {
 	var doc wordRequestDocument
 	err := r.collection.FindOne(ctx, bson.D{
 		{Key: "key", Value: askKey(model.WordRequest{Kind: model.ImproveWord, WordID: wordID})},
 		{Key: "state", Value: bson.D{{Key: "$in", Value: model.OpenStates}}},
 	}).Decode(&doc)
 	if errors.Is(err, mongo.ErrNoDocuments) {
-		return model.WordRequest{}, coreutils.ErrNotFound
+		return mo.Err[model.WordRequest](coreutils.ErrNotFound)
 	}
 	if err != nil {
-		return model.WordRequest{}, err
+		return mo.Err[model.WordRequest](err)
 	}
-	return doc.wordRequest(), nil
+	return mo.Ok(doc.wordRequest())
 }
 
-func (r wordRequests) Update(ctx context.Context, id string, from []model.WordRequestState, changes model.WordRequestChanges) (model.WordRequest, error) {
+func (r wordRequests) Update(ctx context.Context, id string, from []model.WordRequestState, changes model.WordRequestChanges) mo.Result[model.WordRequest] {
 	oid, err := bson.ObjectIDFromHex(id)
 	if err != nil {
-		return model.WordRequest{}, coreutils.ErrNotFound
+		return mo.Err[model.WordRequest](coreutils.ErrNotFound)
 	}
 	set := bson.D{{Key: "updatedAt", Value: changes.UpdatedAt}}
-	if changes.State != nil {
-		set = append(set, bson.E{Key: "state", Value: string(*changes.State)})
+	if state, ok := changes.State.Get(); ok {
+		set = append(set, bson.E{Key: "state", Value: string(state)})
 	}
-	if changes.Answer != nil {
-		set = append(set, bson.E{Key: "answer", Value: *changes.Answer})
+	if answer, ok := changes.Answer.Get(); ok {
+		set = append(set, bson.E{Key: "answer", Value: answer})
 	}
-	if changes.Attempts != nil {
-		set = append(set, bson.E{Key: "attempts", Value: *changes.Attempts})
+	if attempts, ok := changes.Attempts.Get(); ok {
+		set = append(set, bson.E{Key: "attempts", Value: attempts})
 	}
-	if changes.WordID != nil {
-		set = append(set, bson.E{Key: "wordId", Value: *changes.WordID})
+	if wordID, ok := changes.WordID.Get(); ok {
+		set = append(set, bson.E{Key: "wordId", Value: wordID})
 	}
-	if changes.Summary != nil {
-		set = append(set, bson.E{Key: "summary", Value: *changes.Summary})
+	if summary, ok := changes.Summary.Get(); ok {
+		set = append(set, bson.E{Key: "summary", Value: summary})
 	}
-	if changes.Suggestions != nil {
-		set = append(set, bson.E{Key: "suggestions", Value: *changes.Suggestions})
+	if suggestions, ok := changes.Suggestions.Get(); ok {
+		set = append(set, bson.E{Key: "suggestions", Value: suggestions})
 	}
-	if changes.Question != nil {
-		set = append(set, bson.E{Key: "question", Value: *changes.Question})
+	if question, ok := changes.Question.Get(); ok {
+		set = append(set, bson.E{Key: "question", Value: question})
 	}
-	if changes.Choices != nil {
-		set = append(set, bson.E{Key: "choices", Value: *changes.Choices})
+	if choices, ok := changes.Choices.Get(); ok {
+		set = append(set, bson.E{Key: "choices", Value: choices})
 	}
-	if changes.DismissedAt != nil {
-		set = append(set, bson.E{Key: "dismissedAt", Value: *changes.DismissedAt})
+	if dismissedAt, ok := changes.DismissedAt.Get(); ok {
+		set = append(set, bson.E{Key: "dismissedAt", Value: dismissedAt})
 	}
-	if changes.Decks != nil {
-		set = append(set, bson.E{Key: "leeches", Value: fromDecks(*changes.Decks)})
+	if decks, ok := changes.Decks.Get(); ok {
+		set = append(set, bson.E{Key: "leeches", Value: fromDecks(decks)})
 	}
 	var doc wordRequestDocument
 	err = r.collection.FindOneAndUpdate(ctx,
@@ -210,20 +203,19 @@ func (r wordRequests) Update(ctx context.Context, id string, from []model.WordRe
 		// Either there's no such Word Request or it is in another state.
 		count, err := r.collection.CountDocuments(ctx, bson.D{{Key: "_id", Value: oid}})
 		if err != nil {
-			return model.WordRequest{}, err
+			return mo.Err[model.WordRequest](err)
 		}
 		if count == 0 {
-			return model.WordRequest{}, coreutils.ErrNotFound
+			return mo.Err[model.WordRequest](coreutils.ErrNotFound)
 		}
-		return model.WordRequest{}, model.ErrWrongState
+		return mo.Err[model.WordRequest](model.ErrWrongState)
 	}
 	if err != nil {
-		return model.WordRequest{}, err
+		return mo.Err[model.WordRequest](err)
 	}
-	return doc.wordRequest(), nil
+	return mo.Ok(doc.wordRequest())
 }
 
-// runOut matches the Working Word Requests whose claim has run out by now.
 func runOut(now time.Time) bson.D {
 	return bson.D{
 		{Key: "state", Value: string(model.Working)},
@@ -231,31 +223,30 @@ func runOut(now time.Time) bson.D {
 	}
 }
 
-func (r wordRequests) FailUnfinished(ctx context.Context, now time.Time, maxAttempts int) error {
+func (r wordRequests) FailUnfinished(ctx context.Context, now time.Time, maxAttempts int) mo.Result[bool] {
 	filter := append(runOut(now), bson.E{Key: "attempts", Value: bson.D{{Key: "$gte", Value: maxAttempts}}})
-	_, err := r.collection.UpdateMany(ctx, filter, bson.D{{Key: "$set", Value: bson.D{
+	res, err := r.collection.UpdateMany(ctx, filter, bson.D{{Key: "$set", Value: bson.D{
 		{Key: "state", Value: string(model.Failed)},
 		{Key: "summary", Value: fmt.Sprintf("No Claude run finished it in %d tries.", maxAttempts)},
 		{Key: "updatedAt", Value: now},
 	}}})
-	return err
+	if err != nil {
+		return mo.Err[bool](err)
+	}
+	return mo.Ok(res.Acknowledged)
 }
 
-// claimable matches the Word Requests a Claude run may claim: Pending, or
-// Working with its claim run out by now and fewer than maxAttempts claims.
 func claimable(now time.Time, maxAttempts int) bson.D {
 	return bson.D{{Key: "$or", Value: bson.A{
 		bson.D{{Key: "state", Value: string(model.Pending)}},
-		// A run that stopped without resolving it lets it go, while it
-		// has claims left.
+		// A run that stopped without resolving it lets it go, while it has claims left.
 		append(runOut(now), bson.E{Key: "attempts", Value: bson.D{{Key: "$lt", Value: maxAttempts}}}),
 	}}}
 }
 
-func (r wordRequests) ClaimNext(ctx context.Context, now, claimedUntil time.Time, maxAttempts int) (model.WordRequest, error) {
+func (r wordRequests) ClaimNext(ctx context.Context, now, claimedUntil time.Time, maxAttempts int) mo.Result[model.WordRequest] {
 	var doc wordRequestDocument
-	// A pipeline, so that the Leeches the run is shown are copied in the
-	// same write that claims it.
+	// A pipeline, so that the Decks the run is shown are copied in the write that claims it.
 	err := r.collection.FindOneAndUpdate(ctx,
 		claimable(now, maxAttempts),
 		mongo.Pipeline{{{Key: "$set", Value: bson.D{
@@ -263,51 +254,59 @@ func (r wordRequests) ClaimNext(ctx context.Context, now, claimedUntil time.Time
 			{Key: "claimedUntil", Value: claimedUntil},
 			{Key: "updatedAt", Value: now},
 			{Key: "attempts", Value: bson.D{{Key: "$add", Value: bson.A{bson.D{{Key: "$ifNull", Value: bson.A{"$attempts", 0}}}, 1}}}},
-			{Key: "shownLeeches", Value: bson.D{{Key: "$ifNull", Value: bson.A{"$leeches", bson.A{}}}}}, // the Decks shown
+			{Key: "shownLeeches", Value: bson.D{{Key: "$ifNull", Value: bson.A{"$leeches", bson.A{}}}}},
 		}}}},
 		options.FindOneAndUpdate().
 			SetSort(bson.D{{Key: "createdAt", Value: 1}, {Key: "_id", Value: 1}}).
 			SetReturnDocument(options.After),
 	).Decode(&doc)
-	if err != nil {
-		return model.WordRequest{}, coreutils.NotFound(err)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return mo.Err[model.WordRequest](coreutils.ErrNotFound)
 	}
-	return doc.wordRequest(), nil
+	if err != nil {
+		return mo.Err[model.WordRequest](err)
+	}
+	return mo.Ok(doc.wordRequest())
 }
 
-func (r wordRequests) AnyClaimable(ctx context.Context, now time.Time, maxAttempts int) (bool, error) {
+func (r wordRequests) AnyClaimable(ctx context.Context, now time.Time, maxAttempts int) mo.Result[bool] {
 	return r.any(ctx, claimable(now, maxAttempts))
 }
 
-func (r wordRequests) AnyClaimed(ctx context.Context, now time.Time) (bool, error) {
+func (r wordRequests) AnyClaimed(ctx context.Context, now time.Time) mo.Result[bool] {
 	return r.any(ctx, bson.D{
 		{Key: "state", Value: string(model.Working)},
 		{Key: "claimedUntil", Value: bson.D{{Key: "$gt", Value: now}}},
 	})
 }
 
-// any reports whether a Word Request matches filter.
-func (r wordRequests) any(ctx context.Context, filter bson.D) (bool, error) {
+func (r wordRequests) any(ctx context.Context, filter bson.D) mo.Result[bool] {
 	err := r.collection.FindOne(ctx, filter, options.FindOne().SetProjection(bson.D{{Key: "_id", Value: 1}})).Err()
 	if errors.Is(err, mongo.ErrNoDocuments) {
-		return false, nil
+		return mo.Ok(false)
 	}
-	return err == nil, err
+	if err != nil {
+		return mo.Err[bool](err)
+	}
+	return mo.Ok(true)
 }
 
-func (r wordRequests) GetOneByID(ctx context.Context, id string) (model.WordRequest, error) {
+func (r wordRequests) GetOneByID(ctx context.Context, id string) mo.Result[model.WordRequest] {
 	oid, err := bson.ObjectIDFromHex(id)
 	if err != nil {
-		return model.WordRequest{}, coreutils.ErrNotFound
+		return mo.Err[model.WordRequest](coreutils.ErrNotFound)
 	}
 	var doc wordRequestDocument
-	if err := r.collection.FindOne(ctx, bson.D{{Key: "_id", Value: oid}}).Decode(&doc); err != nil {
-		return model.WordRequest{}, coreutils.NotFound(err)
+	err = r.collection.FindOne(ctx, bson.D{{Key: "_id", Value: oid}}).Decode(&doc)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return mo.Err[model.WordRequest](coreutils.ErrNotFound)
 	}
-	return doc.wordRequest(), nil
+	if err != nil {
+		return mo.Err[model.WordRequest](err)
+	}
+	return mo.Ok(doc.wordRequest())
 }
 
-// toDecks are stored Deck names as Decks.
 func toDecks(names []string) []model.Deck {
 	decks := make([]model.Deck, len(names))
 	for i, name := range names {
@@ -316,7 +315,6 @@ func toDecks(names []string) []model.Deck {
 	return decks
 }
 
-// fromDecks are decks as stored names.
 func fromDecks(decks []model.Deck) []string {
 	names := make([]string, len(decks))
 	for i, deck := range decks {

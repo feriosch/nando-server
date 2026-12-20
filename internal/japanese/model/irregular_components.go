@@ -1,10 +1,13 @@
 package model
 
-import "context"
+import (
+	"context"
 
-// IrregularComponentsRepository reads the irregular_components collection:
-// the Components that aren't a Kanji, each stored by its keyword.
+	"github.com/samber/mo"
+)
+
+// IrregularComponentsRepository holds the Components that aren't a Kanji, by keyword.
 type IrregularComponentsRepository interface {
 	// GetManyByKeywords returns those of keywords that name an irregular Component.
-	GetManyByKeywords(ctx context.Context, keywords []string) ([]string, error)
+	GetManyByKeywords(ctx context.Context, keywords []string) mo.Result[[]string]
 }

@@ -5,20 +5,17 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/samber/mo"
+
 	"github.com/feriosch/nando-server/internal/japanese/model"
 )
 
-// The rules for what a Word's Cards show (ADR 0018), as the Owner's Benkyo
-// cards in Anki showed them: which spelling, the Type, the notes, the Related
-// entries and the Kanji masked on a front.
+// What a Word's Cards show, as the Owner's Benkyo cards in Anki showed it (ADR 0018).
 
-// flagTags are the Word Tags a Card shows on their own, as its flags, in this
-// order, whatever the stored one.
+// flagTags are in the order a Card shows them, whatever the stored one.
 var flagTags = []string{"common", "jlpt_n1", "expression", "onomatopoeic", "transitive", "intransitive"}
 
-// shownSpelling is the spelling and reading a Card shows: a Word usually
-// written in kana is shown in kana, with no reading. A kana Word has no
-// reading, so it is shown as spelled.
+// shownSpelling is in kana, with no reading, for a Word usually written in kana.
 func shownSpelling(word model.CardWord) (spelling, reading string) {
 	if slices.Contains(word.Tags, "usually_kana") && word.Hiragana != "" {
 		return word.Hiragana, ""
@@ -26,7 +23,6 @@ func shownSpelling(word model.CardWord) (spelling, reading string) {
 	return word.Word, word.Hiragana
 }
 
-// partOfSpeechLabels are how a Card writes each part of speech.
 var partOfSpeechLabels = map[string]string{
 	"noun":     "名",
 	"suru":     "する",
@@ -40,12 +36,9 @@ var partOfSpeechLabels = map[string]string{
 	"counter":  "回",
 }
 
-// formSuffixes follow a part of speech's label for each Form.
 var formSuffixes = map[model.Form]string{model.PlainForm: "", model.ToForm: "と", model.TekiForm: "的"}
 
-// typeLabel is a Card's Type: the Word's parts of speech in their stored
-// order, joined by 、, each followed by と or 的 for those forms. Unknown parts
-// of speech and parts of speech with no form are left out.
+// typeLabel is such as "名、する". It leaves out unknown parts of speech and those with no form.
 func typeLabel(partsOfSpeech []model.PartOfSpeech) string {
 	var labels []string
 	for _, partOfSpeech := range partsOfSpeech {
@@ -58,25 +51,21 @@ func typeLabel(partsOfSpeech []model.PartOfSpeech) string {
 	return strings.Join(labels, "、")
 }
 
-// pythonSpace is what Python's \s matches in a string: the Unicode
-// whitespace, which Go's \s, ASCII only, misses.
+// pythonSpace is the Unicode whitespace Python's \s matches, which Go's misses.
 const pythonSpace = `\t\n\v\f\r \x{1c}-\x{1f}\x{85}\x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}`
 
 var (
-	// legacyWordLinkText is how benkyo wrote Word Links into notes before it
-	// stored them: "rel: なおさら;", "sinonimo: 更に" or "antonimo: 少し". Each
-	// is removed in turn, in this order, as benkyo did.
+	// legacyWordLinkText is how benkyo wrote Word Links into notes before storing them, such as "rel: なおさら;".
+	// They are removed in this order, as benkyo did.
 	legacyWordLinkText = []*regexp.Regexp{
 		regexp.MustCompile(`(?i)rel:[` + pythonSpace + `]*[^;]+(?:;|$)`),
 		regexp.MustCompile(`(?i)sinonimo:[` + pythonSpace + `]*[^;]+(?:;|$)`),
 		regexp.MustCompile(`(?i)antonimo:[` + pythonSpace + `]*[^;]+(?:;|$)`),
 	}
-	// notesEdges are separators and spaces left at either end.
 	notesEdges = regexp.MustCompile(`^[;,` + pythonSpace + `]+|[;,` + pythonSpace + `]+$`)
 )
 
-// cleanNotes is a Card's notes: notes without legacy Word Link text, which
-// its Related entries now show, or the separators it leaves at either end.
+// cleanNotes takes out legacy Word Link text, which the Related entries now show.
 func cleanNotes(notes string) string {
 	for _, text := range legacyWordLinkText {
 		notes = text.ReplaceAllString(notes, "")
@@ -84,11 +73,8 @@ func cleanNotes(notes string) string {
 	return notesEdges.ReplaceAllString(notes, "")
 }
 
-// maskChar hides, on the front, a Kanji the other Word shares with this one.
 const maskChar = "■"
 
-// maskSharedKanji is word with each Kanji that is also in target replaced by
-// maskChar.
 func maskSharedKanji(word, target string) string {
 	var masked strings.Builder
 	for _, r := range word {
@@ -101,30 +87,25 @@ func maskSharedKanji(word, target string) string {
 	return masked.String()
 }
 
-// isKanji reports whether r is a CJK ideograph, as benkyo counted them: the
-// unified block and extensions A and B.
+// isKanji counts as benkyo did: the unified block and extensions A and B.
 func isKanji(r rune) bool {
 	return (r >= 0x4E00 && r <= 0x9FFF) || (r >= 0x3400 && r <= 0x4DBF) || (r >= 0x20000 && r <= 0x2A6DF)
 }
 
-// relatedEntry is one of a Word's Word Links or Hints, as a Related list
-// shows it: the other Word's spelling or the Hint's text, and the other
-// Word's JLPT level, or "".
 type relatedEntry struct {
-	item  model.CardRelated
+	item model.CardRelated
+	// word is the other Word's spelling or the Hint's text.
 	word  string
 	level string
 }
 
-// relatedEntries are a Word's Word Links to stored Words and its Hints, in
-// stored order. A Word Link to a Word no longer stored is left out, and so
-// is one whose Word has neither spelling nor reading.
+// relatedEntries leave out a Word Link to a Word no longer stored, or with neither spelling nor reading.
 func relatedEntries(related []model.CardRelated) []relatedEntry {
 	var entries []relatedEntry
 	for _, item := range related {
 		word, level := item.Text, ""
-		if item.Other != nil {
-			word, level = item.Other.Spelling, item.Other.JLPTLevel()
+		if other, ok := item.Other.Get(); ok {
+			word, level = other.Spelling, other.JLPTLevel()
 		}
 		if word == "" {
 			continue
@@ -134,11 +115,8 @@ func relatedEntries(related []model.CardRelated) []relatedEntry {
 	return entries
 }
 
-// cardSides are what word's Card in deck shows on its front and its back.
-// The Recognition front shows the Word; the Production front its meaning,
-// Type, Word Tags, Register, notes and Related entries, with the Kanji they share with
-// the Word masked and no notes. Both backs show everything, the Related
-// entries whole, and the Word's JLPT level.
+// cardSides: the Recognition front shows the Word, the Production front its meaning with the Kanji the Related
+// entries share with it masked, and both backs everything.
 func cardSides(word model.CardWord, deck model.Deck) (front, back model.CardSideJSON) {
 	spelling, reading := shownSpelling(word)
 	flags, usage := []string{}, []string{}
@@ -154,11 +132,12 @@ func cardSides(word model.CardWord, deck model.Deck) (front, back model.CardSide
 	}
 	entries := relatedEntries(word.Related)
 	back = model.CardSideJSON{
-		Word: optional(spelling), Reading: optional(reading), Definition: optional(word.Spanish),
-		Type: optional(typeLabel(word.PartsOfSpeech)), Flags: flags, Usage: usage,
-		Sentence: optional(word.Sentence), Translation: optional(word.Translation),
-		Notes: optional(cleanNotes(word.Notes)), Related: relatedJSON(entries, "", true),
-		Level: optional(word.JLPTLevel()), Register: model.ToRegisterJSON(word.Register),
+		Word: mo.EmptyableToOption(spelling), Reading: mo.EmptyableToOption(reading),
+		Definition: mo.EmptyableToOption(word.Spanish), Type: mo.EmptyableToOption(typeLabel(word.PartsOfSpeech)),
+		Flags: flags, Usage: usage,
+		Sentence: mo.EmptyableToOption(word.Sentence), Translation: mo.EmptyableToOption(word.Translation),
+		Notes: mo.EmptyableToOption(cleanNotes(word.Notes)), Related: relatedJSON(entries, "", true),
+		Level: mo.EmptyableToOption(word.JLPTLevel()), Register: model.ToRegisterJSON(word.Register),
 	}
 	if deck == model.Recognition {
 		return model.CardSideJSON{Word: back.Word, Flags: []string{}, Usage: []string{}, Related: []model.RelatedJSON{}}, back
@@ -169,8 +148,7 @@ func cardSides(word model.CardWord, deck model.Deck) (front, back model.CardSide
 	}, back
 }
 
-// relatedJSON is entries as a Card shows them: with the Kanji they share with
-// mask masked, unless mask is "", and with their notes if withNotes.
+// relatedJSON masks the Kanji the entries share with mask, unless it is "".
 func relatedJSON(entries []relatedEntry, mask string, withNotes bool) []model.RelatedJSON {
 	list := []model.RelatedJSON{}
 	for _, entry := range entries {
@@ -178,25 +156,17 @@ func relatedJSON(entries []relatedEntry, mask string, withNotes bool) []model.Re
 		if mask != "" {
 			word = maskSharedKanji(word, mask)
 		}
-		var note *string
+		var note mo.Option[string]
 		if withNotes {
-			note = optional(entry.item.Note)
+			note = mo.EmptyableToOption(entry.item.Note)
 		}
 		nuanceTags := entry.item.NuanceTags
 		if nuanceTags == nil {
 			nuanceTags = []string{}
 		}
 		list = append(list, model.RelatedJSON{
-			Kind: entry.item.Kind, Word: word, Level: optional(entry.level), NuanceTags: nuanceTags, Note: note,
+			Kind: entry.item.Kind, Word: word, Level: mo.EmptyableToOption(entry.level), NuanceTags: nuanceTags, Note: note,
 		})
 	}
 	return list
-}
-
-// optional is s, or nil for "".
-func optional(s string) *string {
-	if s == "" {
-		return nil
-	}
-	return &s
 }
