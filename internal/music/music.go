@@ -1,10 +1,5 @@
-// Package music is the Module that helps the Owner learn songs to sing at
-// karaoke, through the Music Assistant (ADR 0022).
-//
-// The Module is split in three layers: model declares its data and one
-// repository interface per collection, service handles Tools and validation,
-// and repository holds all database code. The services see only the
-// repository and CoreService interfaces, never a database.
+// Package music is the Module that helps the Owner learn songs to sing at karaoke, through the Music Assistant
+// (ADR 0022).
 package music
 
 import (
@@ -15,12 +10,11 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 
 	coremodel "github.com/feriosch/nando-server/internal/core/model"
+	coreutils "github.com/feriosch/nando-server/internal/core/utils"
 	"github.com/feriosch/nando-server/internal/music/repository"
 	"github.com/feriosch/nando-server/internal/music/service"
 )
 
-// Module is the Music Module. Its only access to data is its own database
-// and Core's service.
 type Module struct {
 	settings *service.SettingsService
 	songs    *service.SongsService
@@ -28,36 +22,29 @@ type Module struct {
 	hunts    *service.HuntsService
 }
 
-// Config is what the Module needs besides its database and Core.
 type Config struct {
-	// SpotifyClientID and SpotifyClientSecret are Nando's Spotify app's.
-	// Without either, connecting Spotify sends the Owner back to
-	// ?spotify=failed and no Playlist Sync runs.
+	// Without Nando's Spotify app, connecting fails and no Playlist Sync runs.
 	SpotifyClientID, SpotifyClientSecret string
-	// SpotifyAccountsURL is Spotify's accounts service and SpotifyAPIURL its
-	// Web API: empty means https://accounts.spotify.com and
-	// https://api.spotify.com/v1. Tests point them at a fake.
+	// Empty means Spotify's own: tests point them at a fake.
 	SpotifyAccountsURL, SpotifyAPIURL string
-	// RedirectURL is the URL of the route Spotify sends the Owner back to,
-	// https://api.<DOMAIN>/api/music/spotify/callback, and WebURL the web
-	// app's, https://web.<DOMAIN>.
+	// RedirectURL is https://api.<DOMAIN>/api/music/spotify/callback, and WebURL https://web.<DOMAIN>.
 	RedirectURL, WebURL string
 }
 
-// NewMusicModule returns the Music Module reading and writing its own data
-// through db and asking Core for Core's data through core.
+// NewMusicModule returns the Module over db, its own database.
 func NewMusicModule(ctx context.Context, db *mongo.Database, core coremodel.CoreService, cfg Config) (*Module, error) {
-	songs, err := repository.NewSongs(ctx, db)
-	if err != nil {
-		return nil, err
+	db = coreutils.WithOptions(db)
+	songsRepo := repository.NewSongs(ctx, db)
+	if songsRepo.IsError() {
+		return nil, songsRepo.Error()
 	}
-	hunts, err := repository.NewHunts(ctx, db)
-	if err != nil {
-		return nil, err
+	hunts := repository.NewHunts(ctx, db)
+	if hunts.IsError() {
+		return nil, hunts.Error()
 	}
-	states, err := repository.NewSpotifyStates(ctx, db)
-	if err != nil {
-		return nil, err
+	states := repository.NewSpotifyStates(ctx, db)
+	if states.IsError() {
+		return nil, states.Error()
 	}
 	if cfg.SpotifyAccountsURL == "" {
 		cfg.SpotifyAccountsURL = "https://accounts.spotify.com"
@@ -65,14 +52,15 @@ func NewMusicModule(ctx context.Context, db *mongo.Database, core coremodel.Core
 	if cfg.SpotifyAPIURL == "" {
 		cfg.SpotifyAPIURL = "https://api.spotify.com/v1"
 	}
+	songs := songsRepo.MustGet()
 	spotifyRepo := repository.NewSpotify(db)
-	spotify := service.NewSpotify(spotifyRepo, states, songs, core, service.SpotifyConfig{
+	spotify := service.NewSpotify(spotifyRepo, states.MustGet(), songs, core, service.SpotifyConfig{
 		ClientID: cfg.SpotifyClientID, ClientSecret: cfg.SpotifyClientSecret,
 		AccountsURL: cfg.SpotifyAccountsURL, APIURL: cfg.SpotifyAPIURL,
 		RedirectURL: cfg.RedirectURL, WebURL: cfg.WebURL,
 	})
 	settings := service.NewSettings(repository.NewSettings(db), spotifyRepo, core)
-	huntsService := service.NewHunts(hunts, settings, songs, core)
+	huntsService := service.NewHunts(hunts.MustGet(), settings, songs, core)
 	return &Module{
 		settings: settings,
 		songs:    service.NewSongs(songs, huntsService, core, spotify),
@@ -81,43 +69,34 @@ func NewMusicModule(ctx context.Context, db *mongo.Database, core coremodel.Core
 	}, nil
 }
 
-// WaitForSyncs waits for the Playlist Syncs running in the background, which
-// Song changes start without waiting for them, until ctx is done. A sync
-// cut short is made up at a later tick.
+// WaitForSyncs waits, until ctx is done, for the Playlist Syncs Song changes started. One cut short is made up at a
+// later tick.
 func (m *Module) WaitForSyncs(ctx context.Context) {
 	m.spotify.WaitForSyncs(ctx)
 }
 
-// Routes adds the Module's routes to mux, all under /api/music/: the web
-// app's reads, the Owner's taps on Songs, and connecting Spotify. Everything else the Music
-// Assistant writes, through its Tools.
+// Routes are the web app's reads, the Owner's taps on Songs and connecting Spotify. The Music Assistant writes the
+// rest, through the Tools.
 func (m *Module) Routes(mux *http.ServeMux) {
 	m.settings.Routes(mux)
 	m.songs.Routes(mux)
 	m.spotify.Routes(mux)
 }
 
-// TickJob is what the Module does at every tick, for Core.AddTickJob: a
-// Playlist Sync once a day, and again at every tick while the last one
-// failed. It never fails the tick.
+// TickJob syncs the playlists once a day, and at every tick while the last sync failed. It never fails the tick.
 func (m *Module) TickJob() coremodel.TickJob {
 	return m.spotify
 }
 
-// NotificationProvider is what the Module tells Core to send: the asks for
-// Song Hunts, in the Music chat, for Core.AddNotificationProvider.
+// NotificationProvider asks for Song Hunts in the Music chat.
 func (m *Module) NotificationProvider() coremodel.NotificationProvider {
 	return m.hunts
 }
 
-// Assistant is the Module's Assistant, for Core to receive the Owner's
-// messages to it in the Messenger (ADR 0008, ADR 0022).
 func (m *Module) Assistant() coremodel.Assistant {
 	return coremodel.Assistant{Name: "music"}
 }
 
-// ToolProvider is what the Module offers Connectors: its Tools, for
-// Core.AddToolProvider.
 func (m *Module) ToolProvider() coremodel.ToolProvider {
 	return toolProvider{m}
 }
@@ -125,8 +104,6 @@ func (m *Module) ToolProvider() coremodel.ToolProvider {
 // toolProvider gathers the Tools of the Module's services.
 type toolProvider struct{ m *Module }
 
-// ToolsDescription says what the Module's Tools let a Connector do, for the
-// consent page.
 func (p toolProvider) ToolsDescription() string {
 	return "read and change your Music settings, add, change and delete your Songs, run Song Hunts, and sync your Spotify playlists"
 }

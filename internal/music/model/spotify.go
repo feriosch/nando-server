@@ -3,89 +3,66 @@ package model
 import (
 	"context"
 	"time"
+
+	"github.com/samber/mo"
 )
 
-// Spotify is what Nando keeps of its connection to the Owner's Spotify, in
-// Music's settings document under spotify (ADR 0022). Only the server ever
-// reads its tokens: no answer carries them.
+// Spotify is Nando's connection to the Owner's Spotify, under spotify in the settings document (ADR 0022). No
+// answer carries its tokens.
 type Spotify struct {
-	// Tokens are nil while Nando isn't connected.
-	Tokens *SpotifyTokens `bson:"tokens"`
-	// ConnectedAt is when the Owner last connected Spotify, nil while Nando
-	// isn't connected.
-	ConnectedAt *time.Time `bson:"connectedAt"`
-	// InboxPlaylistID and KaraokePlaylistID are the Inbox Playlist's and the
-	// Karaoke Playlist's Spotify IDs, "" until Nando creates them. They are
-	// kept when the Owner disconnects, as the playlists stay in Spotify.
-	InboxPlaylistID   string `bson:"inboxPlaylistId"`
-	KaraokePlaylistID string `bson:"karaokePlaylistId"`
-	// LastSync is how the last Playlist Sync went, nil until the first.
-	LastSync *SyncRecord `bson:"lastSync"`
-	// Changes counts the Song changes that touched the playlists, and
-	// Synced is how many of them the last good sync covered: a sync started
-	// for a change may never finish, so the tick makes up for it while
-	// Synced is behind.
+	Tokens      mo.Option[SpotifyTokens] `bson:"tokens"`      // None while not connected
+	ConnectedAt mo.Option[time.Time]     `bson:"connectedAt"` // None while not connected
+	// The playlists' IDs are "" until Nando creates them, and kept on disconnecting, as the playlists stay.
+	InboxPlaylistID   string                `bson:"inboxPlaylistId"`
+	KaraokePlaylistID string                `bson:"karaokePlaylistId"`
+	LastSync          mo.Option[SyncRecord] `bson:"lastSync"`
+	// Changes counts the Song changes that touched the playlists, and Synced those the last good sync covered.
 	Changes int64 `bson:"changes"`
 	Synced  int64 `bson:"synced"`
 }
 
-// SpotifyTokens are Nando's OAuth tokens for the Owner's Spotify.
 type SpotifyTokens struct {
 	Refresh   string    `bson:"refresh"`
 	Access    string    `bson:"access"`
 	ExpiresAt time.Time `bson:"expiresAt"`
 }
 
-// SyncRecord is how a Playlist Sync went: when it ran, and why it failed,
-// "" if it didn't.
+// SyncRecord is how a Playlist Sync went: Error is "" if it didn't fail.
 type SyncRecord struct {
 	At    time.Time `bson:"at"`
 	Error string    `bson:"error"`
 }
 
-// SpotifyRepository reads and writes the spotify part of Music's settings
-// document. Each change writes only its own fields, so a change to the
-// settings, or another to the connection, is never undone by it.
+// SpotifyRepository writes only its own fields of the settings document, so it never undoes another change.
 type SpotifyRepository interface {
-	// Find returns what Nando keeps of its connection, empty if nothing.
-	Find(ctx context.Context) (Spotify, error)
-	// Connect keeps tokens, from the Owner connecting Spotify at at.
-	Connect(ctx context.Context, tokens SpotifyTokens, at time.Time) error
-	// Refresh replaces the tokens with tokens, only while the refresh token
-	// kept is still was: it returns Core's utils.ErrNotFound if the Owner
-	// disconnected, or connected again, meanwhile.
-	Refresh(ctx context.Context, was string, tokens SpotifyTokens) error
-	// Disconnect forgets the tokens, or, given a refresh token, forgets
-	// them only while that one is still kept.
-	Disconnect(ctx context.Context, refresh string) error
-	// SavePlaylists keeps the playlists' IDs.
-	SavePlaylists(ctx context.Context, inbox, karaoke string) error
-	// SaveSync keeps how the last Playlist Sync went, and, for one that went
-	// well, that it covered the first synced Song changes.
-	SaveSync(ctx context.Context, record SyncRecord, synced int64) error
-	// CountChange counts a Song change that touches the playlists.
-	CountChange(ctx context.Context) error
+	// Find answers an empty Spotify if nothing is kept.
+	Find(ctx context.Context) mo.Result[Spotify]
+	Connect(ctx context.Context, tokens SpotifyTokens, at time.Time) mo.Result[bool]
+	// Refresh replaces the tokens only while the kept refresh token is still was, or answers Core's
+	// utils.ErrNotFound.
+	Refresh(ctx context.Context, was string, tokens SpotifyTokens) mo.Result[bool]
+	// Disconnect forgets the tokens, given a refresh token only while it is still kept.
+	Disconnect(ctx context.Context, refresh string) mo.Result[bool]
+	SavePlaylists(ctx context.Context, inbox, karaoke string) mo.Result[bool]
+	// SaveSync keeps record, and for a good sync that it covered the first synced changes.
+	SaveSync(ctx context.Context, record SyncRecord, synced int64) mo.Result[bool]
+	CountChange(ctx context.Context) mo.Result[bool]
 }
 
-// SpotifyStatesRepository keeps the state of each connect until its
-// callback, by its hash: single-use and short-lived.
+// SpotifyStatesRepository keeps each connect's state, by its hash, until its callback.
 type SpotifyStatesRepository interface {
-	// Insert keeps the state with hash until expiresAt.
-	Insert(ctx context.Context, hash string, expiresAt time.Time) error
-	// Take deletes the state with hash and reports whether it was kept and
-	// not expired at now.
-	Take(ctx context.Context, hash string, now time.Time) (bool, error)
+	Insert(ctx context.Context, hash string, expiresAt time.Time) mo.Result[bool]
+	// Take deletes the state, and answers whether it was kept and unexpired at now.
+	Take(ctx context.Context, hash string, now time.Time) mo.Result[bool]
 }
 
-// SpotifyJSON is the spotify part of the settings as the Tools and the web
-// app read it: never a token.
+// SpotifyJSON never has a token.
 type SpotifyJSON struct {
-	Connected   bool            `json:"connected"`
-	ConnectedAt *time.Time      `json:"connectedAt"`
-	LastSync    *SyncRecordJSON `json:"lastSync"`
+	Connected   bool                 `json:"connected"`
+	ConnectedAt mo.Option[time.Time] `json:"connectedAt"`
+	LastSync    *SyncRecordJSON      `json:"lastSync"`
 }
 
-// SyncRecordJSON is how the last Playlist Sync went.
 type SyncRecordJSON struct {
 	At    time.Time `json:"at"`
 	OK    bool      `json:"ok"`

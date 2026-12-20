@@ -4,9 +4,10 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/samber/mo"
 )
 
-// Language is the language a Song is sung in.
 type Language string
 
 const (
@@ -15,8 +16,7 @@ const (
 	Spanish  Language = "es"
 )
 
-// Kind says whether a Song is a Classic, one everyone knows and keeps
-// knowing, or Trending, on this month's charts.
+// Kind is Classic, known and kept knowing, or Trending, on this month's charts.
 type Kind string
 
 const (
@@ -24,13 +24,11 @@ const (
 	Trending Kind = "trending"
 )
 
-// Crowd is who will sing along to a Song.
+// Crowd is who will sing along.
 type Crowd string
 
 const (
-	// JapaneseCrowd is Japanese people, most foreigners not knowing it.
-	JapaneseCrowd Crowd = "japanese"
-	// InternationalCrowd is foreigners, Japanese people maybe not knowing it.
+	JapaneseCrowd      Crowd = "japanese"
 	InternationalCrowd Crowd = "international"
 	Both               Crowd = "both"
 )
@@ -39,18 +37,13 @@ const (
 type Progress string
 
 const (
-	// Suggested is in the Inbox, waiting for the Owner.
-	Suggested Progress = "suggested"
-	// Learning is kept, and in the Karaoke Playlist.
-	Learning Progress = "learning"
-	// Chorus is the Owner can sing the chorus: the goal.
-	Chorus Progress = "chorus"
-	// Full is the Owner can sing the whole song: a bonus.
-	Full    Progress = "full"
-	Skipped Progress = "skipped"
+	Suggested Progress = "suggested" // in the Inbox
+	Learning  Progress = "learning"  // kept, and in the Karaoke Playlist
+	Chorus    Progress = "chorus"    // the goal
+	Full      Progress = "full"      // a bonus
+	Skipped   Progress = "skipped"
 )
 
-// SkipReason is why the Owner skipped a Song, in one tap.
 type SkipReason string
 
 const (
@@ -60,177 +53,130 @@ const (
 	OtherReason SkipReason = "other"
 )
 
-// Source is where a Song came from.
 type Source string
 
 const (
-	// FromHunt is a Song the Music Assistant suggested in a Song Hunt.
-	FromHunt Source = "hunt"
-	// FromOwner is a Song the Owner added themselves.
+	FromHunt  Source = "hunt"
 	FromOwner Source = "owner"
 )
 
-// Song is a song the Owner may learn to sing at karaoke. Nando never holds
-// its lyrics (ADR 0022).
+// Song is a song the Owner may learn for karaoke. Nando never holds its lyrics (ADR 0022).
 type Song struct {
-	ID string `bson:"_id"`
-	// Key is the Song's normalized title and artist, unique among Songs.
-	Key   string `bson:"key"`
-	Title string `bson:"title"`
-	// TitleReading is the kana or romaji reading of a Japanese title, or "".
-	TitleReading string   `bson:"titleReading"`
-	Artist       string   `bson:"artist"`
-	Language     Language `bson:"language"`
-	Kind         Kind     `bson:"kind"`
-	Crowd        Crowd    `bson:"crowd"`
-	Karaoke      Karaoke  `bson:"karaoke"`
-	Links        Links    `bson:"links"`
-	Notes        Notes    `bson:"notes"`
-	Progress     Progress `bson:"progress"`
-	// Skip is why the Owner skipped the Song, only while it is Skipped.
-	Skip   *Skip  `bson:"skip"`
-	Source Source `bson:"source"`
-	// HuntID is the Song Hunt that suggested the Song, or nil for one the
-	// Owner added, or suggested before Song Hunts came.
-	HuntID  *string   `bson:"huntId"`
-	AddedAt time.Time `bson:"addedAt"`
-	// ProgressAt is when the Progress last changed.
-	ProgressAt time.Time `bson:"progressAt"`
-	// DecidedAt is when the Song left Suggested, nil until it does.
-	DecidedAt *time.Time `bson:"decidedAt"`
+	ID           string               `bson:"_id"`
+	Key          string               `bson:"key"` // normalized title and artist, unique
+	Title        string               `bson:"title"`
+	TitleReading string               `bson:"titleReading"` // a Japanese title's kana or romaji, or ""
+	Artist       string               `bson:"artist"`
+	Language     Language             `bson:"language"`
+	Kind         Kind                 `bson:"kind"`
+	Crowd        Crowd                `bson:"crowd"`
+	Karaoke      Karaoke              `bson:"karaoke"`
+	Links        Links                `bson:"links"`
+	Notes        Notes                `bson:"notes"`
+	Progress     Progress             `bson:"progress"`
+	Skip         mo.Option[Skip]      `bson:"skip"` // only while Skipped
+	Source       Source               `bson:"source"`
+	HuntID       mo.Option[string]    `bson:"huntId"` // None unless a Song Hunt suggested it
+	AddedAt      time.Time            `bson:"addedAt"`
+	ProgressAt   time.Time            `bson:"progressAt"`
+	DecidedAt    mo.Option[time.Time] `bson:"decidedAt"` // when it left Suggested
 }
 
-// Karaoke is whether the Song is on DAM and on JOYSOUND, Japan's two karaoke
-// systems: nil if unchecked.
+// Karaoke is whether the Song is on DAM and JOYSOUND: None if unchecked.
 type Karaoke struct {
-	DAM      *bool `bson:"dam" json:"dam"`
-	Joysound *bool `bson:"joysound" json:"joysound"`
+	DAM      mo.Option[bool] `bson:"dam" json:"dam"`
+	Joysound mo.Option[bool] `bson:"joysound" json:"joysound"`
 }
 
-// Links are where the Owner hears the Song or reads its lyrics; "" for none.
+// Links are "" for none.
 type Links struct {
-	// SpotifyTrackID is the bare 22-character ID of the Song's Spotify track.
-	SpotifyTrackID string `bson:"spotifyTrackId"`
+	SpotifyTrackID string `bson:"spotifyTrackId"` // the bare 22-character ID
 	YouTubeURL     string `bson:"youtubeUrl"`
 	GeniusURL      string `bson:"geniusUrl"`
 }
 
-// Notes are a Song's Song Notes: Claude's own words about it, in English,
-// with only short quotes of it.
+// Notes are the Song Notes: Claude's own words, in English, with only short quotes.
 type Notes struct {
-	// Gist is what the Song is about, and why everyone knows it.
-	Gist string `bson:"gist"`
-	// Chorus is what the chorus's lines mean, 1 to 12 of them.
-	Chorus []Quote `bson:"chorus"`
-	// Verse is a verse highlight, or nil.
-	Verse *Quote `bson:"verse"`
-	// Japanese is the chorus's readings and grammar, only for a Japanese
-	// Song, or "".
-	Japanese string `bson:"japanese"`
+	Gist     string           `bson:"gist"`
+	Chorus   []Quote          `bson:"chorus"` // 1 to 12 lines
+	Verse    mo.Option[Quote] `bson:"verse"`
+	Japanese string           `bson:"japanese"` // the chorus's readings and grammar, only for a Japanese Song
 }
 
-// Quote points to a line of a Song with a few of its words, and says what
-// the line means.
 type Quote struct {
 	Quote   string `bson:"quote"`
 	Meaning string `bson:"meaning"`
 }
 
-// Skip is why the Owner skipped a Song.
 type Skip struct {
-	// Reason is the Skip Reason, or nil.
-	Reason *SkipReason `bson:"reason"`
-	// Note is what the Owner said about an other Skip, or "".
-	Note string `bson:"note"`
-	// AskedAt is when the Music Assistant asked what put the Owner off, or
-	// nil.
-	AskedAt *time.Time `bson:"askedAt"`
+	Reason  mo.Option[SkipReason] `bson:"reason"`
+	Note    string                `bson:"note"`    // only for an other Skip
+	AskedAt mo.Option[time.Time]  `bson:"askedAt"` // when the Music Assistant asked what put the Owner off
 }
 
-// ErrSongExists is a Song added, or changed, to the title and artist of
-// another Song.
 var ErrSongExists = errors.New("a Song with that title and artist exists")
 
-// ErrSongChanged is a Song whose Progress changed between reading it and
-// saving a change to it.
+// ErrSongChanged is a Song whose Progress changed between reading and saving it.
 var ErrSongChanged = errors.New("the Song's Progress changed meanwhile")
 
-// SongFilter is which Songs a list holds: all where a field is empty.
+// SongFilter's empty fields hold every Song.
 type SongFilter struct {
-	Progress []Progress
-	Language Language
-	Crowd    Crowd
-	Kind     Kind
-	// Query is text in the title, its reading or the artist.
-	Query string
-	Limit int
-	// OldestFirst lists the oldest Progress first, rather than the newest.
-	OldestFirst bool
+	Progress    []Progress
+	Language    Language
+	Crowd       Crowd
+	Kind        Kind
+	Query       string // in the title, its reading or the artist
+	Limit       int
+	OldestFirst bool // by Progress time
 }
 
-// SongsRepository reads and writes the songs collection.
 type SongsRepository interface {
-	// Insert adds song with a new ID, which it returns, or ErrSongExists.
-	Insert(ctx context.Context, song Song) (string, error)
-	// Find returns the Song with id, or Core's utils.ErrNotFound.
-	Find(ctx context.Context, id string) (Song, error)
-	// FindKey returns the Song with key, or Core's utils.ErrNotFound.
-	FindKey(ctx context.Context, key string) (Song, error)
-	// List returns the Songs filter holds, newest Progress first unless
-	// filter.OldestFirst.
-	List(ctx context.Context, filter SongFilter) ([]Song, error)
-	// Replace saves song over the Song with its ID while that Song is still
-	// at Progress was, or returns ErrSongChanged if it isn't, ErrSongExists,
-	// or Core's utils.ErrNotFound.
-	Replace(ctx context.Context, song Song, was Progress) error
-	// MoveProgress saves only song's Progress, its time, decidedAt and skip
-	// over the Song with its ID while that Song is still at Progress was,
-	// leaving its other fields as they are saved, and returns the Song as
-	// saved; or ErrSongChanged if it isn't at was, or Core's
-	// utils.ErrNotFound.
-	MoveProgress(ctx context.Context, song Song, was Progress) (Song, error)
-	// CountByProgress returns how many Songs are at each Progress, leaving
-	// out a Progress no Song is at.
-	CountByProgress(ctx context.Context) (map[Progress]int, error)
-	// MarkAsked sets skip.askedAt to at on each Skipped Song of ids not asked
-	// about yet, leaving the rest of the Song as it is saved.
-	MarkAsked(ctx context.Context, ids []string, at time.Time) error
-	// Delete removes the Song with id, or returns Core's utils.ErrNotFound.
-	Delete(ctx context.Context, id string) error
+	// Insert gives song a new ID, or answers ErrSongExists.
+	Insert(ctx context.Context, song Song) mo.Result[string]
+	Find(ctx context.Context, id string) mo.Result[Song]
+	FindKey(ctx context.Context, key string) mo.Result[Song]
+	// List is newest Progress first unless filter.OldestFirst.
+	List(ctx context.Context, filter SongFilter) mo.Result[[]Song]
+	// Replace and MoveProgress save only while the Song is still at was, or answer ErrSongChanged.
+	Replace(ctx context.Context, song Song, was Progress) mo.Result[bool]
+	// MoveProgress saves only the Progress, its times and the skip, and answers the Song as saved.
+	MoveProgress(ctx context.Context, song Song, was Progress) mo.Result[Song]
+	// CountByProgress leaves out a Progress no Song is at.
+	CountByProgress(ctx context.Context) mo.Result[map[Progress]int]
+	// MarkAsked marks the Skipped Songs of ids not asked about yet.
+	MarkAsked(ctx context.Context, ids []string, at time.Time) mo.Result[bool]
+	Delete(ctx context.Context, id string) mo.Result[bool]
 }
 
-// The JSON shapes below are what the Tools answer with and are sent.
-
-// SongJSON is a Song as the Tools answer it. A list's summaries leave out
-// the notes.
+// SongJSON keeps texts and their structs as pointers, as Core writes a Tool's answer without escaping & (info.md).
+// A list leaves out the notes.
 type SongJSON struct {
-	ID           string     `json:"id"`
-	Title        string     `json:"title"`
-	TitleReading *string    `json:"titleReading"`
-	Artist       string     `json:"artist"`
-	Language     Language   `json:"language"`
-	Kind         Kind       `json:"kind"`
-	Crowd        Crowd      `json:"crowd"`
-	Karaoke      Karaoke    `json:"karaoke"`
-	Links        LinksJSON  `json:"links"`
-	Notes        *NotesJSON `json:"notes,omitempty"`
-	Progress     Progress   `json:"progress"`
-	Skip         *SkipJSON  `json:"skip"`
-	Source       Source     `json:"source"`
-	HuntID       *string    `json:"huntId"`
-	AddedAt      time.Time  `json:"addedAt"`
-	ProgressAt   time.Time  `json:"progressAt"`
-	DecidedAt    *time.Time `json:"decidedAt"`
+	ID           string               `json:"id"`
+	Title        string               `json:"title"`
+	TitleReading *string              `json:"titleReading"`
+	Artist       string               `json:"artist"`
+	Language     Language             `json:"language"`
+	Kind         Kind                 `json:"kind"`
+	Crowd        Crowd                `json:"crowd"`
+	Karaoke      Karaoke              `json:"karaoke"`
+	Links        LinksJSON            `json:"links"`
+	Notes        *NotesJSON           `json:"notes,omitempty"`
+	Progress     Progress             `json:"progress"`
+	Skip         *SkipJSON            `json:"skip"`
+	Source       Source               `json:"source"`
+	HuntID       mo.Option[string]    `json:"huntId"`
+	AddedAt      time.Time            `json:"addedAt"`
+	ProgressAt   time.Time            `json:"progressAt"`
+	DecidedAt    mo.Option[time.Time] `json:"decidedAt"`
 }
 
-// LinksJSON is a Song's links, null for none.
+// LinksJSON is null for none.
 type LinksJSON struct {
 	SpotifyTrackID *string `json:"spotifyTrackId"`
 	YouTubeURL     *string `json:"youtubeUrl"`
 	GeniusURL      *string `json:"geniusUrl"`
 }
 
-// NotesJSON is a Song's Song Notes.
 type NotesJSON struct {
 	Gist     string      `json:"gist"`
 	Chorus   []QuoteJSON `json:"chorus"`
@@ -238,81 +184,72 @@ type NotesJSON struct {
 	Japanese *string     `json:"japanese"`
 }
 
-// QuoteJSON is a quote of a Song and what its line means.
 type QuoteJSON struct {
 	Quote   string `json:"quote"`
 	Meaning string `json:"meaning"`
 }
 
-// SongSummaryJSON is a Song as the web app's lists give it.
+// SongSummaryJSON is a Song in the web app's lists.
 type SongSummaryJSON struct {
-	ID           string    `json:"id"`
-	Title        string    `json:"title"`
-	TitleReading *string   `json:"titleReading"`
-	Artist       string    `json:"artist"`
-	Language     Language  `json:"language"`
-	Kind         Kind      `json:"kind"`
-	Crowd        Crowd     `json:"crowd"`
-	Progress     Progress  `json:"progress"`
-	Links        LinksJSON `json:"links"`
-	Karaoke      Karaoke   `json:"karaoke"`
+	ID           string            `json:"id"`
+	Title        string            `json:"title"`
+	TitleReading mo.Option[string] `json:"titleReading"`
+	Artist       string            `json:"artist"`
+	Language     Language          `json:"language"`
+	Kind         Kind              `json:"kind"`
+	Crowd        Crowd             `json:"crowd"`
+	Progress     Progress          `json:"progress"`
+	Links        LinksJSON         `json:"links"`
+	Karaoke      Karaoke           `json:"karaoke"`
 }
 
-// HomeCardJSON is the Music Home Card: how many Songs are in the Inbox, at
-// Learning and in the Karaoke List, and the next Song Hunt.
+// HomeCardJSON is the Music Home Card.
 type HomeCardJSON struct {
-	Suggested int `json:"suggested"`
-	Learning  int `json:"learning"`
-	// Karaoke counts the Chorus and Full Songs.
-	Karaoke int `json:"karaoke"`
-	// NextHunt is when Nando next asks for a Song Hunt, or nil while Song
-	// Hunts are off or held back.
-	NextHunt *time.Time `json:"nextHunt"`
+	Suggested int                  `json:"suggested"`
+	Learning  int                  `json:"learning"`
+	Karaoke   int                  `json:"karaoke"`  // Chorus and Full
+	NextHunt  mo.Option[time.Time] `json:"nextHunt"` // None while Song Hunts are off or held back
 }
 
-// SkipJSON is why the Owner skipped a Song.
 type SkipJSON struct {
-	Reason  *SkipReason `json:"reason"`
-	Note    string      `json:"note"`
-	AskedAt *time.Time  `json:"askedAt"`
+	Reason  mo.Option[SkipReason] `json:"reason"`
+	Note    string                `json:"note"`
+	AskedAt mo.Option[time.Time]  `json:"askedAt"`
 }
 
 // AddSongJSON is what music_add_song is sent.
 type AddSongJSON struct {
-	Title        string     `json:"title"`
-	TitleReading *string    `json:"titleReading"`
-	Artist       string     `json:"artist"`
-	Language     Language   `json:"language"`
-	Kind         Kind       `json:"kind"`
-	Crowd        Crowd      `json:"crowd"`
-	Karaoke      Karaoke    `json:"karaoke"`
-	Links        *LinksJSON `json:"links"`
-	Notes        *NotesJSON `json:"notes"`
-	Progress     *Progress  `json:"progress"`
-	// HuntID is the open Song Hunt that suggests the Song, or nil.
-	HuntID *string `json:"huntId"`
+	Title        string               `json:"title"`
+	TitleReading mo.Option[string]    `json:"titleReading"`
+	Artist       string               `json:"artist"`
+	Language     Language             `json:"language"`
+	Kind         Kind                 `json:"kind"`
+	Crowd        Crowd                `json:"crowd"`
+	Karaoke      Karaoke              `json:"karaoke"`
+	Links        mo.Option[LinksJSON] `json:"links"`
+	Notes        mo.Option[NotesJSON] `json:"notes"`
+	Progress     mo.Option[Progress]  `json:"progress"`
+	HuntID       mo.Option[string]    `json:"huntId"` // the open Song Hunt that suggests it
 }
 
-// UpdateSongJSON is what music_update_song is sent: the id of the Song, and
-// the fields that change. Within karaoke and links, only the fields given
+// UpdateSongJSON is what music_update_song is sent: only what changes. Within karaoke and links, only the fields given
 // change; notes are replaced whole.
 type UpdateSongJSON struct {
-	ID           string           `json:"id"`
-	Title        *string          `json:"title"`
-	TitleReading *string          `json:"titleReading"`
-	Artist       *string          `json:"artist"`
-	Language     *Language        `json:"language"`
-	Kind         *Kind            `json:"kind"`
-	Crowd        *Crowd           `json:"crowd"`
-	Karaoke      map[string]*bool `json:"karaoke"`
-	Links        *LinksJSON       `json:"links"`
-	Notes        *NotesJSON       `json:"notes"`
-	Progress     *Progress        `json:"progress"`
-	Skip         *SkipChangeJSON  `json:"skip"`
+	ID           string                     `json:"id"`
+	Title        mo.Option[string]          `json:"title"`
+	TitleReading mo.Option[string]          `json:"titleReading"`
+	Artist       mo.Option[string]          `json:"artist"`
+	Language     mo.Option[Language]        `json:"language"`
+	Kind         mo.Option[Kind]            `json:"kind"`
+	Crowd        mo.Option[Crowd]           `json:"crowd"`
+	Karaoke      map[string]mo.Option[bool] `json:"karaoke"`
+	Links        mo.Option[LinksJSON]       `json:"links"`
+	Notes        mo.Option[NotesJSON]       `json:"notes"`
+	Progress     mo.Option[Progress]        `json:"progress"`
+	Skip         mo.Option[SkipChangeJSON]  `json:"skip"`
 }
 
-// SkipChangeJSON is the fields of a Song's skip that change.
 type SkipChangeJSON struct {
-	Reason *SkipReason `json:"reason"`
-	Note   *string     `json:"note"`
+	Reason mo.Option[SkipReason] `json:"reason"`
+	Note   mo.Option[string]     `json:"note"`
 }

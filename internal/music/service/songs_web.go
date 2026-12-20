@@ -8,14 +8,15 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/samber/mo"
+
 	coreutils "github.com/feriosch/nando-server/internal/core/utils"
 	"github.com/feriosch/nando-server/internal/music/model"
 	"github.com/feriosch/nando-server/internal/music/utils"
 )
 
-// Routes adds the web app's routes for Songs to mux, under /api/music/: its
-// lists, a Song's page, and the Owner's taps, which move a Song's Progress by
-// the rules the Tools follow.
+// Routes are the web app's lists, a Song's page, and the Owner's taps, which move a Song's Progress by the rules the
+// Tools follow.
 func (s *SongsService) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/music/home-card", s.homeCard)
 	mux.HandleFunc("GET /api/music/inbox", s.inbox)
@@ -26,48 +27,42 @@ func (s *SongsService) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/music/songs/{id}/progress", s.postProgress)
 }
 
-// homeCard answers the Music Home Card.
 func (s *SongsService) homeCard(w http.ResponseWriter, r *http.Request) {
-	counts, err := s.songs.CountByProgress(r.Context())
-	if err != nil {
-		coreutils.ServerError(w, err)
+	countsRes := s.songs.CountByProgress(r.Context())
+	if countsRes.IsError() {
+		coreutils.ServerError(w, countsRes.Error())
 		return
 	}
-	next, err := s.hunts.nextAsk(r.Context())
-	if err != nil {
-		coreutils.ServerError(w, err)
+	next := s.hunts.nextAsk(r.Context())
+	if next.IsError() {
+		coreutils.ServerError(w, next.Error())
 		return
 	}
+	counts := countsRes.MustGet()
 	coreutils.WriteJSON(w, http.StatusOK, model.HomeCardJSON{
 		Suggested: counts[model.Suggested],
 		Learning:  counts[model.Learning],
 		Karaoke:   counts[model.Chorus] + counts[model.Full],
-		NextHunt:  next,
+		NextHunt:  next.MustGet(),
 	})
 }
 
-// inbox answers the Suggested Songs, oldest first.
 func (s *SongsService) inbox(w http.ResponseWriter, r *http.Request) {
 	s.writeList(w, r, model.SongFilter{Progress: []model.Progress{model.Suggested}, OldestFirst: true})
 }
 
-// learning answers the Learning Songs, the longest at Learning first.
 func (s *SongsService) learning(w http.ResponseWriter, r *http.Request) {
 	s.writeList(w, r, model.SongFilter{Progress: []model.Progress{model.Learning}, OldestFirst: true})
 }
 
-// karaokeCrowds are the Crowds of the Songs each crowd of the Karaoke List
-// holds: a Song for Both is in either.
+// karaokeCrowds are the Crowds each crowd of the Karaoke List holds: a Song for Both is in either.
 var karaokeCrowds = map[string][]model.Crowd{
 	"":              crowds,
 	"japanese":      {model.JapaneseCrowd, model.Both},
 	"international": {model.InternationalCrowd, model.Both},
 }
 
-// karaoke answers the Karaoke List: the Chorus and Full Songs for the crowd
-// asked for, or all of them, grouped by language. Within a language Full
-// Songs come first, then Chorus ones, each by title, or by its reading for a
-// title that has one.
+// karaoke answers the Karaoke List (info.md).
 func (s *SongsService) karaoke(w http.ResponseWriter, r *http.Request) {
 	crowd := r.URL.Query().Get("crowd")
 	allowed, ok := karaokeCrowds[crowd]
@@ -75,12 +70,12 @@ func (s *SongsService) karaoke(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `crowd must be "japanese" or "international"`, http.StatusBadRequest)
 		return
 	}
-	list, err := s.songs.List(r.Context(), model.SongFilter{Progress: []model.Progress{model.Chorus, model.Full}})
-	if err != nil {
-		coreutils.ServerError(w, err)
+	listed := s.songs.List(r.Context(), model.SongFilter{Progress: []model.Progress{model.Chorus, model.Full}})
+	if listed.IsError() {
+		coreutils.ServerError(w, listed.Error())
 		return
 	}
-	list = slices.DeleteFunc(list, func(song model.Song) bool { return !slices.Contains(allowed, song.Crowd) })
+	list := slices.DeleteFunc(listed.MustGet(), func(song model.Song) bool { return !slices.Contains(allowed, song.Crowd) })
 	slices.SortFunc(list, func(a, b model.Song) int {
 		return cmp.Or(
 			cmp.Compare(progressRank(b.Progress), progressRank(a.Progress)),
@@ -99,15 +94,11 @@ func (s *SongsService) karaoke(w http.ResponseWriter, r *http.Request) {
 	coreutils.WriteJSON(w, http.StatusOK, groups)
 }
 
-// sortTitle is what the Karaoke List orders song by: its title's reading,
-// for a title that has one, such as a Japanese title in kanji, else its
-// title, in lower case either way.
+// sortTitle is the title's reading, for a title that has one, such as in kanji.
 func sortTitle(song model.Song) string {
 	return strings.ToLower(cmp.Or(song.TitleReading, song.Title))
 }
 
-// progressRank orders the Progress a Song can have in the Karaoke List: Full
-// above Chorus.
 func progressRank(p model.Progress) int {
 	if p == model.Full {
 		return 1
@@ -115,7 +106,6 @@ func progressRank(p model.Progress) int {
 	return 0
 }
 
-// songPage answers the Song with the id in the path, whole.
 func (s *SongsService) songPage(w http.ResponseWriter, r *http.Request) {
 	song, ok := s.fromPath(w, r)
 	if !ok {
@@ -124,16 +114,13 @@ func (s *SongsService) songPage(w http.ResponseWriter, r *http.Request) {
 	coreutils.WriteJSON(w, http.StatusOK, toSongJSON(song, true))
 }
 
-// decisions are where each of the Owner's decisions on a Suggested Song
-// moves it.
+// decisions are where each of the Owner's decisions on a Suggested Song moves it.
 var decisions = map[string]model.Progress{"keep": model.Learning, "known": model.Chorus, "skip": model.Skipped}
 
-// postDecision decides the Suggested Song in the path: keep, known or skip,
-// with an optional Skip Reason.
 func (s *SongsService) postDecision(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Decision   string            `json:"decision"`
-		SkipReason *model.SkipReason `json:"skipReason"`
+		Decision   string                      `json:"decision"`
+		SkipReason mo.Option[model.SkipReason] `json:"skipReason"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, "the body isn't a decision", http.StatusBadRequest)
@@ -144,12 +131,12 @@ func (s *SongsService) postDecision(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `decision must be "keep", "known" or "skip"`, http.StatusBadRequest)
 		return
 	}
-	if reason := body.SkipReason; reason != nil {
+	if reason, ok := body.SkipReason.Get(); ok {
 		if to != model.Skipped {
 			http.Error(w, "skipReason is only for skip", http.StatusBadRequest)
 			return
 		}
-		if !slices.Contains(skipReasons, *reason) {
+		if !slices.Contains(skipReasons, reason) {
 			http.Error(w, `skipReason must be "not_my_vibe", "too_hard", "nobody_sings" or "other"`, http.StatusBadRequest)
 			return
 		}
@@ -157,12 +144,9 @@ func (s *SongsService) postDecision(w http.ResponseWriter, r *http.Request) {
 	s.writeTap(w, r, []model.Progress{model.Suggested}, to, body.SkipReason)
 }
 
-// tapped are the Progresses a decided Song moves between by a tap, up a step
-// or back down to undo a wrong tap.
+// tapped are the Progresses a decided Song moves between by a tap, up or back down to undo a wrong tap.
 var tapped = []model.Progress{model.Learning, model.Chorus, model.Full}
 
-// postProgress moves the Song in the path, at Learning, Chorus or Full, to
-// another of them.
 func (s *SongsService) postProgress(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Progress model.Progress `json:"progress"`
@@ -175,18 +159,17 @@ func (s *SongsService) postProgress(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `progress must be "learning", "chorus" or "full"`, http.StatusBadRequest)
 		return
 	}
-	s.writeTap(w, r, tapped, body.Progress, nil)
+	s.writeTap(w, r, tapped, body.Progress, mo.None[model.SkipReason]())
 }
 
-// writeTap moves the Song in the path, at one of the Progresses from, to the
-// Progress to, and answers it. A Song at another Progress, or moved
-// meanwhile, is 409, and one gone meanwhile 404.
-func (s *SongsService) writeTap(w http.ResponseWriter, r *http.Request, from []model.Progress, to model.Progress, reason *model.SkipReason) {
+// writeTap answers 409 for a Song at another Progress, or moved meanwhile, and 404 for one gone meanwhile.
+func (s *SongsService) writeTap(w http.ResponseWriter, r *http.Request, from []model.Progress, to model.Progress, reason mo.Option[model.SkipReason]) {
 	song, ok := s.fromPath(w, r)
 	if !ok {
 		return
 	}
-	song, err := s.tap(r.Context(), song, from, to, reason)
+	tapped := s.tap(r.Context(), song, from, to, reason)
+	err := tapped.Error()
 	var refusal utils.Refusal
 	switch {
 	case errors.Is(err, coreutils.ErrNotFound):
@@ -196,42 +179,39 @@ func (s *SongsService) writeTap(w http.ResponseWriter, r *http.Request, from []m
 	case err != nil:
 		coreutils.ServerError(w, err)
 	default:
-		coreutils.WriteJSON(w, http.StatusOK, toSongJSON(song, true))
+		coreutils.WriteJSON(w, http.StatusOK, toSongJSON(tapped.MustGet(), true))
 	}
 }
 
-// fromPath is the Song with the id in r's path, or false once it answered
-// 404, or 500 for another error.
+// fromPath is the Song with the id in r's path, or false once it answered 404 or 500.
 func (s *SongsService) fromPath(w http.ResponseWriter, r *http.Request) (model.Song, bool) {
-	song, err := s.songs.Find(r.Context(), r.PathValue("id"))
-	if errors.Is(err, coreutils.ErrNotFound) {
+	song := s.songs.Find(r.Context(), r.PathValue("id"))
+	if errors.Is(song.Error(), coreutils.ErrNotFound) {
 		http.Error(w, "no such Song", http.StatusNotFound)
-		return song, false
+		return model.Song{}, false
 	}
-	if err != nil {
-		coreutils.ServerError(w, err)
-		return song, false
+	if song.IsError() {
+		coreutils.ServerError(w, song.Error())
+		return model.Song{}, false
 	}
-	return song, true
+	return song.MustGet(), true
 }
 
-// writeList answers the summaries of the Songs filter holds, in its order.
 func (s *SongsService) writeList(w http.ResponseWriter, r *http.Request, filter model.SongFilter) {
-	list, err := s.songs.List(r.Context(), filter)
-	if err != nil {
-		coreutils.ServerError(w, err)
+	list := s.songs.List(r.Context(), filter)
+	if list.IsError() {
+		coreutils.ServerError(w, list.Error())
 		return
 	}
-	coreutils.WriteJSON(w, http.StatusOK, toSummaries(list))
+	coreutils.WriteJSON(w, http.StatusOK, toSummaries(list.MustGet()))
 }
 
-// toSummaries are songs as the web app's lists give them.
 func toSummaries(songs []model.Song) []model.SongSummaryJSON {
 	summaries := []model.SongSummaryJSON{}
 	for _, song := range songs {
 		j := toSongJSON(song, false)
 		summaries = append(summaries, model.SongSummaryJSON{
-			ID: j.ID, Title: j.Title, TitleReading: j.TitleReading, Artist: j.Artist, Language: j.Language,
+			ID: j.ID, Title: j.Title, TitleReading: mo.PointerToOption(j.TitleReading), Artist: j.Artist, Language: j.Language,
 			Kind: j.Kind, Crowd: j.Crowd, Progress: j.Progress, Links: j.Links, Karaoke: j.Karaoke,
 		})
 	}
