@@ -2,9 +2,11 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 
+	"github.com/samber/mo"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -14,28 +16,22 @@ import (
 	"github.com/feriosch/nando-server/internal/japanese/utils"
 )
 
-// NewWords returns the WordsRepository over the words collection in db,
-// first creating any indexes it lacks.
-func NewWords(ctx context.Context, db *mongo.Database) (model.WordsRepository, error) {
+func NewWords(ctx context.Context, db *mongo.Database) mo.Result[model.WordsRepository] {
 	collection := db.Collection("words")
-	// One Word per spelling and reading. A kana Word has no hiragana field,
-	// which the index takes as null, so kana Words are unique by spelling.
 	_, err := collection.Indexes().CreateOne(ctx, mongo.IndexModel{
 		Keys:    bson.D{{Key: "word", Value: 1}, {Key: "hiragana", Value: 1}},
 		Options: options.Index().SetUnique(true).SetName("spelling_reading"),
 	})
 	if err != nil {
-		return nil, err
+		return mo.Err[model.WordsRepository](err)
 	}
-	return words{collection: collection}, nil
+	return mo.Ok[model.WordsRepository](words{collection: collection})
 }
 
-// words is the words collection.
 type words struct {
 	collection *mongo.Collection
 }
 
-// wordDocument is a Word as it is stored.
 type wordDocument struct {
 	ID       bson.ObjectID  `bson:"_id"`
 	Word     string         `bson:"word"`
@@ -44,39 +40,33 @@ type wordDocument struct {
 	Group    string         `bson:"group"`
 	Type     map[string]int `bson:"type"`
 	Tags     []string       `bson:"tags"`
-	// Register is nil while the Word is Unrated.
-	Register  *registerDocument `bson:"register"`
-	Notes     string            `bson:"notes"`
+	// Register is None while the Word is Unrated.
+	Register  mo.Option[registerDocument] `bson:"register"`
+	Notes     string                      `bson:"notes"`
 	Sentences []struct {
 		Sentence    string `bson:"sentence"`
 		Translation string `bson:"translation"`
 	} `bson:"sentences"`
-	// Related holds both the Word's sides of its Word Links, which name the
-	// other Word by wordId, and its Hints, which have no wordId.
+	// Related holds the Word's sides of its Word Links, and its Hints, which have no wordId.
 	Related []struct {
-		WordID *bson.ObjectID `bson:"wordId"`
-		Word   string         `bson:"word"`
-		Type   string         `bson:"type"`
-		Note   string         `bson:"note"`
-		Tags   []string       `bson:"tags"`
+		WordID mo.Option[bson.ObjectID] `bson:"wordId"`
+		Word   string                   `bson:"word"`
+		Type   string                   `bson:"type"`
+		Note   string                   `bson:"note"`
+		Tags   []string                 `bson:"tags"`
 	} `bson:"related"`
 }
 
-// registerDocument is a Word's Register as it is stored.
 type registerDocument struct {
 	Medium    int `bson:"medium"`
 	Formality int `bson:"formality"`
 }
 
-// toRegister is the Register d stores, or nil while the Word is Unrated.
-func (d *registerDocument) toRegister() *model.Register {
-	if d == nil {
-		return nil
-	}
-	return &model.Register{Medium: d.Medium, Formality: d.Formality}
+func toRegister(d mo.Option[registerDocument]) mo.Option[model.Register] {
+	register, ok := d.Get()
+	return mo.TupleToOption(model.Register(register), ok)
 }
 
-// registerBSON is register as it is stored.
 func registerBSON(register model.Register) bson.D {
 	return bson.D{{Key: "medium", Value: register.Medium}, {Key: "formality", Value: register.Formality}}
 }
@@ -92,38 +82,37 @@ func (d wordDocument) toWord() model.Word {
 		Tags:     d.Tags,
 		Notes:    d.Notes,
 	}
-	w.Register = d.Register.toRegister()
+	w.Register = toRegister(d.Register)
 	for _, s := range d.Sentences {
 		w.Sentences = append(w.Sentences, model.Sentence(s))
 	}
 	for _, rel := range d.Related {
-		if rel.WordID == nil {
+		other, ok := rel.WordID.Get()
+		if !ok {
 			w.Hints = append(w.Hints, model.Hint{Text: rel.Word, Note: rel.Note})
 			continue
 		}
-		w.WordLinks = append(w.WordLinks, model.WordLink{WordID: rel.WordID.Hex(), Kind: rel.Type, Note: rel.Note, NuanceTags: rel.Tags})
+		w.WordLinks = append(w.WordLinks, model.WordLink{WordID: other.Hex(), Kind: rel.Type, Note: rel.Note, NuanceTags: rel.Tags})
 	}
 	return w
 }
 
-func (r words) GetManyBySearch(ctx context.Context, q string, limit int) ([]model.Word, error) {
+func (r words) GetManyBySearch(ctx context.Context, q string, limit int) mo.Result[[]model.Word] {
 	return r.search(ctx, q, []string{"word", "hiragana", "spanish"}, limit)
 }
 
-// searchedFields are the stored fields each WordField is.
 var searchedFields = map[model.WordField]string{model.SpellingField: "word", model.SpanishField: "spanish"}
 
-func (r words) GetManyBySearchIn(ctx context.Context, q string, field model.WordField, limit int) ([]model.Word, error) {
+func (r words) GetManyBySearchIn(ctx context.Context, q string, field model.WordField, limit int) mo.Result[[]model.Word] {
 	stored, ok := searchedFields[field]
 	if !ok {
-		return nil, fmt.Errorf("a search can't look in %q alone", field)
+		return mo.Err[[]model.Word](fmt.Errorf("a search can't look in %q alone", field))
 	}
 	return r.search(ctx, q, []string{stored}, limit)
 }
 
-// search returns up to limit Words in which any of fields contains q, ranked
-// as GetManyBySearch says.
-func (r words) search(ctx context.Context, q string, fields []string, limit int) ([]model.Word, error) {
+// search is GetManyBySearch over fields.
+func (r words) search(ctx context.Context, q string, fields []string, limit int) mo.Result[[]model.Word] {
 	pattern := utils.SearchPattern(q)
 	cursor, err := r.collection.Aggregate(ctx, mongo.Pipeline{
 		{{Key: "$match", Value: utils.MatchesAny(pattern, fields...)}},
@@ -136,83 +125,86 @@ func (r words) search(ctx context.Context, q string, fields []string, limit int)
 		{{Key: "$project", Value: rowFields}},
 	})
 	if err != nil {
-		return nil, err
+		return mo.Err[[]model.Word](err)
 	}
 	return toWords(ctx, cursor)
 }
 
-// toWords reads every Word from cursor.
-func toWords(ctx context.Context, cursor *mongo.Cursor) ([]model.Word, error) {
+func toWords(ctx context.Context, cursor *mongo.Cursor) mo.Result[[]model.Word] {
 	var docs []wordDocument
 	if err := cursor.All(ctx, &docs); err != nil {
-		return nil, err
+		return mo.Err[[]model.Word](err)
 	}
 	list := make([]model.Word, len(docs))
 	for i, d := range docs {
 		list[i] = d.toWord()
 	}
-	return list, nil
+	return mo.Ok(list)
 }
 
-// rowFields projects what a list shows of a Word.
 var rowFields = bson.D{{Key: "word", Value: 1}, {Key: "hiragana", Value: 1}, {Key: "spanish", Value: 1}, {Key: "group", Value: 1}, {Key: "register", Value: 1}}
 
-func (r words) GetOneByID(ctx context.Context, id string) (model.Word, error) {
-	oid, err := objectID(id)
-	if err != nil {
-		return model.Word{}, err
+func (r words) GetOneByID(ctx context.Context, id string) mo.Result[model.Word] {
+	oid := objectID(id)
+	if oid.IsError() {
+		return mo.Err[model.Word](oid.Error())
 	}
 	var d wordDocument
-	if err := r.collection.FindOne(ctx, bson.D{{Key: "_id", Value: oid}}).Decode(&d); err != nil {
-		return model.Word{}, coreutils.NotFound(err)
+	err := r.collection.FindOne(ctx, bson.D{{Key: "_id", Value: oid.MustGet()}}).Decode(&d)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return mo.Err[model.Word](coreutils.ErrNotFound)
 	}
-	return d.toWord(), nil
+	if err != nil {
+		return mo.Err[model.Word](err)
+	}
+	return mo.Ok(d.toWord())
 }
 
-func (r words) CountTags(ctx context.Context) (wordTags, nuanceTags []model.TagCount, err error) {
-	if wordTags, err = r.countTags(ctx, mongo.Pipeline{
+func (r words) CountTags(ctx context.Context) mo.Result[model.TagCounts] {
+	wordTags := r.countTags(ctx, mongo.Pipeline{
 		{{Key: "$unwind", Value: "$tags"}},
 		{{Key: "$group", Value: bson.D{{Key: "_id", Value: "$tags"}, {Key: "count", Value: bson.D{{Key: "$sum", Value: 1}}}}}},
-	}); err != nil {
-		return nil, nil, err
+	})
+	if wordTags.IsError() {
+		return mo.Err[model.TagCounts](wordTags.Error())
 	}
 	// Only Word Links: a Hint has no wordId, and no Nuance Tags in Nando.
-	nuanceTags, err = r.countTags(ctx, mongo.Pipeline{
+	nuanceTags := r.countTags(ctx, mongo.Pipeline{
 		{{Key: "$unwind", Value: "$related"}},
 		{{Key: "$match", Value: bson.D{{Key: "related.wordId", Value: bson.D{{Key: "$type", Value: "objectId"}}}}}},
 		{{Key: "$unwind", Value: "$related.tags"}},
 		{{Key: "$group", Value: bson.D{{Key: "_id", Value: "$related.tags"}, {Key: "count", Value: bson.D{{Key: "$sum", Value: 1}}}}}},
 	})
-	return wordTags, nuanceTags, err
+	if nuanceTags.IsError() {
+		return mo.Err[model.TagCounts](nuanceTags.Error())
+	}
+	return mo.Ok(model.TagCounts{WordTags: wordTags.MustGet(), NuanceTags: nuanceTags.MustGet()})
 }
 
-// countTags runs pipeline, which groups tags as {_id: tag, count}, and
-// returns them most used first, then alphabetically.
-func (r words) countTags(ctx context.Context, pipeline mongo.Pipeline) ([]model.TagCount, error) {
+// countTags runs pipeline, which groups tags as {_id: tag, count}.
+func (r words) countTags(ctx context.Context, pipeline mongo.Pipeline) mo.Result[[]model.TagCount] {
 	pipeline = append(pipeline, bson.D{{Key: "$sort", Value: bson.D{{Key: "count", Value: -1}, {Key: "_id", Value: 1}}}})
 	cursor, err := r.collection.Aggregate(ctx, pipeline)
 	if err != nil {
-		return nil, err
+		return mo.Err[[]model.TagCount](err)
 	}
 	var docs []struct {
 		Tag   string `bson:"_id"`
 		Count int    `bson:"count"`
 	}
 	if err := cursor.All(ctx, &docs); err != nil {
-		return nil, err
+		return mo.Err[[]model.TagCount](err)
 	}
 	counts := make([]model.TagCount, len(docs))
 	for i, d := range docs {
 		counts[i] = model.TagCount(d)
 	}
-	return counts, nil
+	return mo.Ok(counts)
 }
 
-func (r words) Insert(ctx context.Context, word model.Word) (string, error) {
+func (r words) Insert(ctx context.Context, word model.Word) mo.Result[string] {
 	id := bson.NewObjectID()
 	doc := bson.D{{Key: "_id", Value: id}, {Key: "word", Value: word.Word}}
-	// Stored as benkyo stored them: no hiragana for a kana Word, no notes when
-	// there are none.
 	if word.Hiragana != "" {
 		doc = append(doc, bson.E{Key: "hiragana", Value: word.Hiragana})
 	}
@@ -222,9 +214,8 @@ func (r words) Insert(ctx context.Context, word model.Word) (string, error) {
 		bson.E{Key: "group", Value: word.Group},
 		bson.E{Key: "tags", Value: word.Tags},
 	)
-	// An Unrated Word has no register field.
-	if word.Register != nil {
-		doc = append(doc, bson.E{Key: "register", Value: registerBSON(*word.Register)})
+	if register, ok := word.Register.Get(); ok {
+		doc = append(doc, bson.E{Key: "register", Value: registerBSON(register)})
 	}
 	if word.Notes != "" {
 		doc = append(doc, bson.E{Key: "notes", Value: word.Notes})
@@ -232,49 +223,49 @@ func (r words) Insert(ctx context.Context, word model.Word) (string, error) {
 	doc = append(doc, bson.E{Key: "sentences", Value: sentencesBSON(word.Sentences)}, bson.E{Key: "related", Value: bson.A{}})
 	if _, err := r.collection.InsertOne(ctx, doc); err != nil {
 		if mongo.IsDuplicateKeyError(err) {
-			return "", model.ErrWordExists
+			return mo.Err[string](model.ErrWordExists)
 		}
-		return "", err
+		return mo.Err[string](err)
 	}
-	return id.Hex(), nil
+	return mo.Ok(id.Hex())
 }
 
-func (r words) Update(ctx context.Context, id string, changes model.WordChanges) error {
-	oid, err := objectID(id)
-	if err != nil {
-		return err
+func (r words) Update(ctx context.Context, id string, changes model.WordChanges) mo.Result[bool] {
+	oid := objectID(id)
+	if oid.IsError() {
+		return mo.Err[bool](oid.Error())
 	}
 	set, unset := bson.D{}, bson.D{}
-	// setOrUnset sets field to value, or removes it if value is "", as benkyo
-	// stored a kana Word with no hiragana and a Word without notes.
-	setOrUnset := func(field string, value *string) {
+	// setOrUnset removes field for "", as benkyo stored a kana Word with no hiragana and a Word without notes.
+	setOrUnset := func(field string, value mo.Option[string]) {
+		v, ok := value.Get()
 		switch {
-		case value == nil:
-		case *value == "":
+		case !ok:
+		case v == "":
 			unset = append(unset, bson.E{Key: field, Value: ""})
 		default:
-			set = append(set, bson.E{Key: field, Value: *value})
+			set = append(set, bson.E{Key: field, Value: v})
 		}
 	}
-	if changes.Word != nil {
-		set = append(set, bson.E{Key: "word", Value: *changes.Word})
+	if word, ok := changes.Word.Get(); ok {
+		set = append(set, bson.E{Key: "word", Value: word})
 	}
 	setOrUnset("hiragana", changes.Hiragana)
-	if changes.Spanish != nil {
-		set = append(set, bson.E{Key: "spanish", Value: *changes.Spanish})
+	if spanish, ok := changes.Spanish.Get(); ok {
+		set = append(set, bson.E{Key: "spanish", Value: spanish})
 	}
 	if changes.Type != nil {
 		set = append(set, bson.E{Key: "type", Value: changes.Type})
 	}
-	if changes.Tags != nil {
-		set = append(set, bson.E{Key: "tags", Value: *changes.Tags})
+	if tags, ok := changes.Tags.Get(); ok {
+		set = append(set, bson.E{Key: "tags", Value: tags})
 	}
-	if changes.Register != nil {
-		set = append(set, bson.E{Key: "register", Value: registerBSON(*changes.Register)})
+	if register, ok := changes.Register.Get(); ok {
+		set = append(set, bson.E{Key: "register", Value: registerBSON(register)})
 	}
 	setOrUnset("notes", changes.Notes)
-	if changes.Sentences != nil {
-		set = append(set, bson.E{Key: "sentences", Value: sentencesBSON(*changes.Sentences)})
+	if sentences, ok := changes.Sentences.Get(); ok {
+		set = append(set, bson.E{Key: "sentences", Value: sentencesBSON(sentences)})
 	}
 	update := bson.D{}
 	if len(set) > 0 {
@@ -283,32 +274,35 @@ func (r words) Update(ctx context.Context, id string, changes model.WordChanges)
 	if len(unset) > 0 {
 		update = append(update, bson.E{Key: "$unset", Value: unset})
 	}
-	res, err := r.collection.UpdateByID(ctx, oid, update)
+	res, err := r.collection.UpdateByID(ctx, oid.MustGet(), update)
 	if mongo.IsDuplicateKeyError(err) {
-		return model.ErrWordExists
+		return mo.Err[bool](model.ErrWordExists)
 	}
-	if err := coreutils.Matched(res, err); err != nil {
-		return err
+	if err != nil {
+		return mo.Err[bool](err)
 	}
-	if len(changes.RemoveTags) == 0 || changes.Tags != nil {
-		return nil
+	if res.MatchedCount == 0 {
+		return mo.Err[bool](coreutils.ErrNotFound)
+	}
+	if len(changes.RemoveTags) == 0 || changes.Tags.IsPresent() {
+		return mo.Ok(res.Acknowledged)
 	}
 	// Only where tags is a list: $pull fails on a Word stored with none.
-	_, err = r.collection.UpdateOne(ctx,
-		bson.D{{Key: "_id", Value: oid}, {Key: "tags", Value: bson.D{{Key: "$type", Value: "array"}}}},
+	res, err = r.collection.UpdateOne(ctx,
+		bson.D{{Key: "_id", Value: oid.MustGet()}, {Key: "tags", Value: bson.D{{Key: "$type", Value: "array"}}}},
 		bson.D{{Key: "$pull", Value: bson.D{{Key: "tags", Value: bson.D{{Key: "$in", Value: changes.RemoveTags}}}}}})
-	return err
+	if err != nil {
+		return mo.Err[bool](err)
+	}
+	return mo.Ok(res.Acknowledged)
 }
 
-func (r words) AddWordLinkSide(ctx context.Context, id string, side model.WordLink) (bool, error) {
-	oid, err := objectID(id)
-	if err != nil {
-		return false, err
+func (r words) AddWordLinkSide(ctx context.Context, id string, side model.WordLink) mo.Result[bool] {
+	ids := objectIDs(id, side.WordID)
+	if ids.IsError() {
+		return mo.Err[bool](ids.Error())
 	}
-	other, err := objectID(side.WordID)
-	if err != nil {
-		return false, err
-	}
+	oid, other := ids.MustGet()[0], ids.MustGet()[1]
 	filter := bson.D{{Key: "_id", Value: oid}, {Key: "related.wordId", Value: bson.D{{Key: "$ne", Value: other}}}}
 	push := bson.D{{Key: "$push", Value: bson.D{{Key: "related", Value: bson.D{
 		{Key: "wordId", Value: other},
@@ -318,57 +312,65 @@ func (r words) AddWordLinkSide(ctx context.Context, id string, side model.WordLi
 	}}}}}
 	res, err := r.collection.UpdateOne(ctx, filter, push)
 	if err != nil {
-		return false, err
+		return mo.Err[bool](err)
 	}
-	return res.ModifiedCount == 1, nil
+	return mo.Ok(res.ModifiedCount == 1)
 }
 
-func (r words) UpdateWordLinkSide(ctx context.Context, id, otherID string, changes model.WordLinkChanges) error {
-	oid, other, err := objectIDs(id, otherID)
-	if err != nil {
-		return err
+func (r words) UpdateWordLinkSide(ctx context.Context, id, otherID string, changes model.WordLinkChanges) mo.Result[bool] {
+	ids := objectIDs(id, otherID)
+	if ids.IsError() {
+		return mo.Err[bool](ids.Error())
 	}
+	oid, other := ids.MustGet()[0], ids.MustGet()[1]
 	set := bson.D{}
-	if changes.Kind != nil {
-		set = append(set, bson.E{Key: "related.$[side].type", Value: *changes.Kind})
+	if kind, ok := changes.Kind.Get(); ok {
+		set = append(set, bson.E{Key: "related.$[side].type", Value: kind})
 	}
-	if changes.Note != nil {
-		set = append(set, bson.E{Key: "related.$[side].note", Value: *changes.Note})
+	if note, ok := changes.Note.Get(); ok {
+		set = append(set, bson.E{Key: "related.$[side].note", Value: note})
 	}
-	if changes.NuanceTags != nil {
-		set = append(set, bson.E{Key: "related.$[side].tags", Value: *changes.NuanceTags})
+	if nuanceTags, ok := changes.NuanceTags.Get(); ok {
+		set = append(set, bson.E{Key: "related.$[side].tags", Value: nuanceTags})
 	}
 	res, err := r.collection.UpdateOne(ctx,
 		bson.D{{Key: "_id", Value: oid}, {Key: "related.wordId", Value: other}},
 		bson.D{{Key: "$set", Value: set}},
 		options.UpdateOne().SetArrayFilters([]any{bson.D{{Key: "side.wordId", Value: other}}}),
 	)
-	return coreutils.Matched(res, err)
+	if err != nil {
+		return mo.Err[bool](err)
+	}
+	if res.MatchedCount == 0 {
+		return mo.Err[bool](coreutils.ErrNotFound)
+	}
+	return mo.Ok(res.Acknowledged)
 }
 
-func (r words) RemoveWordLinkSide(ctx context.Context, id, otherID string) (bool, error) {
-	oid, other, err := objectIDs(id, otherID)
-	if err != nil {
-		return false, nil
+func (r words) RemoveWordLinkSide(ctx context.Context, id, otherID string) mo.Result[bool] {
+	ids := objectIDs(id, otherID)
+	if ids.IsError() {
+		return mo.Ok(false)
 	}
+	oid, other := ids.MustGet()[0], ids.MustGet()[1]
 	res, err := r.collection.UpdateByID(ctx, oid, bson.D{{Key: "$pull", Value: bson.D{{Key: "related", Value: bson.D{{Key: "wordId", Value: other}}}}}})
 	if err != nil {
-		return false, err
+		return mo.Err[bool](err)
 	}
-	return res.ModifiedCount == 1, nil
+	return mo.Ok(res.ModifiedCount == 1)
 }
 
-// hintWith matches a Hint with text in related: an entry with no wordId.
+// hintWith matches a Hint with text: an entry with no wordId.
 func hintWith(text string) bson.D {
 	return bson.D{{Key: "word", Value: text}, {Key: "wordId", Value: bson.D{{Key: "$exists", Value: false}}}}
 }
 
-func (r words) AddHint(ctx context.Context, id string, hint model.Hint) (bool, error) {
-	oid, err := objectID(id)
-	if err != nil {
-		return false, err
+func (r words) AddHint(ctx context.Context, id string, hint model.Hint) mo.Result[bool] {
+	oid := objectID(id)
+	if oid.IsError() {
+		return mo.Err[bool](oid.Error())
 	}
-	filter := bson.D{{Key: "_id", Value: oid}, {Key: "related", Value: bson.D{{Key: "$not", Value: bson.D{{Key: "$elemMatch", Value: hintWith(hint.Text)}}}}}}
+	filter := bson.D{{Key: "_id", Value: oid.MustGet()}, {Key: "related", Value: bson.D{{Key: "$not", Value: bson.D{{Key: "$elemMatch", Value: hintWith(hint.Text)}}}}}}
 	// Stored as benkyo stored Hints, which the Cards read.
 	push := bson.D{{Key: "$push", Value: bson.D{{Key: "related", Value: bson.D{
 		{Key: "word", Value: hint.Text},
@@ -378,101 +380,119 @@ func (r words) AddHint(ctx context.Context, id string, hint model.Hint) (bool, e
 	}}}}}
 	res, err := r.collection.UpdateOne(ctx, filter, push)
 	if err != nil {
-		return false, err
+		return mo.Err[bool](err)
 	}
-	return res.ModifiedCount == 1, nil
+	return mo.Ok(res.ModifiedCount == 1)
 }
 
-func (r words) RemoveHint(ctx context.Context, id, text string) (bool, error) {
-	oid, err := objectID(id)
-	if err != nil {
-		return false, nil // no Word has that id, so no Hint is removed
+func (r words) RemoveHint(ctx context.Context, id, text string) mo.Result[bool] {
+	oid := objectID(id)
+	if oid.IsError() {
+		return mo.Ok(false) // no Word has that id, so no Hint is removed
 	}
-	res, err := r.collection.UpdateByID(ctx, oid, bson.D{{Key: "$pull", Value: bson.D{{Key: "related", Value: hintWith(text)}}}})
+	res, err := r.collection.UpdateByID(ctx, oid.MustGet(), bson.D{{Key: "$pull", Value: bson.D{{Key: "related", Value: hintWith(text)}}}})
 	if err != nil {
-		return false, err
+		return mo.Err[bool](err)
 	}
-	return res.ModifiedCount == 1, nil
+	return mo.Ok(res.ModifiedCount == 1)
 }
 
-func (r words) SetGroup(ctx context.Context, id, group string) error {
-	oid, err := objectID(id)
-	if err != nil {
-		return err
+func (r words) SetGroup(ctx context.Context, id, group string) mo.Result[bool] {
+	oid := objectID(id)
+	if oid.IsError() {
+		return mo.Err[bool](oid.Error())
 	}
-	res, err := r.collection.UpdateByID(ctx, oid, bson.D{{Key: "$set", Value: bson.D{{Key: "group", Value: group}}}})
-	return coreutils.Matched(res, err)
+	res, err := r.collection.UpdateByID(ctx, oid.MustGet(), bson.D{{Key: "$set", Value: bson.D{{Key: "group", Value: group}}}})
+	if err != nil {
+		return mo.Err[bool](err)
+	}
+	if res.MatchedCount == 0 {
+		return mo.Err[bool](coreutils.ErrNotFound)
+	}
+	return mo.Ok(res.Acknowledged)
 }
 
-// pullSideTo is an update removing a side of a Word Link to the Word with oid.
 func pullSideTo(oid bson.ObjectID) bson.D {
 	return bson.D{{Key: "$pull", Value: bson.D{{Key: "related", Value: bson.D{{Key: "wordId", Value: oid}}}}}}
 }
 
-func (r words) RemoveWordLinksTo(ctx context.Context, id string) error {
-	oid, err := objectID(id)
-	if err != nil {
-		return err
+func (r words) RemoveWordLinksTo(ctx context.Context, id string) mo.Result[bool] {
+	oid := objectID(id)
+	if oid.IsError() {
+		return mo.Err[bool](oid.Error())
 	}
-	_, err = r.collection.UpdateMany(ctx, bson.D{{Key: "related.wordId", Value: oid}}, pullSideTo(oid))
-	return err
+	res, err := r.collection.UpdateMany(ctx, bson.D{{Key: "related.wordId", Value: oid.MustGet()}}, pullSideTo(oid.MustGet()))
+	if err != nil {
+		return mo.Err[bool](err)
+	}
+	return mo.Ok(res.Acknowledged)
 }
 
-func (r words) RepointWordLinks(ctx context.Context, fromID, toID string) error {
-	from, to, err := objectIDs(fromID, toID)
-	if err != nil {
-		return err
+func (r words) RepointWordLinks(ctx context.Context, fromID, toID string) mo.Result[bool] {
+	ids := objectIDs(fromID, toID)
+	if ids.IsError() {
+		return mo.Err[bool](ids.Error())
 	}
+	from, to := ids.MustGet()[0], ids.MustGet()[1]
 	// A Word with sides to both keeps its side to toID.
 	both := bson.D{{Key: "_id", Value: bson.D{{Key: "$ne", Value: to}}}, {Key: "$and", Value: bson.A{
 		bson.D{{Key: "related.wordId", Value: from}},
 		bson.D{{Key: "related.wordId", Value: to}},
 	}}}
 	if _, err := r.collection.UpdateMany(ctx, both, pullSideTo(from)); err != nil {
-		return err
+		return mo.Err[bool](err)
 	}
-	_, err = r.collection.UpdateMany(ctx,
+	_, err := r.collection.UpdateMany(ctx,
 		bson.D{{Key: "_id", Value: bson.D{{Key: "$ne", Value: to}}}, {Key: "related.wordId", Value: from}},
 		bson.D{{Key: "$set", Value: bson.D{{Key: "related.$[side].wordId", Value: to}}}},
 		options.UpdateMany().SetArrayFilters([]any{bson.D{{Key: "side.wordId", Value: from}}}),
 	)
 	if err != nil {
-		return err
+		return mo.Err[bool](err)
 	}
-	_, err = r.collection.UpdateByID(ctx, to, pullSideTo(from))
-	return err
-}
-
-func (r words) Delete(ctx context.Context, id string) error {
-	oid, err := objectID(id)
+	res, err := r.collection.UpdateByID(ctx, to, pullSideTo(from))
 	if err != nil {
-		return err
+		return mo.Err[bool](err)
 	}
-	return coreutils.Deleted(r.collection.DeleteOne(ctx, bson.D{{Key: "_id", Value: oid}}))
+	return mo.Ok(res.Acknowledged)
 }
 
-// objectID is the ObjectId of a Word's id, or Core's utils.ErrNotFound if it
-// isn't one: no Word has it.
-func objectID(id string) (bson.ObjectID, error) {
+func (r words) Delete(ctx context.Context, id string) mo.Result[bool] {
+	oid := objectID(id)
+	if oid.IsError() {
+		return mo.Err[bool](oid.Error())
+	}
+	res, err := r.collection.DeleteOne(ctx, bson.D{{Key: "_id", Value: oid.MustGet()}})
+	if err != nil {
+		return mo.Err[bool](err)
+	}
+	if res.DeletedCount == 0 {
+		return mo.Err[bool](coreutils.ErrNotFound)
+	}
+	return mo.Ok(res.Acknowledged)
+}
+
+// objectID is Core's utils.ErrNotFound for an id that isn't an ObjectId: no Word has it.
+func objectID(id string) mo.Result[bson.ObjectID] {
 	oid, err := bson.ObjectIDFromHex(id)
 	if err != nil {
-		return oid, coreutils.ErrNotFound
+		return mo.Err[bson.ObjectID](coreutils.ErrNotFound)
 	}
-	return oid, nil
+	return mo.Ok(oid)
 }
 
-// objectIDs are the ObjectIds of two Words' ids, or Core's utils.ErrNotFound
-// if either isn't one.
-func objectIDs(id, otherID string) (bson.ObjectID, bson.ObjectID, error) {
-	oid, err := objectID(id)
-	if err != nil {
-		return oid, oid, err
+func objectIDs(id, otherID string) mo.Result[[2]bson.ObjectID] {
+	oid := objectID(id)
+	if oid.IsError() {
+		return mo.Err[[2]bson.ObjectID](oid.Error())
 	}
-	other, err := objectID(otherID)
-	return oid, other, err
+	other := objectID(otherID)
+	if other.IsError() {
+		return mo.Err[[2]bson.ObjectID](other.Error())
+	}
+	return mo.Ok([2]bson.ObjectID{oid.MustGet(), other.MustGet()})
 }
 
-// sentencesBSON is sentences as they are stored.
 func sentencesBSON(sentences []model.Sentence) bson.A {
 	stored := bson.A{}
 	for _, s := range sentences {
@@ -481,24 +501,24 @@ func sentencesBSON(sentences []model.Sentence) bson.A {
 	return stored
 }
 
-func (r words) GetManyBySpellingOrReading(ctx context.Context, text string) ([]model.Word, error) {
+func (r words) GetManyBySpellingOrReading(ctx context.Context, text string) mo.Result[[]model.Word] {
 	filter := bson.D{{Key: "$or", Value: bson.A{bson.D{{Key: "word", Value: text}}, bson.D{{Key: "hiragana", Value: text}}}}}
 	cursor, err := r.collection.Find(ctx, filter, options.Find().SetSort(bson.D{{Key: "_id", Value: 1}}))
 	if err != nil {
-		return nil, err
+		return mo.Err[[]model.Word](err)
 	}
 	var docs []wordDocument
 	if err := cursor.All(ctx, &docs); err != nil {
-		return nil, err
+		return mo.Err[[]model.Word](err)
 	}
 	list := make([]model.Word, len(docs))
 	for i, d := range docs {
 		list[i] = d.toWord()
 	}
-	return list, nil
+	return mo.Ok(list)
 }
 
-func (r words) GetManyByIDs(ctx context.Context, ids []string) ([]model.Word, error) {
+func (r words) GetManyByIDs(ctx context.Context, ids []string) mo.Result[[]model.Word] {
 	oids := bson.A{}
 	for _, id := range ids {
 		if oid, err := bson.ObjectIDFromHex(id); err == nil {
@@ -507,19 +527,17 @@ func (r words) GetManyByIDs(ctx context.Context, ids []string) ([]model.Word, er
 	}
 	cursor, err := r.collection.Find(ctx, bson.D{{Key: "_id", Value: bson.D{{Key: "$in", Value: oids}}}}, options.Find().SetProjection(rowFields))
 	if err != nil {
-		return nil, err
+		return mo.Err[[]model.Word](err)
 	}
 	return toWords(ctx, cursor)
 }
 
-// unratedFilter matches the Unrated Words: those with no register.
 func unratedFilter() bson.D {
 	return bson.D{{Key: "register", Value: nil}}
 }
 
-func (r words) GetManyUnrated(ctx context.Context, limit int) ([]model.Word, error) {
-	// _studied is studiedFilter's rule as an expression; change both. $in
-	// fails on anything but a list, so tags that isn't one counts as none.
+func (r words) GetManyUnrated(ctx context.Context, limit int) mo.Result[[]model.Word] {
+	// _studied is studiedFilter's rule. $in fails on anything but a list, so tags that isn't one counts as none.
 	tags := bson.D{{Key: "$cond", Value: bson.A{bson.D{{Key: "$isArray", Value: "$tags"}}, "$tags", bson.A{}}}}
 	cursor, err := r.collection.Aggregate(ctx, mongo.Pipeline{
 		{{Key: "$match", Value: unratedFilter()}},
@@ -531,23 +549,26 @@ func (r words) GetManyUnrated(ctx context.Context, limit int) ([]model.Word, err
 		{{Key: "$limit", Value: limit}},
 	})
 	if err != nil {
-		return nil, err
+		return mo.Err[[]model.Word](err)
 	}
 	return toWords(ctx, cursor)
 }
 
-func (r words) CountUnrated(ctx context.Context) (int, error) {
+func (r words) CountUnrated(ctx context.Context) mo.Result[int] {
 	n, err := r.collection.CountDocuments(ctx, unratedFilter())
-	return int(n), err
+	if err != nil {
+		return mo.Err[int](err)
+	}
+	return mo.Ok(int(n))
 }
 
-func (r words) SetRegisters(ctx context.Context, registers map[string]model.Register, removeTags []string) (int, error) {
+func (r words) SetRegisters(ctx context.Context, registers map[string]model.Register, removeTags []string) mo.Result[int] {
 	oids := bson.A{}
 	rate, pull := []mongo.WriteModel{}, []mongo.WriteModel{}
 	for id, register := range registers {
 		oid, err := bson.ObjectIDFromHex(id)
 		if err != nil {
-			return 0, coreutils.ErrNotFound
+			return mo.Err[int](coreutils.ErrNotFound)
 		}
 		oids = append(oids, oid)
 		rate = append(rate, mongo.NewUpdateOneModel().
@@ -561,30 +582,29 @@ func (r words) SetRegisters(ctx context.Context, registers map[string]model.Regi
 		}
 	}
 	if len(rate) == 0 {
-		return 0, nil
+		return mo.Ok(0)
 	}
 	stored, err := r.collection.CountDocuments(ctx, bson.D{{Key: "_id", Value: bson.D{{Key: "$in", Value: oids}}}})
 	if err != nil {
-		return 0, err
+		return mo.Err[int](err)
 	}
 	if int(stored) != len(registers) {
-		return 0, coreutils.ErrNotFound
+		return mo.Err[int](coreutils.ErrNotFound)
 	}
-	// Without a transaction, a Word deleted after the count is simply not
-	// rated: what matched is what was rated.
+	// Without a transaction, a Word deleted after the count is simply not rated: what matched is what was rated.
 	rated, err := r.collection.BulkWrite(ctx, rate)
 	if err != nil {
-		return 0, err
+		return mo.Err[int](err)
 	}
 	if len(pull) > 0 {
 		if _, err := r.collection.BulkWrite(ctx, pull); err != nil {
-			return int(rated.MatchedCount), err
+			return mo.Err[int](err)
 		}
 	}
-	return int(rated.MatchedCount), nil
+	return mo.Ok(int(rated.MatchedCount))
 }
 
-func (r words) GetManyByKanji(ctx context.Context, kanji string, limit int) ([]model.Word, error) {
+func (r words) GetManyByKanji(ctx context.Context, kanji string, limit int) mo.Result[[]model.Word] {
 	cursor, err := r.collection.Aggregate(ctx, mongo.Pipeline{
 		{{Key: "$match", Value: bson.D{{Key: "word", Value: bson.D{{Key: "$regex", Value: regexp.QuoteMeta(kanji)}}}}}},
 		{{Key: "$addFields", Value: bson.D{{Key: "_length", Value: bson.D{{Key: "$strLenCP", Value: "$word"}}}}}},
@@ -593,44 +613,39 @@ func (r words) GetManyByKanji(ctx context.Context, kanji string, limit int) ([]m
 		{{Key: "$project", Value: rowFields}},
 	})
 	if err != nil {
-		return nil, err
+		return mo.Err[[]model.Word](err)
 	}
 	return toWords(ctx, cursor)
 }
 
-// cardWordDocument is a Word as its Cards read it: projected as benkyo's JLPT
-// deck export projected it, with the Words it has Word Links to looked up.
+// cardWordDocument is projected as benkyo's JLPT deck export projected a Word, with the Words it links to.
 type cardWordDocument struct {
 	ID       bson.ObjectID `bson:"_id"`
 	Word     string        `bson:"word"`
 	Hiragana string        `bson:"hiragana"`
 	Spanish  string        `bson:"spanish"`
 	Group    string        `bson:"group"`
-	// Type is decoded in order, and its values as stored, which aren't always
-	// whole numbers.
-	Type        bson.D            `bson:"type"`
-	Tags        []string          `bson:"tags"`
-	Register    *registerDocument `bson:"register"`
-	Notes       string            `bson:"notes"`
-	Sentence    string            `bson:"sentence"`
-	Translation string            `bson:"translation"`
-	// Related holds both the Word's sides of its Word Links and its Hints.
-	Related []struct {
-		WordID *bson.ObjectID `bson:"wordId"`
-		Word   string         `bson:"word"`
-		// Type is nil when none is stored.
-		Type *string  `bson:"type"`
-		Note string   `bson:"note"`
-		Tags []string `bson:"tags"`
+	// Type is decoded in order, and its values as stored, which aren't always whole numbers.
+	Type        bson.D                      `bson:"type"`
+	Tags        []string                    `bson:"tags"`
+	Register    mo.Option[registerDocument] `bson:"register"`
+	Notes       string                      `bson:"notes"`
+	Sentence    string                      `bson:"sentence"`
+	Translation string                      `bson:"translation"`
+	Related     []struct {
+		WordID mo.Option[bson.ObjectID] `bson:"wordId"`
+		Word   string                   `bson:"word"`
+		Type   mo.Option[string]        `bson:"type"`
+		Note   string                   `bson:"note"`
+		Tags   []string                 `bson:"tags"`
 	} `bson:"related"`
 	Linked []struct {
 		ID bson.ObjectID `bson:"_id"`
-		// Word and Hiragana are nil when not stored, which benkyo told apart
-		// from stored empty.
-		Word     *string  `bson:"word"`
-		Hiragana *string  `bson:"hiragana"`
-		Group    string   `bson:"group"`
-		Tags     []string `bson:"tags"`
+		// Word and Hiragana are None when not stored, which benkyo told apart from stored empty.
+		Word     mo.Option[string] `bson:"word"`
+		Hiragana mo.Option[string] `bson:"hiragana"`
+		Group    string            `bson:"group"`
+		Tags     []string          `bson:"tags"`
 	} `bson:"_linked"`
 }
 
@@ -645,39 +660,34 @@ func (d cardWordDocument) toCardWord() model.CardWord {
 		Notes:       d.Notes,
 		Sentence:    d.Sentence,
 		Translation: d.Translation,
-		Register:    d.Register.toRegister(),
+		Register:    toRegister(d.Register),
 	}
 	for _, e := range d.Type {
 		w.PartsOfSpeech = append(w.PartsOfSpeech, model.PartOfSpeech{Key: e.Key, Form: formOf(e.Value)})
 	}
-	others := map[bson.ObjectID]*model.CardOtherWord{}
+	others := map[bson.ObjectID]model.CardOtherWord{}
 	for _, l := range d.Linked {
-		// A Word with no kanji spelling is shown by its kana, and one with
-		// neither stored by "?", as benkyo did.
+		// A Word with no kanji spelling is shown by its kana, and one with neither stored by "?", as benkyo did.
 		spelling := "?"
-		if l.Word != nil && *l.Word != "" {
-			spelling = *l.Word
-		} else if l.Hiragana != nil {
-			spelling = *l.Hiragana
+		if word, ok := l.Word.Get(); ok && word != "" {
+			spelling = word
+		} else if hiragana, ok := l.Hiragana.Get(); ok {
+			spelling = hiragana
 		}
-		others[l.ID] = &model.CardOtherWord{Spelling: spelling, Group: l.Group, Tags: l.Tags}
+		others[l.ID] = model.CardOtherWord{Spelling: spelling, Group: l.Group, Tags: l.Tags}
 	}
 	for _, rel := range d.Related {
-		related := model.CardRelated{Text: rel.Word, Kind: "related", Note: rel.Note, NuanceTags: rel.Tags}
-		if rel.Type != nil {
-			related.Kind = *rel.Type
-		}
-		if rel.WordID != nil {
-			related.Other = others[*rel.WordID]
+		related := model.CardRelated{Text: rel.Word, Kind: rel.Type.OrElse("related"), Note: rel.Note, NuanceTags: rel.Tags}
+		if id, ok := rel.WordID.Get(); ok {
+			other, stored := others[id]
+			related.Other = mo.TupleToOption(other, stored)
 		}
 		w.Related = append(w.Related, related)
 	}
 	return w
 }
 
-// formOf is the Form a stored part of speech's value is, compared as benkyo
-// compared it, with Python's ==: true is 1, and a number that isn't whole,
-// such as 1.5, is no form.
+// formOf compares as benkyo did, with Python's ==: true is 1, and a number that isn't whole, such as 1.5, is no form.
 func formOf(v any) model.Form {
 	var n float64
 	switch v := v.(type) {
@@ -701,9 +711,7 @@ func formOf(v any) model.Form {
 	return model.NoForm
 }
 
-// studiedFilter matches the Words studied for the JLPT: those in the JLPT
-// Groups, and any other Word with the jlpt_n1 Word Tag. GetManyUnrated sorts
-// by the same rule; change both.
+// studiedFilter is model.StudiedForJLPT's rule.
 func studiedFilter() bson.D {
 	return bson.D{{Key: "$or", Value: bson.A{
 		bson.D{{Key: "group", Value: bson.D{{Key: "$in", Value: model.JLPTGroups()}}}},
@@ -711,42 +719,41 @@ func studiedFilter() bson.D {
 	}}}
 }
 
-func (r words) GetIDsWithCards(ctx context.Context) ([]string, error) {
+func (r words) GetIDsWithCards(ctx context.Context) mo.Result[[]string] {
 	cursor, err := r.collection.Find(ctx, studiedFilter(), options.Find().SetProjection(bson.D{{Key: "_id", Value: 1}}))
 	if err != nil {
-		return nil, err
+		return mo.Err[[]string](err)
 	}
 	var docs []struct {
 		ID bson.ObjectID `bson:"_id"`
 	}
 	if err := cursor.All(ctx, &docs); err != nil {
-		return nil, err
+		return mo.Err[[]string](err)
 	}
 	ids := make([]string, len(docs))
 	for i, d := range docs {
 		ids[i] = d.ID.Hex()
 	}
-	return ids, nil
+	return mo.Ok(ids)
 }
 
-func (r words) GetOneWithCards(ctx context.Context, id string) (model.CardWord, error) {
+func (r words) GetOneWithCards(ctx context.Context, id string) mo.Result[model.CardWord] {
 	oid, err := bson.ObjectIDFromHex(id)
 	if err != nil {
-		return model.CardWord{}, coreutils.ErrNotFound
+		return mo.Err[model.CardWord](coreutils.ErrNotFound)
 	}
-	list, err := r.getCardWords(ctx, bson.D{{Key: "$and", Value: bson.A{bson.D{{Key: "_id", Value: oid}}, studiedFilter()}}})
-	if err != nil {
-		return model.CardWord{}, err
+	list := r.getCardWords(ctx, bson.D{{Key: "$and", Value: bson.A{bson.D{{Key: "_id", Value: oid}}, studiedFilter()}}})
+	if list.IsError() {
+		return mo.Err[model.CardWord](list.Error())
 	}
-	if len(list) == 0 {
-		return model.CardWord{}, coreutils.ErrNotFound
+	if len(list.MustGet()) == 0 {
+		return mo.Err[model.CardWord](coreutils.ErrNotFound)
 	}
-	return list[0], nil
+	return mo.Ok(list.MustGet()[0])
 }
 
-// getCardWords returns, oldest first, the Words that match filter, as their
-// Cards read them.
-func (r words) getCardWords(ctx context.Context, filter bson.D) ([]model.CardWord, error) {
+// getCardWords returns them oldest first.
+func (r words) getCardWords(ctx context.Context, filter bson.D) mo.Result[[]model.CardWord] {
 	cursor, err := r.collection.Aggregate(ctx, mongo.Pipeline{
 		{{Key: "$match", Value: filter}},
 		{{Key: "$sort", Value: bson.D{{Key: "_id", Value: 1}}}},
@@ -768,8 +775,7 @@ func (r words) getCardWords(ctx context.Context, filter bson.D) ([]model.CardWor
 			{Key: "tags", Value: 1},
 			{Key: "register", Value: 1},
 			{Key: "notes", Value: 1},
-			// The first stored sentence and the first stored translation, each
-			// skipping example sentences without one, as benkyo took them.
+			// The first stored sentence and the first stored translation, each skipping those without one, as benkyo did.
 			{Key: "sentence", Value: bson.D{{Key: "$first", Value: "$sentences.sentence"}}},
 			{Key: "translation", Value: bson.D{{Key: "$first", Value: "$sentences.translation"}}},
 			{Key: "related", Value: 1},
@@ -777,15 +783,15 @@ func (r words) getCardWords(ctx context.Context, filter bson.D) ([]model.CardWor
 		}}},
 	})
 	if err != nil {
-		return nil, err
+		return mo.Err[[]model.CardWord](err)
 	}
 	var docs []cardWordDocument
 	if err := cursor.All(ctx, &docs); err != nil {
-		return nil, err
+		return mo.Err[[]model.CardWord](err)
 	}
 	list := make([]model.CardWord, len(docs))
 	for i, d := range docs {
 		list[i] = d.toCardWord()
 	}
-	return list, nil
+	return mo.Ok(list)
 }

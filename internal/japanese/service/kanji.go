@@ -10,105 +10,94 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/samber/mo"
+
 	coremodel "github.com/feriosch/nando-server/internal/core/model"
 	coreutils "github.com/feriosch/nando-server/internal/core/utils"
 	"github.com/feriosch/nando-server/internal/japanese/model"
 	"github.com/feriosch/nando-server/internal/japanese/utils"
 )
 
-// KanjiService answers the Kanji page. It reads irregular Components, for
-// the Kanji's Components, and Words, for those spelled with it.
 type KanjiService struct {
 	kanji     model.KanjiRepository
-	irregular model.IrregularComponentsRepository
-	words     model.WordsRepository
+	irregular model.IrregularComponentsRepository // for the Kanji's Components
+	words     model.WordsRepository               // for those spelled with it
 }
 
-// NewKanji returns the KanjiService.
 func NewKanji(kanji model.KanjiRepository, irregular model.IrregularComponentsRepository, words model.WordsRepository) *KanjiService {
 	return &KanjiService{kanji: kanji, irregular: irregular, words: words}
 }
 
-// Routes adds the Kanji routes to mux, under /api/japanese/kanji.
 func (s *KanjiService) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/japanese/kanji", s.getCandidates)
 	mux.HandleFunc("GET /api/japanese/kanji/{id}", s.getKanji)
 }
 
-// maxCandidates is how many kanji GET /api/japanese/kanji?kanji= looks up at
-// most: a Drawing has up to 8 Candidates.
+// maxCandidates is as many as a Drawing has.
 const maxCandidates = 8
 
-// getCandidates answers which of a Drawing's Candidates are stored Kanji, in
-// the order they were asked for.
+// getCandidates answers which of a Drawing's Candidates are stored Kanji, in the order asked.
 func (s *KanjiService) getCandidates(w http.ResponseWriter, r *http.Request) {
 	candidates := strings.TrimSpace(r.URL.Query().Get("kanji"))
 	if utf8.RuneCountInString(candidates) > maxCandidates {
 		http.Error(w, fmt.Sprintf("kanji is more than %d kanji", maxCandidates), http.StatusBadRequest)
 		return
 	}
-	stored, err := s.kanji.GetManyBySpelling(r.Context(), candidates)
-	if err != nil {
-		coreutils.ServerError(w, err)
+	stored := s.kanji.GetManyBySpelling(r.Context(), candidates)
+	if stored.IsError() {
+		coreutils.ServerError(w, stored.Error())
 		return
 	}
-	found := make([]model.CandidateKanjiJSON, len(stored))
-	for i, k := range stored {
+	found := make([]model.CandidateKanjiJSON, len(stored.MustGet()))
+	for i, k := range stored.MustGet() {
 		found[i] = model.CandidateKanjiJSON{ID: k.ID, Kanji: k.Kanji, Spanish: k.Spanish, V1: k.V1}
 	}
 	coreutils.WriteJSON(w, http.StatusOK, found)
 }
 
-// maxKanjiWords is how many Words spelled with it a Kanji page shows at most.
 const maxKanjiWords = 50
 
 func (s *KanjiService) getKanji(w http.ResponseWriter, r *http.Request) {
-	kanji, err := s.kanji.GetOneByID(r.Context(), r.PathValue("id"))
-	if errors.Is(err, coreutils.ErrNotFound) {
-		http.Error(w, "there's no such Kanji", http.StatusNotFound)
+	kanji := s.kanji.GetOneByID(r.Context(), r.PathValue("id"))
+	if kanji.IsError() {
+		if errors.Is(kanji.Error(), coreutils.ErrNotFound) {
+			http.Error(w, "there's no such Kanji", http.StatusNotFound)
+			return
+		}
+		coreutils.ServerError(w, kanji.Error())
 		return
 	}
-	if err != nil {
-		coreutils.ServerError(w, err)
+	j := s.kanjiJSON(r.Context(), kanji.MustGet())
+	if j.IsError() {
+		coreutils.ServerError(w, j.Error())
 		return
 	}
-	j, err := s.kanjiJSON(r.Context(), kanji)
-	if err != nil {
-		coreutils.ServerError(w, err)
-		return
-	}
-	coreutils.WriteJSON(w, http.StatusOK, j)
+	coreutils.WriteJSON(w, http.StatusOK, j.MustGet())
 }
 
-// kanjiJSON is kanji as its page shows it, with its Components and the Words
-// spelled with it.
-func (s *KanjiService) kanjiJSON(ctx context.Context, kanji model.Kanji) (model.KanjiJSON, error) {
-	components, err := s.components(ctx, kanji.Components)
-	if err != nil {
-		return model.KanjiJSON{}, err
+func (s *KanjiService) kanjiJSON(ctx context.Context, kanji model.Kanji) mo.Result[model.KanjiJSON] {
+	components := s.components(ctx, kanji.Components)
+	if components.IsError() {
+		return mo.Err[model.KanjiJSON](components.Error())
 	}
-	words, err := s.words.GetManyByKanji(ctx, kanji.Kanji, maxKanjiWords)
-	if err != nil {
-		return model.KanjiJSON{}, err
+	words := s.words.GetManyByKanji(ctx, kanji.Kanji, maxKanjiWords)
+	if words.IsError() {
+		return mo.Err[model.KanjiJSON](words.Error())
 	}
-	j := model.KanjiJSON{
+	return mo.Ok(model.KanjiJSON{
 		ID:         kanji.ID,
 		Kanji:      kanji.Kanji,
 		Spanish:    kanji.Spanish,
 		On:         utils.OrNull(kanji.On),
 		Kun:        utils.OrNull(kanji.Kun),
 		V1:         kanji.V1,
+		V2:         mo.EmptyableToOption(kanji.V2),
 		Story:      utils.OrNull(kanji.Story),
-		Components: components,
-		Words:      utils.ToWordRowJSONs(words),
-	}
-	if kanji.V2 != 0 {
-		j.V2 = &kanji.V2
-	}
-	return j, nil
+		Components: components.MustGet(),
+		Words:      utils.ToWordRowJSONs(words.MustGet()),
+	})
 }
 
-// Tools are the KanjiService's Tools for Connectors.
 func (s *KanjiService) Tools() []coremodel.Tool {
 	return []coremodel.Tool{{
 		Name: "japanese_get_kanji",
@@ -118,58 +107,57 @@ func (s *KanjiService) Tools() []coremodel.Tool {
 		InputSchema: json.RawMessage(`{"type":"object","properties":{` +
 			`"kanji":{"type":"string","description":"One character, such as 海."}},"required":["kanji"]}`),
 		ReadOnly: true,
-		Handle:   s.getKanjiTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.getKanjiTool(ctx, arguments).Get()
+		},
 	}}
 }
 
-// getKanjiTool answers japanese_get_kanji.
-func (s *KanjiService) getKanjiTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *KanjiService) getKanjiTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
 		Kanji string `json:"kanji"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
 	if utf8.RuneCountInString(args.Kanji) != 1 {
-		return nil, fmt.Errorf("kanji must be one character, not %q", args.Kanji)
+		return mo.Err[any](fmt.Errorf("kanji must be one character, not %q", args.Kanji))
 	}
-	kanji, err := s.kanji.GetOneByCharacter(ctx, args.Kanji)
-	if errors.Is(err, coreutils.ErrNotFound) {
-		return nil, fmt.Errorf("%s isn't a stored Kanji", args.Kanji)
+	kanji := s.kanji.GetOneByCharacter(ctx, args.Kanji)
+	if kanji.IsError() {
+		if errors.Is(kanji.Error(), coreutils.ErrNotFound) {
+			return mo.Err[any](fmt.Errorf("%s isn't a stored Kanji", args.Kanji))
+		}
+		return mo.Err[any](kanji.Error())
 	}
-	if err != nil {
-		return nil, err
-	}
-	return s.kanjiJSON(ctx, kanji)
+	return mo.TupleToResult[any](s.kanjiJSON(ctx, kanji.MustGet()).Get())
 }
 
-// components returns the Components with these keywords, in order. As benkyo
-// worked out a Kanji's radicals, a keyword stored as an irregular shape is
-// that shape even if a Kanji has the same keyword; any other is the Kanji
-// with that keyword if one is stored, or else an irregular shape too.
-func (s *KanjiService) components(ctx context.Context, keywords []string) ([]model.ComponentJSON, error) {
+// components are in the order of keywords. As benkyo worked them out, a keyword stored as an irregular shape is that
+// shape even if a Kanji has it too.
+func (s *KanjiService) components(ctx context.Context, keywords []string) mo.Result[[]model.ComponentJSON] {
 	list := []model.ComponentJSON{}
 	if len(keywords) == 0 {
-		return list, nil
+		return mo.Ok(list)
 	}
-	irregular, err := s.irregular.GetManyByKeywords(ctx, keywords)
-	if err != nil {
-		return nil, err
+	irregular := s.irregular.GetManyByKeywords(ctx, keywords)
+	if irregular.IsError() {
+		return mo.Err[[]model.ComponentJSON](irregular.Error())
 	}
-	kanji, err := s.kanji.GetManyByKeywords(ctx, keywords)
-	if err != nil {
-		return nil, err
+	kanji := s.kanji.GetManyByKeywords(ctx, keywords)
+	if kanji.IsError() {
+		return mo.Err[[]model.ComponentJSON](kanji.Error())
 	}
 	byKeyword := map[string]model.KanjiRowJSON{}
-	for _, row := range utils.ToKanjiRowJSONs(kanji) {
+	for _, row := range utils.ToKanjiRowJSONs(kanji.MustGet()) {
 		byKeyword[row.Spanish] = row
 	}
 	for _, keyword := range keywords {
 		c := model.ComponentJSON{Name: keyword}
-		if row, ok := byKeyword[keyword]; ok && !slices.Contains(irregular, keyword) {
+		if row, ok := byKeyword[keyword]; ok && !slices.Contains(irregular.MustGet(), keyword) {
 			c.Kanji = &row
 		}
 		list = append(list, c)
 	}
-	return list, nil
+	return mo.Ok(list)
 }

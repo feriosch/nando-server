@@ -14,34 +14,30 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/samber/mo"
+
 	coremodel "github.com/feriosch/nando-server/internal/core/model"
 	coreutils "github.com/feriosch/nando-server/internal/core/utils"
 	"github.com/feriosch/nando-server/internal/japanese/model"
 	"github.com/feriosch/nando-server/internal/japanese/utils"
 )
 
-// LookupService looks Words and Kanji up outside Nando, on jisho.org and
-// kanjiapi.dev, for Claude to decide how to store them. It serves no
-// collection, so it is named for what it does; it reads the stored Kanji.
+// LookupService looks Words and Kanji up on jisho.org and kanjiapi.dev, for Claude to decide how to store them.
 type LookupService struct {
 	kanji       model.KanjiRepository
 	jishoURL    string
 	kanjiAPIURL string
 	client      *http.Client
 
-	// kanjiAPIPace is how far apart kanjiapi.dev is asked, across every
-	// call on this instance; next is when it may be asked again.
+	// kanjiAPIPace is across every call on this instance; next is when kanjiapi.dev may be asked again.
 	kanjiAPIPace time.Duration
 	paceMu       sync.Mutex
 	next         time.Time
 }
 
-// kanjiAPIAttempts is how many times kanjiapi.dev is asked about one Kanji
-// before its answer counts as unknown.
+// kanjiAPIAttempts is how many times kanjiapi.dev is asked about one Kanji before its answer counts as unknown.
 const kanjiAPIAttempts = 3
 
-// NewLookup returns the LookupService asking jisho.org's API at jishoURL and
-// kanjiapi.dev's at kanjiAPIURL, at most once every kanjiAPIPace.
 func NewLookup(kanji model.KanjiRepository, jishoURL, kanjiAPIURL string, kanjiAPIPace time.Duration) *LookupService {
 	return &LookupService{
 		kanji:        kanji,
@@ -52,29 +48,26 @@ func NewLookup(kanji model.KanjiRepository, jishoURL, kanjiAPIURL string, kanjiA
 	}
 }
 
-// Routes adds the Kanji Lookup route.
 func (s *LookupService) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/japanese/lookup/kanji/{kanji}", s.getKanjiLookup)
 }
 
-// maxLookupWords is how many of Jisho's common words a Kanji Lookup shows at most.
 const maxLookupWords = 5
 
-// getKanjiLookup answers a Kanji Lookup: kanjiapi.dev and Jisho, asked at once. Only for a kanji
-// the Owner hasn't stored: a stored one already has its page, so neither is asked.
+// getKanjiLookup asks kanjiapi.dev and jisho.org at once, only about a kanji the Owner hasn't stored.
 func (s *LookupService) getKanjiLookup(w http.ResponseWriter, r *http.Request) {
 	character := r.PathValue("kanji")
 	if first, size := utf8.DecodeRuneInString(character); size != len(character) || !isKanji(first) {
 		http.Error(w, "kanji must be one kanji", http.StatusBadRequest)
 		return
 	}
-	stored, err := s.kanji.GetOneByCharacter(r.Context(), character)
+	stored := s.kanji.GetOneByCharacter(r.Context(), character)
 	switch {
-	case err == nil:
-		coreutils.WriteJSON(w, http.StatusConflict, model.StoredKanjiJSON{ID: stored.ID})
+	case stored.IsOk():
+		coreutils.WriteJSON(w, http.StatusConflict, model.StoredKanjiJSON{ID: stored.MustGet().ID})
 		return
-	case !errors.Is(err, coreutils.ErrNotFound):
-		coreutils.ServerError(w, err)
+	case !errors.Is(stored.Error(), coreutils.ErrNotFound):
+		coreutils.ServerError(w, stored.Error())
 		return
 	}
 	ctx, cancel := context.WithCancel(r.Context())
@@ -85,26 +78,26 @@ func (s *LookupService) getKanjiLookup(w http.ResponseWriter, r *http.Request) {
 		defer close(done)
 		words = s.commonWordsWith(ctx, character)
 	}()
-	k, found, known, err := s.askKanjiAPI(ctx, character)
-	if err != nil || !known || !found {
+	asked := s.askKanjiAPI(ctx, character)
+	k := asked.OrEmpty()
+	if asked.IsError() || !k.known || !k.found {
 		cancel() // Jisho's words would go unused: don't wait for them
 	}
 	<-done
-	if err != nil {
+	if asked.IsError() {
 		if r.Context().Err() == nil { // otherwise the app gave up on the request: nothing to answer
-			coreutils.ServerError(w, err)
+			coreutils.ServerError(w, asked.Error())
 		}
 		return
 	}
-	if !known {
+	if !k.known {
 		http.Error(w, "kanjiapi.dev couldn't be asked; try again later", http.StatusServiceUnavailable)
 		return
 	}
-	if !found {
+	if !k.found {
 		http.Error(w, "kanjiapi.dev doesn't know this kanji", http.StatusNotFound)
 		return
 	}
-	joyo := k.Grade != nil && *k.Grade >= 1 && *k.Grade <= 8
 	coreutils.WriteJSON(w, http.StatusOK, model.KanjiLookupJSON{
 		Kanji:    character,
 		Meanings: utils.OrEmptyList(k.Meanings),
@@ -112,21 +105,20 @@ func (s *LookupService) getKanjiLookup(w http.ResponseWriter, r *http.Request) {
 		Kun:      utils.OrEmptyList(k.KunReadings),
 		Strokes:  k.StrokeCount,
 		Grade:    k.Grade,
-		Joyo:     joyo,
-		JLPT:     k.JLPT,
+		Joyo:     isJoyo(k.Grade),
+		JLPT:     mo.PointerToOption(k.JLPT),
 		Words:    words,
 	})
 }
 
-// commonWordsWith asks Jisho for up to maxLookupWords common words spelled with character, in
-// its order; none if it doesn't answer.
+// commonWordsWith is none if jisho.org doesn't answer.
 func (s *LookupService) commonWordsWith(ctx context.Context, character string) []model.LookupWordJSON {
 	words := []model.LookupWordJSON{}
-	found, err := s.searchJisho(ctx, character)
-	if err != nil {
+	found := s.searchJisho(ctx, character)
+	if found.IsError() {
 		return words
 	}
-	for _, d := range found.Data {
+	for _, d := range found.MustGet().Data {
 		if len(words) == maxLookupWords {
 			break
 		}
@@ -146,7 +138,6 @@ func (s *LookupService) commonWordsWith(ctx context.Context, character string) [
 	return words
 }
 
-// Tools are the LookupService's Tools for Connectors.
 func (s *LookupService) Tools() []coremodel.Tool {
 	return []coremodel.Tool{{
 		Name: "japanese_lookup_jisho",
@@ -158,7 +149,9 @@ func (s *LookupService) Tools() []coremodel.Tool {
 			`"keyword":{"type":"string","description":"A spelling, a reading, or an English word, as jisho.org's search takes it."}},` +
 			`"required":["keyword"]}`),
 		ReadOnly: true,
-		Handle:   s.lookupJishoTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.lookupJishoTool(ctx, arguments).Get()
+		},
 	}, {
 		Name: "japanese_check_joyo",
 		Description: "Checks each Kanji in a text, as the jōyō check before any write needs: whether it is a stored Kanji, " +
@@ -169,17 +162,18 @@ func (s *LookupService) Tools() []coremodel.Tool {
 		InputSchema: json.RawMessage(`{"type":"object","properties":{` +
 			`"text":{"type":"string","description":"A Word's spelling, or any text with Kanji in it."}},"required":["text"]}`),
 		ReadOnly: true,
-		Handle:   s.checkJoyoTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.checkJoyoTool(ctx, arguments).Get()
+		},
 	}}
 }
 
-// checkJoyoTool answers japanese_check_joyo.
-func (s *LookupService) checkJoyoTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *LookupService) checkJoyoTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
 		Text string `json:"text"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
 	var characters []string
 	for _, r := range args.Text {
@@ -188,60 +182,68 @@ func (s *LookupService) checkJoyoTool(ctx context.Context, arguments json.RawMes
 		}
 	}
 	if len(characters) == 0 {
-		return nil, fmt.Errorf("%q has no Kanji", args.Text)
+		return mo.Err[any](fmt.Errorf("%q has no Kanji", args.Text))
 	}
-	stored, err := s.kanji.GetManyBySpelling(ctx, args.Text)
-	if err != nil {
-		return nil, err
+	stored := s.kanji.GetManyBySpelling(ctx, args.Text)
+	if stored.IsError() {
+		return mo.Err[any](stored.Error())
 	}
 	answer := model.JoyoJSON{}
 	for _, character := range characters {
-		grade, known, err := s.kanjiGrade(ctx, character)
-		if err != nil {
-			return nil, err
+		asked := s.askKanjiAPI(ctx, character)
+		if asked.IsError() {
+			return mo.Err[any](asked.Error())
 		}
+		k := asked.MustGet()
 		j := model.KanjiJoyoJSON{
 			Kanji:  character,
-			Stored: slices.ContainsFunc(stored, func(k model.Kanji) bool { return k.Kanji == character }),
-			Grade:  grade,
+			Stored: slices.ContainsFunc(stored.MustGet(), func(k model.Kanji) bool { return k.Kanji == character }),
+			Grade:  k.Grade,
 		}
-		if known {
-			joyo := grade != nil && *grade >= 1 && *grade <= 8
-			j.Joyo = &joyo
+		if k.known {
+			j.Joyo = mo.Some(isJoyo(k.Grade))
 		}
 		answer.Kanji = append(answer.Kanji, j)
 	}
-	return answer, nil
+	return mo.Ok[any](answer)
 }
 
-// kanjiAPIKanji is what kanjiapi.dev knows about a kanji.
+// isJoyo is whether kanjiapi.dev's grade is 1 to 8. None, as for a kanji it doesn't know, isn't jōyō.
+func isJoyo(grade mo.Option[int]) bool {
+	g, ok := grade.Get()
+	return ok && g >= 1 && g <= 8
+}
+
+// kanjiAPIKanji is what kanjiapi.dev said about a kanji. known is false if it couldn't tell, as when it rate-limits;
+// found is false when it doesn't know the kanji (404).
 type kanjiAPIKanji struct {
-	Grade       *int
-	StrokeCount int
-	Meanings    []string
-	KunReadings []string
-	OnReadings  []string
-	JLPT        *int
+	found, known bool
+	Grade        mo.Option[int]
+	StrokeCount  int
+	Meanings     []string
+	KunReadings  []string
+	OnReadings   []string
+	// JLPT is a pointer, as one in an unexpected shape decodes to 0 there, and to None in a mo.Option.
+	JLPT *int
 }
 
-// askKanjiAPI asks kanjiapi.dev about character, at most kanjiAPIAttempts times at its pace.
-// found is false when it doesn't know the character (404). known is false if it couldn't tell:
-// a reply with no grade key, another status, or no reply, as when it rate-limits.
-func (s *LookupService) askKanjiAPI(ctx context.Context, character string) (k kanjiAPIKanji, found, known bool, err error) {
+// askKanjiAPI asks at most kanjiAPIAttempts times, at kanjiapi.dev's pace.
+func (s *LookupService) askKanjiAPI(ctx context.Context, character string) mo.Result[kanjiAPIKanji] {
 	address := s.kanjiAPIURL + "/v1/kanji/" + url.PathEscape(character)
 	for range kanjiAPIAttempts {
 		if err := s.waitForKanjiAPI(ctx); err != nil {
-			return kanjiAPIKanji{}, false, false, err
+			return mo.Err[kanjiAPIKanji](err)
 		}
 		status, body, err := s.fetch(ctx, address)
 		switch {
 		case err != nil:
 			continue
 		case status == http.StatusNotFound:
-			return kanjiAPIKanji{}, false, true, nil
+			return mo.Ok(kanjiAPIKanji{known: true})
 		case status != http.StatusOK:
 			continue
 		}
+		var k kanjiAPIKanji
 		var reply map[string]json.RawMessage
 		if json.Unmarshal(body, &reply) != nil {
 			continue
@@ -260,21 +262,13 @@ func (s *LookupService) askKanjiAPI(ctx context.Context, character string) (k ka
 		_ = json.Unmarshal(reply["kun_readings"], &k.KunReadings)
 		_ = json.Unmarshal(reply["on_readings"], &k.OnReadings)
 		_ = json.Unmarshal(reply["jlpt"], &k.JLPT)
-		return k, true, true, nil
+		k.found, k.known = true, true
+		return mo.Ok(k)
 	}
-	return kanjiAPIKanji{}, false, false, nil
+	return mo.Ok(kanjiAPIKanji{})
 }
 
-// kanjiGrade asks kanjiapi.dev for character's grade. known is false if it couldn't tell (see
-// askKanjiAPI). grade is nil when it has none, or kanjiapi.dev doesn't know the character (404),
-// which isn't jōyō.
-func (s *LookupService) kanjiGrade(ctx context.Context, character string) (grade *int, known bool, err error) {
-	k, _, known, err := s.askKanjiAPI(ctx, character)
-	return k.Grade, known, err
-}
-
-// waitForKanjiAPI waits until kanjiapi.dev may be asked again, and books the
-// next turn, so this instance asks it at most once every kanjiAPIPace.
+// waitForKanjiAPI also books the next turn.
 func (s *LookupService) waitForKanjiAPI(ctx context.Context) error {
 	s.paceMu.Lock()
 	defer s.paceMu.Unlock()
@@ -289,7 +283,6 @@ func (s *LookupService) waitForKanjiAPI(ctx context.Context) error {
 	return nil
 }
 
-// fetch GETs address and returns its status and body.
 func (s *LookupService) fetch(ctx context.Context, address string) (int, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
@@ -304,24 +297,23 @@ func (s *LookupService) fetch(ctx context.Context, address string) (int, []byte,
 	return res.StatusCode, body, err
 }
 
-// lookupJishoTool answers japanese_lookup_jisho.
-func (s *LookupService) lookupJishoTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *LookupService) lookupJishoTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
 		Keyword string `json:"keyword"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
 	keyword := strings.TrimSpace(args.Keyword)
 	if keyword == "" {
-		return nil, errors.New("keyword is required")
+		return mo.Err[any](errors.New("keyword is required"))
 	}
-	found, err := s.searchJisho(ctx, keyword)
-	if err != nil {
-		return nil, err
+	found := s.searchJisho(ctx, keyword)
+	if found.IsError() {
+		return mo.Err[any](found.Error())
 	}
 	answer := model.JishoJSON{Entries: []model.JishoEntryJSON{}}
-	for _, d := range found.Data {
+	for _, d := range found.MustGet().Data {
 		entry := model.JishoEntryJSON{Slug: d.Slug, IsCommon: d.IsCommon, JLPT: utils.OrEmptyList(d.JLPT)}
 		for _, j := range d.Japanese {
 			entry.Japanese = append(entry.Japanese, model.JishoJapaneseJSON(j))
@@ -337,10 +329,10 @@ func (s *LookupService) lookupJishoTool(ctx context.Context, arguments json.RawM
 		}
 		answer.Entries = append(answer.Entries, entry)
 	}
-	return answer, nil
+	return mo.Ok[any](answer)
 }
 
-// jishoSearch is jisho.org's word search answer, as the Tool and the Kanji Lookup read it.
+// jishoSearch is jisho.org's word search answer.
 type jishoSearch struct {
 	Data []struct {
 		Slug     string   `json:"slug"`
@@ -360,14 +352,15 @@ type jishoSearch struct {
 	} `json:"data"`
 }
 
-// searchJisho asks jisho.org's word search for keyword.
-func (s *LookupService) searchJisho(ctx context.Context, keyword string) (jishoSearch, error) {
+func (s *LookupService) searchJisho(ctx context.Context, keyword string) mo.Result[jishoSearch] {
 	var found jishoSearch
-	err := s.get(ctx, s.jishoURL+"/api/v1/search/words?"+url.Values{"keyword": {keyword}}.Encode(), &found)
-	return found, err
+	if err := s.get(ctx, s.jishoURL+"/api/v1/search/words?"+url.Values{"keyword": {keyword}}.Encode(), &found); err != nil {
+		return mo.Err[jishoSearch](err)
+	}
+	return mo.Ok(found)
 }
 
-// get GETs address and decodes its JSON into v, failing unless it answers 200.
+// get decodes address's JSON into v, failing unless it answers 200.
 func (s *LookupService) get(ctx context.Context, address string, v any) error {
 	host := address
 	if u, err := url.Parse(address); err == nil {
