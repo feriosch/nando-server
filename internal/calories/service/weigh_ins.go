@@ -133,7 +133,9 @@ func (s *WeighInsService) Tools() []coremodel.Tool {
 			`"kg":{"type":"number","exclusiveMinimum":0,"maximum":500,"description":"The weight, to 1 decimal."},` +
 			`"day":{"type":"string","description":"Any Day of the week weighed in, YYYY-MM-DD; today if left out."}},` +
 			`"required":["kg"]}`),
-		Handle: s.logWeighInTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.logWeighInTool(ctx, arguments).Get()
+		},
 	}, {
 		Name: "calories_delete_weigh_in",
 		Description: "Deletes the Weigh-in for the week of day (YYYY-MM-DD, any Day of that week), for one logged " +
@@ -142,49 +144,51 @@ func (s *WeighInsService) Tools() []coremodel.Tool {
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"day":{"type":"string",` +
 			`"description":"Any Day of the week, YYYY-MM-DD."}},"required":["day"]}`),
 		Destructive: true,
-		Handle:      s.deleteWeighInTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.deleteWeighInTool(ctx, arguments).Get()
+		},
 	}}
 }
 
-func (s *WeighInsService) deleteWeighInTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *WeighInsService) deleteWeighInTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
 		Day string `json:"day"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil || args.Day == "" {
-		return nil, utils.Invalid("day must be YYYY-MM-DD")
+		return mo.Err[any](utils.Invalid("day must be YYYY-MM-DD"))
 	}
 	week := s.editableWeek(ctx, args.Day)
 	if week.IsError() {
-		return nil, week.Error()
+		return mo.Err[any](week.Error())
 	}
 	deletion := s.weighIns.Delete(ctx, week.MustGet())
 	if deletion.IsError() {
-		return nil, deletion.Error()
+		return mo.Err[any](deletion.Error())
 	}
-	return s.listJSON(ctx).Get()
+	return mo.TupleToResult[any](s.listJSON(ctx).Get())
 }
 
-func (s *WeighInsService) logWeighInTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *WeighInsService) logWeighInTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
 		Kg  mo.Option[float64] `json:"kg"`
 		Day string             `json:"day"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil || args.Kg.IsAbsent() {
-		return nil, utils.Invalid("kg must be a number")
+		return mo.Err[any](utils.Invalid("kg must be a number"))
 	}
 	week := s.editableWeek(ctx, args.Day)
 	if week.IsError() {
-		return nil, week.Error()
+		return mo.Err[any](week.Error())
 	}
 	kg := toTenths(args.Kg.MustGet())
 	if kg.IsError() {
-		return nil, utils.Invalid(kg.Error().Error())
+		return mo.Err[any](utils.Invalid(kg.Error().Error()))
 	}
 	saveRes := s.weighIns.Save(ctx, model.WeighIn{Week: week.MustGet(), Kg: kg.MustGet()})
 	if saveRes.IsError() {
-		return nil, saveRes.Error()
+		return mo.Err[any](saveRes.Error())
 	}
-	return s.listJSON(ctx).Get()
+	return mo.TupleToResult[any](s.listJSON(ctx).Get())
 }
 
 // editableWeek is the Monday of day's week, or of today's if day is "". It refuses any but this week and last week.

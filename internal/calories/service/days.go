@@ -172,20 +172,22 @@ func (s *DaysService) Tools() []coremodel.Tool {
 		InputSchema: json.RawMessage(`{"type":"object","properties":{` +
 			`"day":{"type":"string","description":"YYYY-MM-DD in the Owner Time Zone; leave out for today."}}}`),
 		ReadOnly: true,
-		Handle:   s.getDayTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.getDayTool(ctx, arguments).Get()
+		},
 	}}
 }
 
-func (s *DaysService) getDayTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *DaysService) getDayTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
 		Day string `json:"day"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
 	day := toolDay(ctx, s.core, args.Day)
 	if day.IsError() {
-		return nil, day.Error()
+		return mo.Err[any](day.Error())
 	}
-	return s.dayView(ctx, day.MustGet()).Get()
+	return mo.TupleToResult[any](s.dayView(ctx, day.MustGet()).Get())
 }

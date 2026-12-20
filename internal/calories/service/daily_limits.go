@@ -53,45 +53,49 @@ func (s *DailyLimitsService) Tools() []coremodel.Tool {
 			"and the Day it applies from. null if the Owner never set one.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{}}`),
 		ReadOnly:    true,
-		Handle:      s.getDailyLimitTool,
+		Handle: func(ctx context.Context, _ json.RawMessage) (any, error) {
+			return s.getDailyLimitTool(ctx).Get()
+		},
 	}, {
 		Name: "calories_set_daily_limit",
 		Description: "Sets the Daily Limit from today, in kcal (1 to 10,000): Days before today keep the limit they had, " +
 			"and a second change on the same Day replaces the first. Answers the Daily Limit in force.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"kcal":{"type":"integer","minimum":1,"maximum":10000,` +
 			`"description":"The most kcal the Owner means to consume in a Day."}},"required":["kcal"]}`),
-		Handle: s.setDailyLimitTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.setDailyLimitTool(ctx, arguments).Get()
+		},
 	}}
 }
 
-func (s *DailyLimitsService) setDailyLimitTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *DailyLimitsService) setDailyLimitTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
 		Kcal mo.Option[int] `json:"kcal"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, errors.New("kcal must be a whole number of kcal")
+		return mo.Err[any](errors.New("kcal must be a whole number of kcal"))
 	}
 	kcal := utils.CheckDailyLimit("kcal", args.Kcal)
 	if kcal.IsError() {
-		return nil, kcal.Error()
+		return mo.Err[any](kcal.Error())
 	}
 	today, err := s.core.Today(ctx)
 	if err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
 	saveRes := s.dailyLimits.Save(ctx, model.DailyLimit{EffectiveFrom: today, Kcal: kcal.MustGet()})
 	if saveRes.IsError() {
-		return nil, saveRes.Error()
+		return mo.Err[any](saveRes.Error())
 	}
-	return s.getDailyLimitTool(ctx, nil)
+	return s.getDailyLimitTool(ctx)
 }
 
-func (s *DailyLimitsService) getDailyLimitTool(ctx context.Context, _ json.RawMessage) (any, error) {
+func (s *DailyLimitsService) getDailyLimitTool(ctx context.Context) mo.Result[any] {
 	latest := s.latest(ctx)
 	if latest.IsError() {
-		return nil, latest.Error()
+		return mo.Err[any](latest.Error())
 	}
-	return struct {
+	return mo.Ok[any](struct {
 		DailyLimit mo.Option[model.DailyLimitJSON] `json:"dailyLimit"`
-	}{latest.MustGet()}, nil
+	}{latest.MustGet()})
 }

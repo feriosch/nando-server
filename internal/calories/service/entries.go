@@ -172,7 +172,9 @@ func (s *EntriesService) Tools() []coremodel.Tool {
 			`"servings":{"type":"integer","description":"How many servings were eaten, 1 to 100."},` +
 			`"saveAsMeal":{"type":"boolean","description":"Also save a one-off as a new Meal, to log it from later."}},` +
 			`"required":["servings"]}`),
-		Handle: s.logEntryTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.logEntryTool(ctx, arguments).Get()
+		},
 	}, {
 		Name: "calories_update_entry",
 		Description: "Corrects an Entry: only the values sent change. Its Day must be in the Editable Window, " +
@@ -183,7 +185,9 @@ func (s *EntriesService) Tools() []coremodel.Tool {
 			`"kcalPerServing":{"type":"integer"},` +
 			`"servings":{"type":"integer","description":"1 to 100."}},` +
 			`"required":["id"]}`),
-		Handle: s.updateEntryTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.updateEntryTool(ctx, arguments).Get()
+		},
 	}, {
 		Name: "calories_delete_entry",
 		Description: "Deletes an Entry, for something the Owner didn't eat or that was logged twice. It can't be undone. " +
@@ -191,36 +195,38 @@ func (s *EntriesService) Tools() []coremodel.Tool {
 			"Answers the Day's Consumed Calories against its Daily Limit without it.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}`),
 		Destructive: true,
-		Handle:      s.deleteEntryTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.deleteEntryTool(ctx, arguments).Get()
+		},
 	}}
 }
 
-func (s *EntriesService) deleteEntryTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *EntriesService) deleteEntryTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
 		ID string `json:"id"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
 	entryRes := s.editableEntry(ctx, args.ID)
 	if entryRes.IsError() {
-		return nil, entryRes.Error()
+		return mo.Err[any](entryRes.Error())
 	}
 	entry := entryRes.MustGet()
 	deletion := s.entries.Delete(ctx, entry.ID)
 	if deletion.IsError() {
-		return nil, deletion.Error()
+		return mo.Err[any](deletion.Error())
 	}
 	eaten := dayCalories(ctx, s.entries, s.dailyLimits, entry.Day)
 	if eaten.IsError() {
-		return nil, eaten.Error()
+		return mo.Err[any](eaten.Error())
 	}
-	return struct {
+	return mo.Ok[any](struct {
 		Day model.CaloriesJSON `json:"day"`
-	}{toCaloriesJSON(eaten.MustGet().calories)}, nil
+	}{toCaloriesJSON(eaten.MustGet().calories)})
 }
 
-func (s *EntriesService) updateEntryTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *EntriesService) updateEntryTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
 		ID             string            `json:"id"`
 		Name           mo.Option[string] `json:"name"`
@@ -228,11 +234,11 @@ func (s *EntriesService) updateEntryTool(ctx context.Context, arguments json.Raw
 		Servings       mo.Option[int]    `json:"servings"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
 	entryRes := s.editableEntry(ctx, args.ID)
 	if entryRes.IsError() {
-		return nil, entryRes.Error()
+		return mo.Err[any](entryRes.Error())
 	}
 	entry := entryRes.MustGet()
 	editedRes := fromEntryValues(model.EntryValues{
@@ -241,34 +247,34 @@ func (s *EntriesService) updateEntryTool(ctx context.Context, arguments json.Raw
 		Servings:       args.Servings.OrElse(entry.Servings),
 	})
 	if editedRes.IsError() {
-		return nil, utils.Invalid(editedRes.Error().Error())
+		return mo.Err[any](utils.Invalid(editedRes.Error().Error()))
 	}
 	edited := editedRes.MustGet()
 	entry.Name, entry.KcalPerServing, entry.Servings = edited.Name, edited.KcalPerServing, edited.Servings
 	updateRes := s.entries.Update(ctx, entry)
 	if updateRes.IsError() {
-		return nil, updateRes.Error()
+		return mo.Err[any](updateRes.Error())
 	}
-	return s.changed(ctx, entry).Get()
+	return mo.TupleToResult[any](s.changed(ctx, entry).Get())
 }
 
-func (s *EntriesService) logEntryTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *EntriesService) logEntryTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
 		Day string `json:"day"`
 		logRequest
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
 	day := toolDay(ctx, s.core, args.Day)
 	if day.IsError() {
-		return nil, day.Error()
+		return mo.Err[any](day.Error())
 	}
 	entry := s.log(ctx, day.MustGet(), args.logRequest)
 	if entry.IsError() {
-		return nil, entry.Error()
+		return mo.Err[any](entry.Error())
 	}
-	return s.changed(ctx, entry.MustGet()).Get()
+	return mo.TupleToResult[any](s.changed(ctx, entry.MustGet()).Get())
 }
 
 // toolDay is the Day a Tool was sent, or today if it was sent none.

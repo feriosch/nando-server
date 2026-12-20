@@ -144,7 +144,9 @@ func (s *MealsService) Tools() []coremodel.Tool {
 		InputSchema: json.RawMessage(`{"type":"object","properties":{` +
 			`"archived":{"type":"boolean","description":"List the archived Meals instead of those in use."}}}`),
 		ReadOnly: true,
-		Handle:   s.listMealsTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.listMealsTool(ctx, arguments).Get()
+		},
 	}, {
 		Name: "calories_save_meal",
 		Description: "Saves something the Owner eats repeatedly as a new Meal, with its kcal per serving, " +
@@ -160,53 +162,59 @@ func (s *MealsService) Tools() []coremodel.Tool {
 			`"tags":{"type":"array","items":{"type":"string"},"description":"Meal Tags, each 1 to 30 characters."},` +
 			`"pinned":{"type":"boolean","description":"Pinned Meals lead the quick list."}},` +
 			`"required":[]}`),
-		Handle: s.saveMealTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.saveMealTool(ctx, arguments).Get()
+		},
 	}, {
 		Name: "calories_archive_meal",
 		Description: "Archives a Meal the Owner no longer eats: it leaves the lists and can't be logged, " +
 			"but the Entries logged from it stay. calories_restore_meal brings it back. Answers the Meal.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}`),
 		Destructive: true,
-		Handle:      s.archiveMealTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.archiveMealTool(ctx, arguments).Get()
+		},
 	}, {
 		Name:        "calories_restore_meal",
 		Description: "Brings an archived Meal back into use, to be logged again. Answers the Meal.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}`),
-		Handle:      s.restoreMealTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.restoreMealTool(ctx, arguments).Get()
+		},
 	}}
 }
 
-func (s *MealsService) archiveMealTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *MealsService) archiveMealTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	return s.setArchivedAtTool(ctx, arguments, mo.Some(s.now()))
 }
 
-func (s *MealsService) restoreMealTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *MealsService) restoreMealTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	return s.setArchivedAtTool(ctx, arguments, mo.None[time.Time]())
 }
 
 // setArchivedAtTool restores the Meal if archivedAt is None.
-func (s *MealsService) setArchivedAtTool(ctx context.Context, arguments json.RawMessage, archivedAt mo.Option[time.Time]) (any, error) {
+func (s *MealsService) setArchivedAtTool(ctx context.Context, arguments json.RawMessage, archivedAt mo.Option[time.Time]) mo.Result[any] {
 	var args struct {
 		ID string `json:"id"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
 	updateRes := s.meals.SetArchivedAt(ctx, args.ID, archivedAt)
 	if updateRes.IsError() {
 		if errors.Is(updateRes.Error(), coreutils.ErrNotFound) {
-			return nil, utils.Invalid("there's no such Meal")
+			return mo.Err[any](utils.Invalid("there's no such Meal"))
 		}
-		return nil, updateRes.Error()
+		return mo.Err[any](updateRes.Error())
 	}
 	meal := s.meals.Find(ctx, args.ID)
 	if meal.IsError() {
-		return nil, meal.Error()
+		return mo.Err[any](meal.Error())
 	}
-	return toMealJSON(meal.MustGet()), nil
+	return mo.Ok[any](toMealJSON(meal.MustGet()))
 }
 
-func (s *MealsService) saveMealTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *MealsService) saveMealTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
 		ID     string              `json:"id"`
 		Name   mo.Option[string]   `json:"name"`
@@ -217,7 +225,7 @@ func (s *MealsService) saveMealTool(ctx context.Context, arguments json.RawMessa
 		Pinned mo.Option[bool]     `json:"pinned"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
 	// A new Meal starts empty; a saved one, as it is.
 	var saved model.Meal
@@ -226,9 +234,9 @@ func (s *MealsService) saveMealTool(ctx context.Context, arguments json.RawMessa
 		savedRes := s.meals.Find(ctx, args.ID)
 		if savedRes.IsError() {
 			if errors.Is(savedRes.Error(), coreutils.ErrNotFound) {
-				return nil, utils.Invalid("there's no such Meal")
+				return mo.Err[any](utils.Invalid("there's no such Meal"))
 			}
-			return nil, savedRes.Error()
+			return mo.Err[any](savedRes.Error())
 		}
 		saved = savedRes.MustGet()
 		kcal = mo.Some(args.Kcal.OrElse(saved.Kcal))
@@ -243,32 +251,32 @@ func (s *MealsService) saveMealTool(ctx context.Context, arguments json.RawMessa
 		Pinned:   args.Pinned.OrElse(saved.Pinned),
 	})
 	if mealRes.IsError() {
-		return nil, utils.Invalid(mealRes.Error().Error())
+		return mo.Err[any](utils.Invalid(mealRes.Error().Error()))
 	}
 	meal := mealRes.MustGet()
 	if args.ID == "" {
 		meal.CreatedAt = s.now()
 		insertion := s.meals.Insert(ctx, meal)
 		if insertion.IsError() {
-			return nil, insertion.Error()
+			return mo.Err[any](insertion.Error())
 		}
 		meal.ID = insertion.MustGet()
-		return toMealJSON(meal), nil
+		return mo.Ok[any](toMealJSON(meal))
 	}
 	meal.ID, meal.CreatedAt, meal.ArchivedAt = saved.ID, saved.CreatedAt, saved.ArchivedAt
 	updateRes := s.meals.Update(ctx, meal)
 	if updateRes.IsError() {
-		return nil, updateRes.Error()
+		return mo.Err[any](updateRes.Error())
 	}
-	return toMealJSON(meal), nil
+	return mo.Ok[any](toMealJSON(meal))
 }
 
-func (s *MealsService) listMealsTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *MealsService) listMealsTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
 		Archived bool `json:"archived"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
 	var meals mo.Result[[]model.Meal]
 	if args.Archived {
@@ -277,9 +285,9 @@ func (s *MealsService) listMealsTool(ctx context.Context, arguments json.RawMess
 		meals = s.quick(ctx)
 	}
 	if meals.IsError() {
-		return nil, meals.Error()
+		return mo.Err[any](meals.Error())
 	}
-	return struct {
+	return mo.Ok[any](struct {
 		Meals []model.MealJSON `json:"meals"`
-	}{toMealJSONs(meals.MustGet())}, nil
+	}{toMealJSONs(meals.MustGet())})
 }

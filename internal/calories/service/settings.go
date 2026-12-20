@@ -86,11 +86,7 @@ func (s *SettingsService) Tools() []coremodel.Tool {
 		InputSchema: json.RawMessage(`{"type":"object","properties":{}}`),
 		ReadOnly:    true,
 		Handle: func(ctx context.Context, _ json.RawMessage) (any, error) {
-			settings := s.savedOrDefault(ctx)
-			if settings.IsError() {
-				return nil, settings.Error()
-			}
-			return toSettingsJSON(settings.MustGet()), nil
+			return s.getSettingsTool(ctx).Get()
 		},
 	}, {
 		Name: "calories_save_settings",
@@ -98,43 +94,53 @@ func (s *SettingsService) Tools() []coremodel.Tool {
 			"one, only the fields given: such as noEntriesReminder {time: \"13:30\"} alone. Answers the settings.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"noEntriesReminder":` + setting +
 			`,"eveningSummary":` + setting + `,"weighInReminder":` + weekly + `}}`),
-		Handle: s.saveSettingsTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.saveSettingsTool(ctx, arguments).Get()
+		},
 	}}
 }
 
-func (s *SettingsService) saveSettingsTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *SettingsService) getSettingsTool(ctx context.Context) mo.Result[any] {
+	settings := s.savedOrDefault(ctx)
+	if settings.IsError() {
+		return mo.Err[any](settings.Error())
+	}
+	return mo.Ok[any](toSettingsJSON(settings.MustGet()))
+}
+
+func (s *SettingsService) saveSettingsTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args model.SettingsJSON
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, errors.New("noEntriesReminder and eveningSummary must each be {enabled, time}, and weighInReminder {enabled, weekday, time}")
+		return mo.Err[any](errors.New("noEntriesReminder and eveningSummary must each be {enabled, time}, and weighInReminder {enabled, weekday, time}"))
 	}
 	if args.NoEntriesReminder.IsAbsent() && args.EveningSummary.IsAbsent() && args.WeighInReminder.IsAbsent() {
-		return nil, errors.New("give noEntriesReminder, eveningSummary, weighInReminder or several")
+		return mo.Err[any](errors.New("give noEntriesReminder, eveningSummary, weighInReminder or several"))
 	}
 	settingsRes := s.savedOrDefault(ctx)
 	if settingsRes.IsError() {
-		return nil, settingsRes.Error()
+		return mo.Err[any](settingsRes.Error())
 	}
 	settings := settingsRes.MustGet()
 	noEntriesReminder := changed("noEntriesReminder", settings.NoEntriesReminder, args.NoEntriesReminder)
 	if noEntriesReminder.IsError() {
-		return nil, noEntriesReminder.Error()
+		return mo.Err[any](noEntriesReminder.Error())
 	}
 	eveningSummary := changed("eveningSummary", settings.EveningSummary, args.EveningSummary)
 	if eveningSummary.IsError() {
-		return nil, eveningSummary.Error()
+		return mo.Err[any](eveningSummary.Error())
 	}
 	weighInReminder := changedWeekly(settings.WeighInReminder, args.WeighInReminder)
 	if weighInReminder.IsError() {
-		return nil, weighInReminder.Error()
+		return mo.Err[any](weighInReminder.Error())
 	}
 	settings.NoEntriesReminder = noEntriesReminder.MustGet()
 	settings.EveningSummary = eveningSummary.MustGet()
 	settings.WeighInReminder = weighInReminder.MustGet()
 	saveRes := s.settings.Save(ctx, settings)
 	if saveRes.IsError() {
-		return nil, saveRes.Error()
+		return mo.Err[any](saveRes.Error())
 	}
-	return toSettingsJSON(settings), nil
+	return mo.Ok[any](toSettingsJSON(settings))
 }
 
 // weekdays are by their API names, such as "monday".
