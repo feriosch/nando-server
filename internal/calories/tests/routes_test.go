@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// The web app's Calories only reads (feriosch/nando-web#89): the Calories
-// Assistant writes through the Tools, so the write routes are gone (#141).
+// The Calories Assistant writes through the Tools (#141). The web app only
+// reads, but for the one-tap log of a Meal (quick_log_test.go).
 func TestTheWebAppCanNoLongerWriteCalories(t *testing.T) {
 	_, phone := signedInBrowser(t, wednesday)
 	entry := map[string]any{"name": "Onigiri", "kcalPerServing": 230, "servings": 1}
@@ -18,14 +18,12 @@ func TestTheWebAppCanNoLongerWriteCalories(t *testing.T) {
 		body         any
 		want         int // 405 where a GET stays on the same path
 	}{
-		{http.MethodPost, "/api/calories/days/2026-10-21/entries", entry, http.StatusMethodNotAllowed},
 		{http.MethodPut, "/api/calories/entries/0123456789abcdef01234567", entry, http.StatusNotFound},
 		{http.MethodDelete, "/api/calories/entries/0123456789abcdef01234567", nil, http.StatusNotFound},
 		{http.MethodPost, "/api/calories/meals", meal, http.StatusMethodNotAllowed},
 		{http.MethodPut, "/api/calories/meals/0123456789abcdef01234567", meal, http.StatusNotFound},
 		{http.MethodDelete, "/api/calories/meals/0123456789abcdef01234567", nil, http.StatusNotFound},
 		{http.MethodPost, "/api/calories/meals/0123456789abcdef01234567/restore", nil, http.StatusNotFound},
-		{http.MethodGet, "/api/calories/meals/quick", nil, http.StatusNotFound},
 		{http.MethodGet, "/api/calories/days/2026-10-21/preview?kcal=500", nil, http.StatusNotFound},
 		{http.MethodPut, "/api/calories/daily-limit", map[string]any{"kcal": 2000}, http.StatusMethodNotAllowed},
 		{http.MethodPut, "/api/calories/settings", map[string]any{}, http.StatusMethodNotAllowed},
