@@ -8,44 +8,40 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/samber/mo"
+
 	coremodel "github.com/feriosch/nando-server/internal/core/model"
 	coreutils "github.com/feriosch/nando-server/internal/core/utils"
 	"github.com/feriosch/nando-server/internal/money/model"
 	"github.com/feriosch/nando-server/internal/money/utils"
 )
 
-// AccountsService handles the Owner's Accounts. Only the Money Assistant
-// reads and changes them, through its Tools.
 type AccountsService struct {
-	accounts model.AccountsRepository
-	// statements tells whether an Account has Statements, whose amounts are
-	// in its currency.
+	accounts   model.AccountsRepository
 	statements model.StatementsRepository
 }
 
-// NewAccounts returns the AccountsService.
 func NewAccounts(accounts model.AccountsRepository, statements model.StatementsRepository) *AccountsService {
 	return &AccountsService{accounts: accounts, statements: statements}
 }
 
-// find is the Account with id, or a Refusal if there is none.
-func (s *AccountsService) find(ctx context.Context, id string) (model.Account, error) {
-	account, err := s.accounts.Find(ctx, id)
-	if errors.Is(err, coreutils.ErrNotFound) {
-		return account, utils.Refusal{Message: fmt.Sprintf("there's no such Account %q: money_list_accounts lists them", id)}
+// find refuses an unknown Account.
+func (s *AccountsService) find(ctx context.Context, id string) mo.Result[model.Account] {
+	account := s.accounts.Find(ctx, id)
+	if errors.Is(account.Error(), coreutils.ErrNotFound) {
+		return mo.Err[model.Account](utils.Refusal{Message: fmt.Sprintf("there's no such Account %q: money_list_accounts lists them", id)})
 	}
-	return account, err
+	return account
 }
 
 func toAccountJSON(a model.Account) model.AccountJSON {
 	kind := string(a.Kind)
 	return model.AccountJSON{
 		ID: &a.ID, Name: &a.Name, Kind: &kind, Currency: &a.Currency, Institution: &a.Institution, Last4: &a.Last4,
-		Note: &a.Note, TrackedFrom: &a.TrackedFrom, ClosedFrom: &a.ClosedFrom, HoldsMonth: &a.HoldsMonth,
+		Note: &a.Note, TrackedFrom: &a.TrackedFrom, ClosedFrom: &a.ClosedFrom, HoldsMonth: mo.Some(a.HoldsMonth),
 	}
 }
 
-// Tools are what the AccountsService offers Connectors.
 func (s *AccountsService) Tools() []coremodel.Tool {
 	return []coremodel.Tool{{
 		Name: "money_save_account",
@@ -63,14 +59,16 @@ func (s *AccountsService) Tools() []coremodel.Tool {
 			`"trackedFrom":{"type":"string","description":"The first month tracked, YYYY-MM."},` +
 			`"closedFrom":{"type":"string","description":"The first month no longer tracked, YYYY-MM; empty while open."},` +
 			`"holdsMonth":{"type":"boolean","description":"Whether a month waits for its Statements to be Complete; true unless it is a card whose charge never changes and closes mid-month."}}}`),
-		Handle: s.saveAccountTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.saveAccountTool(ctx, arguments).Get()
+		},
 	}, {
 		Name:        "money_list_accounts",
 		Description: "Every Account of the Owner's, open and closed, by name.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{}}`),
 		ReadOnly:    true,
 		Handle: func(ctx context.Context, _ json.RawMessage) (any, error) {
-			accounts, err := s.accounts.List(ctx)
+			accounts, err := s.accounts.List(ctx).Get()
 			if err != nil {
 				return nil, err
 			}
@@ -84,47 +82,46 @@ func (s *AccountsService) Tools() []coremodel.Tool {
 }
 
 // saveAccountTool creates an Account, or changes the fields given of one.
-func (s *AccountsService) saveAccountTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *AccountsService) saveAccountTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args model.AccountJSON
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, utils.Refusal{Message: "send the Account's fields as strings, and holdsMonth as true or false"}
+		return mo.Err[any](utils.Refusal{Message: "send the Account's fields as strings, and holdsMonth as true or false"})
 	}
 	account := model.Account{HoldsMonth: true}
 	isNew := args.ID == nil
 	if !isNew {
-		var err error
-		if account, err = s.find(ctx, *args.ID); err != nil {
-			return nil, err
+		found := s.find(ctx, *args.ID)
+		if found.IsError() {
+			return mo.Err[any](found.Error())
 		}
+		account = found.MustGet()
 	} else if args.Name == nil || args.Kind == nil || args.Currency == nil || args.TrackedFrom == nil {
-		return nil, utils.Refusal{Message: "a new Account needs name, kind, currency and trackedFrom"}
+		return mo.Err[any](utils.Refusal{Message: "a new Account needs name, kind, currency and trackedFrom"})
 	}
 	if args.Currency != nil && !isNew && *args.Currency != account.Currency {
-		has, err := s.statements.AccountHasStatements(ctx, account.ID)
+		has, err := s.statements.AccountHasStatements(ctx, account.ID).Get()
 		if err != nil {
-			return nil, err
+			return mo.Err[any](err)
 		}
 		if has {
-			return nil, utils.Refusal{Message: "the Account's currency can't change: it has Statements in " + account.Currency}
+			return mo.Err[any](utils.Refusal{Message: "the Account's currency can't change: it has Statements in " + account.Currency})
 		}
 	}
 	if err := changeAccount(&account, args); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
 	if isNew {
-		id, err := s.accounts.Insert(ctx, account)
+		id, err := s.accounts.Insert(ctx, account).Get()
 		if err != nil {
-			return nil, err
+			return mo.Err[any](err)
 		}
 		account.ID = id
-	} else if err := s.accounts.Replace(ctx, account); err != nil {
-		return nil, err
+	} else if err := s.accounts.Replace(ctx, account).Error(); err != nil {
+		return mo.Err[any](err)
 	}
-	return toAccountJSON(account), nil
+	return mo.Ok[any](toAccountJSON(account))
 }
 
-// changeAccount sets the fields args gives on a, or refuses saying what is
-// wrong with them.
 func changeAccount(a *model.Account, args model.AccountJSON) error {
 	if args.Name != nil {
 		if a.Name = strings.TrimSpace(*args.Name); a.Name == "" {
@@ -171,8 +168,8 @@ func changeAccount(a *model.Account, args model.AccountJSON) error {
 	if a.ClosedFrom != "" && a.ClosedFrom <= a.TrackedFrom {
 		return utils.Refusal{Message: "closedFrom must come after trackedFrom"}
 	}
-	if args.HoldsMonth != nil {
-		a.HoldsMonth = *args.HoldsMonth
+	if holds, ok := args.HoldsMonth.Get(); ok {
+		a.HoldsMonth = holds
 	}
 	return nil
 }

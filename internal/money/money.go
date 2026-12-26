@@ -1,10 +1,5 @@
-// Package money is the Module that keeps the Owner's money across Japan and
-// Mexico, from the Statements the Owner sends the Money Assistant (ADR 0014).
-//
-// The Module is split in three layers: model declares its data and one
-// repository interface per collection, service handles Tools and validation,
-// and repository holds all database code. The services see only the
-// repository and CoreService interfaces, never a database.
+// Package money keeps the Owner's money across Japan and Mexico, from the Statements sent to the Money Assistant
+// (ADR 0014).
 package money
 
 import (
@@ -15,13 +10,12 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 
 	coremodel "github.com/feriosch/nando-server/internal/core/model"
+	coreutils "github.com/feriosch/nando-server/internal/core/utils"
 	"github.com/feriosch/nando-server/internal/money/model"
 	"github.com/feriosch/nando-server/internal/money/repository"
 	"github.com/feriosch/nando-server/internal/money/service"
 )
 
-// Module is the Money Module. Its only access to data is its own database
-// and Core's service.
 type Module struct {
 	settings      *service.SettingsService
 	accounts      *service.AccountsService
@@ -32,43 +26,37 @@ type Module struct {
 	rates         *service.RatesService
 	totals        *service.TotalsService
 	overview      *service.OverviewService
-	// notifications is the Module's Notification provider.
 	notifications *service.NotificationsService
 }
 
-// Config is what the Module needs besides its database and Core.
 type Config struct {
-	// StatementsBucket is the Cloud Storage bucket every Statement's file is
-	// kept in (ADR 0014); empty keeps no files, as locally.
-	StatementsBucket string
-	// RatesURL is Frankfurter's API; empty means https://api.frankfurter.dev.
-	RatesURL string
-	// Files, when not nil, is where Statements' files are kept instead of
-	// StatementsBucket, as tests' fake bucket.
-	Files FileStore
+	StatementsBucket string    // empty keeps no files, as locally
+	RatesURL         string    // empty means https://api.frankfurter.dev
+	Files            FileStore // tests' fake bucket, in place of StatementsBucket
 }
 
-// FileStore is where every Statement's file is kept for good.
 type FileStore = model.FileStore
 
-// NewMoneyModule returns the Money Module reading and writing its own data
-// through db and asking Core for Core's data through core.
 func NewMoneyModule(ctx context.Context, db *mongo.Database, core coremodel.CoreService, cfg Config) (*Module, error) {
+	db = coreutils.WithOptions(db)
 	files := cfg.Files
 	if files == nil && cfg.StatementsBucket != "" {
-		var err error
-		if files, err = repository.NewBucket(ctx, cfg.StatementsBucket); err != nil {
-			return nil, err
+		bucket := repository.NewBucket(ctx, cfg.StatementsBucket)
+		if bucket.IsError() {
+			return nil, bucket.Error()
 		}
+		files = bucket.MustGet()
 	}
-	statements, err := repository.NewStatements(ctx, db)
-	if err != nil {
-		return nil, err
+	statementsRepo := repository.NewStatements(ctx, db)
+	if statementsRepo.IsError() {
+		return nil, statementsRepo.Error()
 	}
-	merchantsRepo, err := repository.NewMerchants(ctx, db)
-	if err != nil {
-		return nil, err
+	statements := statementsRepo.MustGet()
+	merchantsResult := repository.NewMerchants(ctx, db)
+	if merchantsResult.IsError() {
+		return nil, merchantsResult.Error()
 	}
+	merchantsRepo := merchantsResult.MustGet()
 	subscriptionsRepo := repository.NewSubscriptions(db)
 	if cfg.RatesURL == "" {
 		cfg.RatesURL = "https://api.frankfurter.dev"
@@ -96,35 +84,27 @@ func NewMoneyModule(ctx context.Context, db *mongo.Database, core coremodel.Core
 	}, nil
 }
 
-// Routes adds the Module's routes to mux, all under /api/money/: the web
-// app's reads. The Money Assistant writes, through its Tools.
+// Routes are the web app's reads; the Money Assistant writes through its Tools.
 func (m *Module) Routes(mux *http.ServeMux) {
 	m.overview.Routes(mux)
 }
 
-// NotificationProvider is the Module's Notification provider, for Core to ask
-// at every tick: Statement Reminders and Monthly Review asks.
+// NotificationProvider gives Statement Reminders and Monthly Review asks.
 func (m *Module) NotificationProvider() coremodel.NotificationProvider {
 	return m.notifications
 }
 
-// Assistant is the Module's Assistant, for Core to receive the Owner's
-// messages to it in the Messenger (ADR 0008, ADR 0014).
 func (m *Module) Assistant() coremodel.Assistant {
 	return coremodel.Assistant{Name: "money"}
 }
 
-// ToolProvider is what the Module offers Connectors: its Tools, for
-// Core.AddToolProvider.
 func (m *Module) ToolProvider() coremodel.ToolProvider {
 	return toolProvider{m}
 }
 
-// toolProvider gathers the Tools of the Module's services.
 type toolProvider struct{ m *Module }
 
-// ToolsDescription says what the Module's Tools let a Connector do, for the
-// consent page.
+// ToolsDescription is for the consent page.
 func (p toolProvider) ToolsDescription() string {
 	return "read and change your Money settings and Accounts, save, read and delete your Statements and their Transactions, keep what each Transaction is: its Category and Subcategory, its Merchant, and your Subscriptions, and work out each month's totals in yen at the European Central Bank's rates"
 }

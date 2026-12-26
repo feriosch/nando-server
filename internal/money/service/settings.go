@@ -7,36 +7,36 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/samber/mo"
+
 	coremodel "github.com/feriosch/nando-server/internal/core/model"
 	coreutils "github.com/feriosch/nando-server/internal/core/utils"
 	"github.com/feriosch/nando-server/internal/money/model"
 	"github.com/feriosch/nando-server/internal/money/utils"
 )
 
-// SettingsService handles Money's settings. Only the Money Assistant reads
-// and changes them, through its Tools.
 type SettingsService struct {
 	settings model.SettingsRepository
-	// accounts checks the Accounts reminder groups name.
 	accounts model.AccountsRepository
 }
 
-// NewSettings returns the SettingsService.
 func NewSettings(settings model.SettingsRepository, accounts model.AccountsRepository) *SettingsService {
 	return &SettingsService{settings: settings, accounts: accounts}
 }
 
-// savedOrDefault returns the saved settings, or the defaults if none were saved.
-func (s *SettingsService) savedOrDefault(ctx context.Context) (model.Settings, error) {
-	settings, err := s.settings.Find(ctx)
+func (s *SettingsService) savedOrDefault(ctx context.Context) mo.Result[model.Settings] {
+	settings, err := s.settings.Find(ctx).Get()
 	if errors.Is(err, coreutils.ErrNotFound) {
-		return model.DefaultSettings(), nil
+		return mo.Ok(model.DefaultSettings())
 	}
-	if err == nil && settings.ReminderTime == "" {
+	if err != nil {
+		return mo.Err[model.Settings](err)
+	}
+	if settings.ReminderTime == "" {
 		// Saved before Statement Reminders: none yet, at the default time.
 		settings.ReminderTime, settings.Reminders = model.DefaultSettings().ReminderTime, []model.ReminderGroup{}
 	}
-	return settings, err
+	return mo.Ok(settings)
 }
 
 func toSettingsJSON(settings model.Settings) model.SettingsJSON {
@@ -44,9 +44,9 @@ func toSettingsJSON(settings model.Settings) model.SettingsJSON {
 	for i, g := range settings.Reminders {
 		groups[i] = model.ReminderGroupJSON{Name: g.Name, Accounts: g.AccountIDs, Day: g.Day}
 	}
-	defaults := map[string]*bool{}
+	defaults := map[string]mo.Option[bool]{}
 	for key, mark := range settings.EssentialByCategory {
-		defaults[key] = &mark
+		defaults[key] = mo.Some(mark)
 	}
 	return model.SettingsJSON{
 		AskAbove:  map[string]int{"JPY": settings.AskAbove.JPY, "MXN": settings.AskAbove.MXN},
@@ -54,8 +54,6 @@ func toSettingsJSON(settings model.Settings) model.SettingsJSON {
 	}
 }
 
-// Tools are what the SettingsService offers Connectors: reading and changing
-// Money's settings.
 func (s *SettingsService) Tools() []coremodel.Tool {
 	return []coremodel.Tool{{
 		Name: "money_get_settings",
@@ -67,8 +65,11 @@ func (s *SettingsService) Tools() []coremodel.Tool {
 		InputSchema: json.RawMessage(`{"type":"object","properties":{}}`),
 		ReadOnly:    true,
 		Handle: func(ctx context.Context, _ json.RawMessage) (any, error) {
-			settings, err := s.savedOrDefault(ctx)
-			return toSettingsJSON(settings), err
+			settings, err := s.savedOrDefault(ctx).Get()
+			if err != nil {
+				return nil, err
+			}
+			return toSettingsJSON(settings), nil
 		},
 	}, {
 		Name: "money_save_settings",
@@ -87,22 +88,24 @@ func (s *SettingsService) Tools() []coremodel.Tool {
 			`"reminderTime":{"type":"string","description":"HH:MM on the hour or half hour, in the Owner Time Zone."},` +
 			`"essentialByCategory":{"type":"object","additionalProperties":{"type":["boolean","null"]},` +
 			`"description":"By expense Category key: true Essential, false Optional, null to remove its mark. Only the Categories sent change."}}}`),
-		Handle: s.saveSettingsTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.saveSettingsTool(ctx, arguments).Get()
+		},
 	}}
 }
 
 // saveSettingsTool changes the settings fields given.
-func (s *SettingsService) saveSettingsTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *SettingsService) saveSettingsTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args model.SettingsJSON
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, utils.Refusal{Message: "send askAbove as an object of whole amounts by currency, such as {\"JPY\": 3000}"}
+		return mo.Err[any](utils.Refusal{Message: "send askAbove as an object of whole amounts by currency, such as {\"JPY\": 3000}"})
 	}
 	if len(args.AskAbove) == 0 && args.Reminders == nil && args.ReminderTime == nil && len(args.EssentialByCategory) == 0 {
-		return nil, utils.Refusal{Message: "give askAbove, reminders, reminderTime, essentialByCategory or several"}
+		return mo.Err[any](utils.Refusal{Message: "give askAbove, reminders, reminderTime, essentialByCategory or several"})
 	}
-	settings, err := s.savedOrDefault(ctx)
+	settings, err := s.savedOrDefault(ctx).Get()
 	if err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
 	for currency, amount := range args.AskAbove {
 		var field *int
@@ -112,10 +115,10 @@ func (s *SettingsService) saveSettingsTool(ctx context.Context, arguments json.R
 		case "MXN":
 			field = &settings.AskAbove.MXN
 		default:
-			return nil, utils.Refusal{Message: fmt.Sprintf("askAbove: %q isn't one of the Owner's currencies, JPY or MXN", currency)}
+			return mo.Err[any](utils.Refusal{Message: fmt.Sprintf("askAbove: %q isn't one of the Owner's currencies, JPY or MXN", currency)})
 		}
 		if amount <= 0 {
-			return nil, utils.Refusal{Message: fmt.Sprintf("askAbove.%s must be a whole amount above 0", currency)}
+			return mo.Err[any](utils.Refusal{Message: fmt.Sprintf("askAbove.%s must be a whole amount above 0", currency)})
 		}
 		*field = amount
 	}
@@ -127,72 +130,70 @@ func (s *SettingsService) saveSettingsTool(ctx context.Context, arguments json.R
 		for key, mark := range args.EssentialByCategory {
 			category, ok := model.CategoryOf(key)
 			if !ok || category.Kind != model.Expense {
-				return nil, utils.Refusal{Message: fmt.Sprintf("essentialByCategory: %q isn't an expense Category's key, from money_list_categories", key)}
+				return mo.Err[any](utils.Refusal{Message: fmt.Sprintf("essentialByCategory: %q isn't an expense Category's key, from money_list_categories", key)})
 			}
-			if mark == nil {
-				delete(defaults, key)
+			if marked, ok := mark.Get(); ok {
+				defaults[key] = marked
 			} else {
-				defaults[key] = *mark
+				delete(defaults, key)
 			}
 		}
 		settings.EssentialByCategory = defaults
 	}
 	if args.ReminderTime != nil {
 		if !coreutils.IsHalfHour(*args.ReminderTime) {
-			return nil, utils.Refusal{Message: "reminderTime must be HH:MM on the hour or half hour"}
+			return mo.Err[any](utils.Refusal{Message: "reminderTime must be HH:MM on the hour or half hour"})
 		}
 		settings.ReminderTime = *args.ReminderTime
 	}
 	if args.Reminders != nil {
-		groups, err := s.checkReminders(ctx, *args.Reminders)
+		groups, err := s.checkReminders(ctx, *args.Reminders).Get()
 		if err != nil {
-			return nil, err
+			return mo.Err[any](err)
 		}
 		settings.Reminders = groups
 	}
-	if err := s.settings.Save(ctx, settings); err != nil {
-		return nil, err
+	if err := s.settings.Save(ctx, settings).Error(); err != nil {
+		return mo.Err[any](err)
 	}
-	return toSettingsJSON(settings), nil
+	return mo.Ok[any](toSettingsJSON(settings))
 }
 
-// checkReminders is the reminder groups given, or a Refusal saying what is
-// wrong with them.
-func (s *SettingsService) checkReminders(ctx context.Context, given []model.ReminderGroupJSON) ([]model.ReminderGroup, error) {
+// checkReminders refuses saying what is wrong with the reminder groups given.
+func (s *SettingsService) checkReminders(ctx context.Context, given []model.ReminderGroupJSON) mo.Result[[]model.ReminderGroup] {
 	groups := make([]model.ReminderGroup, len(given))
 	seen := map[string]string{}
 	names := map[string]bool{}
 	for i, g := range given {
 		name := strings.TrimSpace(g.Name)
 		if name == "" {
-			return nil, utils.Refusal{Message: fmt.Sprintf("reminders[%d] needs a name", i)}
+			return mo.Err[[]model.ReminderGroup](utils.Refusal{Message: fmt.Sprintf("reminders[%d] needs a name", i)})
 		}
-		// A reminder's Notification is named after it, so two of one name
-		// would let only one through.
+		// A reminder's Notification is named after it, so two of one name would let only one through.
 		if names[strings.ToLower(name)] {
-			return nil, utils.Refusal{Message: fmt.Sprintf("%q is used twice: give each reminder its own name", name)}
+			return mo.Err[[]model.ReminderGroup](utils.Refusal{Message: fmt.Sprintf("%q is used twice: give each reminder its own name", name)})
 		}
 		names[strings.ToLower(name)] = true
 		if g.Day < 1 || g.Day > 28 {
-			return nil, utils.Refusal{Message: fmt.Sprintf("%s's day must be 1 to 28, so that every month has it", name)}
+			return mo.Err[[]model.ReminderGroup](utils.Refusal{Message: fmt.Sprintf("%s's day must be 1 to 28, so that every month has it", name)})
 		}
 		for _, id := range g.Accounts {
-			account, err := s.accounts.Find(ctx, id)
+			account, err := s.accounts.Find(ctx, id).Get()
 			if errors.Is(err, coreutils.ErrNotFound) {
-				return nil, utils.Refusal{Message: fmt.Sprintf("%s: there's no such Account %q", name, id)}
+				return mo.Err[[]model.ReminderGroup](utils.Refusal{Message: fmt.Sprintf("%s: there's no such Account %q", name, id)})
 			}
 			if err != nil {
-				return nil, err
+				return mo.Err[[]model.ReminderGroup](err)
 			}
 			if account.ClosedFrom != "" {
-				return nil, utils.Refusal{Message: fmt.Sprintf("%s: %s is closed", name, account.Name)}
+				return mo.Err[[]model.ReminderGroup](utils.Refusal{Message: fmt.Sprintf("%s: %s is closed", name, account.Name)})
 			}
 			if other, ok := seen[id]; ok {
-				return nil, utils.Refusal{Message: fmt.Sprintf("%s is in two reminders, %s and %s", account.Name, other, name)}
+				return mo.Err[[]model.ReminderGroup](utils.Refusal{Message: fmt.Sprintf("%s is in two reminders, %s and %s", account.Name, other, name)})
 			}
 			seen[id] = name
 		}
 		groups[i] = model.ReminderGroup{Name: name, AccountIDs: g.Accounts, Day: g.Day}
 	}
-	return groups, nil
+	return mo.Ok(groups)
 }
