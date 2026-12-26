@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/samber/mo"
 
 	"github.com/feriosch/nando-server/internal/money"
 )
@@ -23,27 +24,27 @@ type fakeBucket struct {
 	failing bool
 }
 
-func (b *fakeBucket) Put(_ context.Context, name string, data []byte, _ string) error {
+func (b *fakeBucket) Put(_ context.Context, name string, data []byte, _ string) mo.Result[bool] {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.failing {
-		return errors.New("bucket unreachable")
+		return mo.Err[bool](errors.New("bucket unreachable"))
 	}
 	if _, ok := b.objects[name]; ok {
-		return errors.New("Nando may not overwrite an object")
+		return mo.Err[bool](errors.New("Nando may not overwrite an object"))
 	}
 	b.objects[name] = data
-	return nil
+	return mo.Ok(true)
 }
 
-func (b *fakeBucket) Get(_ context.Context, name string) ([]byte, error) {
+func (b *fakeBucket) Get(_ context.Context, name string) mo.Result[[]byte] {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	data, ok := b.objects[name]
 	if !ok {
-		return nil, errors.New("no such object")
+		return mo.Err[[]byte](errors.New("no such object"))
 	}
-	return data, nil
+	return mo.Ok(data)
 }
 
 var _ money.FileStore = (*fakeBucket)(nil)

@@ -8,20 +8,20 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/samber/mo"
+
 	coremodel "github.com/feriosch/nando-server/internal/core/model"
 	coreutils "github.com/feriosch/nando-server/internal/core/utils"
 	"github.com/feriosch/nando-server/internal/money/model"
 	"github.com/feriosch/nando-server/internal/money/utils"
 )
 
-// MerchantsService handles the Merchants Claude learns from Statements and
-// the Owner's corrections (ADR 0014).
+// MerchantsService handles the Merchants Claude learns from Statements and the Owner's corrections (ADR 0014).
 type MerchantsService struct {
 	merchants  model.MerchantsRepository
 	categories *CategoriesService
 }
 
-// NewMerchants returns the MerchantsService.
 func NewMerchants(merchants model.MerchantsRepository, categories *CategoriesService) *MerchantsService {
 	return &MerchantsService{merchants: merchants, categories: categories}
 }
@@ -34,21 +34,20 @@ func toMerchantJSON(m model.Merchant) model.MerchantJSON {
 	return j
 }
 
-// find is the Merchant with id, or a Refusal.
-func (s *MerchantsService) find(ctx context.Context, id string) (model.Merchant, error) {
-	m, err := s.merchants.Find(ctx, id)
-	if errors.Is(err, coreutils.ErrNotFound) {
-		return m, utils.Refusal{Message: fmt.Sprintf("there's no such Merchant %q", id)}
+// find refuses an unknown Merchant.
+func (s *MerchantsService) find(ctx context.Context, id string) mo.Result[model.Merchant] {
+	m := s.merchants.Find(ctx, id)
+	if errors.Is(m.Error(), coreutils.ErrNotFound) {
+		return mo.Err[model.Merchant](utils.Refusal{Message: fmt.Sprintf("there's no such Merchant %q", id)})
 	}
-	return m, err
+	return m
 }
 
-// teach has the Merchant with id usually take category and subcategoryID,
-// and know rawText, after the Owner corrected one of its Transactions.
-func (s *MerchantsService) teach(ctx context.Context, id, rawText, category, subcategoryID string) error {
-	m, err := s.find(ctx, id)
+// teach has the Merchant take the place, and know rawText, the Owner corrected one of its Transactions to.
+func (s *MerchantsService) teach(ctx context.Context, id, rawText, category, subcategoryID string) mo.Result[bool] {
+	m, err := s.find(ctx, id).Get()
 	if err != nil {
-		return err
+		return mo.Err[bool](err)
 	}
 	m.Category, m.SubcategoryID = category, subcategoryID
 	if rawText != "" && !slices.Contains(m.RawTexts, rawText) {
@@ -57,7 +56,6 @@ func (s *MerchantsService) teach(ctx context.Context, id, rawText, category, sub
 	return s.merchants.Replace(ctx, m)
 }
 
-// Tools are what the MerchantsService offers Connectors.
 func (s *MerchantsService) Tools() []coremodel.Tool {
 	return []coremodel.Tool{{
 		Name: "money_save_merchant",
@@ -67,7 +65,9 @@ func (s *MerchantsService) Tools() []coremodel.Tool {
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},` +
 			`"rawTexts":{"type":"array","items":{"type":"string"},"description":"Statements' texts it has been seen as, exactly."},` +
 			`"category":{"type":"string"},"subcategory":{"type":"string"}}}`),
-		Handle: s.saveMerchantTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.saveMerchantTool(ctx, arguments).Get()
+		},
 	}, {
 		Name: "money_find_merchant",
 		Description: "The Merchant a Statement's raw text means: the one seen as it exactly, or else the one named " +
@@ -81,7 +81,7 @@ func (s *MerchantsService) Tools() []coremodel.Tool {
 			if err := json.Unmarshal(arguments, &args); err != nil {
 				return nil, err
 			}
-			m, err := s.merchants.WithRawText(ctx, strings.TrimSpace(args.RawText))
+			m, err := s.merchants.WithRawText(ctx, strings.TrimSpace(args.RawText)).Get()
 			if errors.Is(err, coreutils.ErrNotFound) {
 				return nil, utils.Refusal{Message: fmt.Sprintf("there's no Merchant known as %q yet", args.RawText)}
 			}
@@ -96,7 +96,7 @@ func (s *MerchantsService) Tools() []coremodel.Tool {
 		InputSchema: json.RawMessage(`{"type":"object","properties":{}}`),
 		ReadOnly:    true,
 		Handle: func(ctx context.Context, _ json.RawMessage) (any, error) {
-			list, err := s.merchants.List(ctx)
+			list, err := s.merchants.List(ctx).Get()
 			if err != nil {
 				return nil, err
 			}
@@ -109,7 +109,7 @@ func (s *MerchantsService) Tools() []coremodel.Tool {
 	}}
 }
 
-func (s *MerchantsService) saveMerchantTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *MerchantsService) saveMerchantTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
 		ID          *string  `json:"id"`
 		Name        *string  `json:"name"`
@@ -118,20 +118,21 @@ func (s *MerchantsService) saveMerchantTool(ctx context.Context, arguments json.
 		Subcategory *string  `json:"subcategory"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, utils.Refusal{Message: "send id, name, category and subcategory as strings, and rawTexts as a list"}
+		return mo.Err[any](utils.Refusal{Message: "send id, name, category and subcategory as strings, and rawTexts as a list"})
 	}
 	m := model.Merchant{RawTexts: []string{}}
 	if args.ID != nil {
-		var err error
-		if m, err = s.find(ctx, *args.ID); err != nil {
-			return nil, err
+		found, err := s.find(ctx, *args.ID).Get()
+		if err != nil {
+			return mo.Err[any](err)
 		}
+		m = found
 	} else if args.Name == nil {
-		return nil, utils.Refusal{Message: "a new Merchant needs name"}
+		return mo.Err[any](utils.Refusal{Message: "a new Merchant needs name"})
 	}
 	if args.Name != nil {
 		if m.Name = strings.TrimSpace(*args.Name); m.Name == "" {
-			return nil, utils.Refusal{Message: "name can't be empty"}
+			return mo.Err[any](utils.Refusal{Message: "name can't be empty"})
 		}
 	}
 	for _, raw := range args.RawTexts {
@@ -147,16 +148,16 @@ func (s *MerchantsService) saveMerchantTool(ctx context.Context, arguments json.
 		m.SubcategoryID = *args.Subcategory
 	}
 	if err := s.categories.checkPlace(ctx, "", m.Category, m.SubcategoryID); err != nil {
-		return nil, utils.Refusal{Message: err.Error()}
+		return mo.Err[any](utils.Refusal{Message: err.Error()})
 	}
 	if m.ID == "" {
-		id, err := s.merchants.Insert(ctx, m)
+		id, err := s.merchants.Insert(ctx, m).Get()
 		if err != nil {
-			return nil, err
+			return mo.Err[any](err)
 		}
 		m.ID = id
-	} else if err := s.merchants.Replace(ctx, m); err != nil {
-		return nil, err
+	} else if err := s.merchants.Replace(ctx, m).Error(); err != nil {
+		return mo.Err[any](err)
 	}
-	return toMerchantJSON(m), nil
+	return mo.Ok[any](toMerchantJSON(m))
 }
