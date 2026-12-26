@@ -7,14 +7,14 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/samber/mo"
+
 	coremodel "github.com/feriosch/nando-server/internal/core/model"
 	coreutils "github.com/feriosch/nando-server/internal/core/utils"
 	"github.com/feriosch/nando-server/internal/travel/model"
 )
 
-// OverviewService answers the web app's reads of Travel: the list of Trips,
-// a Trip's page, the Home Cards and the settings. The web app only reads
-// Travel (ADR 0013): the Travel Assistant writes, through the Tools.
+// OverviewService answers the web app, which only reads Travel (ADR 0013).
 type OverviewService struct {
 	trips    model.TripsRepository
 	verdicts model.PriceVerdictsRepository
@@ -22,14 +22,11 @@ type OverviewService struct {
 	settings *SettingsService
 }
 
-// NewOverview returns the OverviewService. It asks the FaresService for a
-// Party's Fares and what they say.
 func NewOverview(trips model.TripsRepository, verdicts model.PriceVerdictsRepository,
 	stats *FaresService, settings *SettingsService) *OverviewService {
 	return &OverviewService{trips: trips, verdicts: verdicts, stats: stats, settings: settings}
 }
 
-// Routes adds the web app's routes to mux, all under /api/travel/.
 func (s *OverviewService) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/travel/trips", s.listTrips)
 	mux.HandleFunc("GET /api/travel/trips/{id}", s.tripPage)
@@ -37,19 +34,19 @@ func (s *OverviewService) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/travel/settings", s.getSettings)
 }
 
-// pageVerdicts is how many Price Verdicts a Trip's page shows per Party.
+// pageVerdicts are per Party.
 const pageVerdicts = 5
 
-// allStatuses are every Trip status.
 var allStatuses = []model.Status{model.Watching, model.Booked, model.Dropped}
 
 func (s *OverviewService) listTrips(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	trips, err := s.trips.List(ctx, allStatuses)
-	if err != nil {
-		coreutils.ServerError(w, err)
+	listed := s.trips.List(ctx, allStatuses)
+	if listed.IsError() {
+		coreutils.ServerError(w, listed.Error())
 		return
 	}
+	trips := listed.MustGet()
 	// By name already: Watching ones first, keeping that order.
 	slices.SortStableFunc(trips, func(a, b model.Trip) int {
 		return boolOrder(a.Status != model.Watching, b.Status != model.Watching)
@@ -61,17 +58,18 @@ func (s *OverviewService) listTrips(w http.ResponseWriter, r *http.Request) {
 			Status: string(trip.Status), Parties: make([]model.PartySummaryJSON, len(trip.Parties)),
 		}
 		for j, party := range trip.Parties {
-			if summary.Parties[j], err = s.partySummary(ctx, trip, party); err != nil {
-				coreutils.ServerError(w, err)
+			partySummary := s.partySummary(ctx, trip, party)
+			if partySummary.IsError() {
+				coreutils.ServerError(w, partySummary.Error())
 				return
 			}
+			summary.Parties[j] = partySummary.MustGet()
 		}
 		list.Trips[i] = summary
 	}
 	coreutils.WriteJSON(w, http.StatusOK, list)
 }
 
-// boolOrder orders false before true.
 func boolOrder(a, b bool) int {
 	switch {
 	case a == b:
@@ -83,90 +81,94 @@ func boolOrder(a, b bool) int {
 }
 
 // partySummary is a Party's line in the list of Trips.
-func (s *OverviewService) partySummary(ctx context.Context, trip model.Trip, party model.Party) (model.PartySummaryJSON, error) {
-	stats, err := s.stats.stats(ctx, trip, party.Key)
-	if err != nil {
-		return model.PartySummaryJSON{}, err
+func (s *OverviewService) partySummary(ctx context.Context, trip model.Trip, party model.Party) mo.Result[model.PartySummaryJSON] {
+	found := s.stats.stats(ctx, trip, party.Key)
+	if found.IsError() {
+		return mo.Err[model.PartySummaryJSON](found.Error())
 	}
+	stats := found.MustGet()
 	summary := model.PartySummaryJSON{Key: string(party.Key), Adults: party.Adults, Best: bestNow(stats), TargetFare: targetFare(trip, party.Key)}
 	if stats.BestThisWeek != nil && stats.BestLastWeek != nil {
-		change := stats.BestThisWeek.PerPerson - stats.BestLastWeek.PerPerson
-		summary.SinceLastWeek = &change
+		summary.SinceLastWeek = mo.Some(stats.BestThisWeek.PerPerson - stats.BestLastWeek.PerPerson)
 	}
-	verdicts, err := s.verdicts.List(ctx, trip.ID, party.Key, 1)
-	if err != nil {
-		return summary, err
+	verdicts := s.verdicts.List(ctx, trip.ID, party.Key, 1)
+	if verdicts.IsError() {
+		return mo.Err[model.PartySummaryJSON](verdicts.Error())
 	}
-	if len(verdicts) > 0 {
-		summary.VerdictLevel = &verdicts[0].Level
+	if len(verdicts.MustGet()) > 0 {
+		summary.VerdictLevel = mo.Some(verdicts.MustGet()[0].Level)
 	}
-	summary.BestTripTotal, err = s.bestTripTotal(ctx, trip, party.Key)
-	return summary, err
+	best := s.bestTripTotal(ctx, trip, party.Key)
+	if best.IsError() {
+		return mo.Err[model.PartySummaryJSON](best.Error())
+	}
+	summary.BestTripTotal = best.MustGet()
+	return mo.Ok(summary)
 }
 
-// bestTripTotal is a Trip's Party's best Trip Total now, or nil.
-func (s *OverviewService) bestTripTotal(ctx context.Context, trip model.Trip, party model.PartyKey) (*model.TripTotalJSON, error) {
-	totals, err := s.stats.partyTripTotals(ctx, trip, party)
-	if err != nil {
-		return nil, err
+func (s *OverviewService) bestTripTotal(ctx context.Context, trip model.Trip, party model.PartyKey) mo.Result[mo.Option[model.TripTotalJSON]] {
+	totals := s.stats.partyTripTotals(ctx, trip, party)
+	if totals.IsError() {
+		return mo.Err[mo.Option[model.TripTotalJSON]](totals.Error())
 	}
-	return bestTripTotalNow(totals, s.stats.core.Now()), nil
+	return mo.Ok(mo.PointerToOption(bestTripTotalNow(totals.MustGet(), s.stats.core.Now())))
 }
 
-// bestNow is a Party's best Fare now: the cheapest found in the last 7
-// days, or nil.
-func bestNow(stats model.FareStatsJSON) *model.FareJSON {
+// bestNow is the cheapest Fare found in the last 7 days.
+func bestNow(stats model.FareStatsJSON) mo.Option[model.FareJSON] {
 	if len(stats.Top) > 0 {
-		return &stats.Top[0]
+		return mo.Some(stats.Top[0])
 	}
-	return nil
+	return mo.None[model.FareJSON]()
 }
 
-// targetFare is party's Target Fare on trip, or nil.
-func targetFare(trip model.Trip, party model.PartyKey) *int {
+func targetFare(trip model.Trip, party model.PartyKey) mo.Option[int] {
 	if i := slices.IndexFunc(trip.TargetFares, func(t model.TargetFare) bool { return t.Party == party }); i >= 0 {
-		return &trip.TargetFares[i].PerPerson
+		return mo.Some(trip.TargetFares[i].PerPerson)
 	}
-	return nil
+	return mo.None[int]()
 }
 
 func (s *OverviewService) tripPage(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	trip, err := s.trips.Find(ctx, r.PathValue("id"))
-	if errors.Is(err, coreutils.ErrNotFound) {
+	found := s.trips.Find(ctx, r.PathValue("id"))
+	if errors.Is(found.Error(), coreutils.ErrNotFound) {
 		http.Error(w, "no such Trip", http.StatusNotFound)
 		return
 	}
-	if err != nil {
-		coreutils.ServerError(w, err)
+	if found.IsError() {
+		coreutils.ServerError(w, found.Error())
 		return
 	}
+	trip := found.MustGet()
 	page := model.TripPageJSON{Trip: toTripJSON(trip), Parties: make([]model.PartyPageJSON, len(trip.Parties))}
 	for i, party := range trip.Parties {
-		if page.Parties[i], err = s.partyPage(ctx, trip, party); err != nil {
-			coreutils.ServerError(w, err)
+		partyPage := s.partyPage(ctx, trip, party)
+		if partyPage.IsError() {
+			coreutils.ServerError(w, partyPage.Error())
 			return
 		}
+		page.Parties[i] = partyPage.MustGet()
 	}
 	coreutils.WriteJSON(w, http.StatusOK, page)
 }
 
-// partyPage is a Party on a Trip's page.
-func (s *OverviewService) partyPage(ctx context.Context, trip model.Trip, party model.Party) (model.PartyPageJSON, error) {
+func (s *OverviewService) partyPage(ctx context.Context, trip model.Trip, party model.Party) mo.Result[model.PartyPageJSON] {
 	// One read of the Fares for the stats and the history, so both agree.
-	fares, loc, now, err := s.stats.faresNow(ctx, trip, party.Key)
-	if err != nil {
-		return model.PartyPageJSON{}, err
+	found := s.stats.faresNow(ctx, trip, party.Key)
+	if found.IsError() {
+		return mo.Err[model.PartyPageJSON](found.Error())
 	}
+	fares, loc, now := found.MustGet().Fares, found.MustGet().Loc, found.MustGet().Now
 	stats := statsOf(fares, loc, now)
-	totals, err := s.stats.partyTripTotals(ctx, trip, party.Key)
-	if err != nil {
-		return model.PartyPageJSON{}, err
+	totals := s.stats.partyTripTotals(ctx, trip, party.Key)
+	if totals.IsError() {
+		return mo.Err[model.PartyPageJSON](totals.Error())
 	}
-	tripTotalStats(&stats, totals, loc, now)
+	tripTotalStats(&stats, totals.MustGet(), loc, now)
 	page := model.PartyPageJSON{
 		Key: string(party.Key), Adults: party.Adults, History: []model.DayFareJSON{},
-		ByWeek: stats.ByWeek, Top: withStays(stats.Top, totals), TargetFare: targetFare(trip, party.Key),
+		ByWeek: stats.ByWeek, Top: withStays(stats.Top, totals.MustGet()), TargetFare: targetFare(trip, party.Key),
 	}
 	best := map[coremodel.Day]int{}
 	// fares are cheapest first, so the first of each Day is its best.
@@ -175,78 +177,77 @@ func (s *OverviewService) partyPage(ctx context.Context, trip model.Trip, party 
 		if _, ok := best[day]; !ok {
 			best[day] = f.PerPerson
 		}
-		if page.BestSingleTicket == nil && !f.SeparateTickets && now.Sub(f.FoundAt) <= current {
-			single := toFareJSON(f)
-			page.BestSingleTicket = &single
+		if page.BestSingleTicket.IsAbsent() && !f.SeparateTickets && now.Sub(f.FoundAt) <= current {
+			page.BestSingleTicket = mo.Some(toFareJSON(f))
 		}
 	}
 	for day, perPerson := range best {
 		page.History = append(page.History, model.DayFareJSON{Day: string(day), PerPerson: perPerson})
 	}
 	slices.SortFunc(page.History, func(a, b model.DayFareJSON) int { return strings.Compare(a.Day, b.Day) })
-	verdicts, err := s.verdicts.List(ctx, trip.ID, party.Key, pageVerdicts)
-	if err != nil {
-		return page, err
+	verdicts := s.verdicts.List(ctx, trip.ID, party.Key, pageVerdicts)
+	if verdicts.IsError() {
+		return mo.Err[model.PartyPageJSON](verdicts.Error())
 	}
-	page.Verdicts = make([]model.PriceVerdictJSON, len(verdicts))
-	for i, v := range verdicts {
+	page.Verdicts = make([]model.PriceVerdictJSON, len(verdicts.MustGet()))
+	for i, v := range verdicts.MustGet() {
 		page.Verdicts[i] = toPriceVerdictJSON(v)
 	}
-	return page, nil
+	return mo.Ok(page)
 }
 
 func (s *OverviewService) cards(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	trips, err := s.trips.List(ctx, []model.Status{model.Watching})
-	if err != nil {
-		coreutils.ServerError(w, err)
+	trips := s.trips.List(ctx, []model.Status{model.Watching})
+	if trips.IsError() {
+		coreutils.ServerError(w, trips.Error())
 		return
 	}
-	cards := model.CardsJSON{Cards: make([]model.HomeCardJSON, len(trips))}
-	for i, trip := range trips {
+	cards := model.CardsJSON{Cards: make([]model.HomeCardJSON, len(trips.MustGet()))}
+	for i, trip := range trips.MustGet() {
 		card := model.HomeCardJSON{TripID: trip.ID, Name: trip.Name}
 		for _, party := range trip.Parties {
-			stats, err := s.stats.stats(ctx, trip, party.Key)
-			if err != nil {
-				coreutils.ServerError(w, err)
+			stats := s.stats.stats(ctx, trip, party.Key)
+			if stats.IsError() {
+				coreutils.ServerError(w, stats.Error())
 				return
 			}
-			best := bestNow(stats)
-			if best == nil || (card.PerPerson != nil && *card.PerPerson <= best.PerPerson) {
+			best, ok := bestNow(stats.MustGet()).Get()
+			if !ok || (card.PerPerson.IsPresent() && card.PerPerson.MustGet() <= best.PerPerson) {
 				continue
 			}
-			card.Party, card.PerPerson, card.Trend = &best.Party, &best.PerPerson, trend(stats)
-			if card.BestTripTotal, err = s.bestTripTotal(ctx, trip, party.Key); err != nil {
-				coreutils.ServerError(w, err)
+			card.Party, card.PerPerson, card.Trend = mo.Some(best.Party), mo.Some(best.PerPerson), trend(stats.MustGet())
+			bestTotal := s.bestTripTotal(ctx, trip, party.Key)
+			if bestTotal.IsError() {
+				coreutils.ServerError(w, bestTotal.Error())
 				return
 			}
+			card.BestTripTotal = bestTotal.MustGet()
 		}
 		cards.Cards[i] = card
 	}
 	coreutils.WriteJSON(w, http.StatusOK, cards)
 }
 
-// trend is how a Party's best per person moved since last week: down, flat
-// or up, or nil without a best both weeks.
-func trend(stats model.FareStatsJSON) *string {
+// trend is down, flat or up since last week, None without a best both weeks.
+func trend(stats model.FareStatsJSON) mo.Option[string] {
 	if stats.BestThisWeek == nil || stats.BestLastWeek == nil {
-		return nil
+		return mo.None[string]()
 	}
-	t := "flat"
 	switch now, then := stats.BestThisWeek.PerPerson, stats.BestLastWeek.PerPerson; {
 	case now < then:
-		t = "down"
+		return mo.Some("down")
 	case now > then:
-		t = "up"
+		return mo.Some("up")
 	}
-	return &t
+	return mo.Some("flat")
 }
 
 func (s *OverviewService) getSettings(w http.ResponseWriter, r *http.Request) {
-	settings, err := s.settings.savedOrDefault(r.Context())
-	if err != nil {
-		coreutils.ServerError(w, err)
+	settings := s.settings.savedOrDefault(r.Context())
+	if settings.IsError() {
+		coreutils.ServerError(w, settings.Error())
 		return
 	}
-	coreutils.WriteJSON(w, http.StatusOK, toSettingsJSON(settings))
+	coreutils.WriteJSON(w, http.StatusOK, toSettingsJSON(settings.MustGet()))
 }
