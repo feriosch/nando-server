@@ -57,6 +57,8 @@ Body: the `PublicKeyCredential` from `navigator.credentials.get`, as `credential
 
 Every `/api/...` route, Core's and every Module's, needs a valid Session cookie and answers `401` without one. A Session lasts 90 days from its last renewal. A Session in use is renewed for another 90 days at most once a day, and the response that renews it sets the cookie again with a fresh `Max-Age`.
 
+A request that isn't a `GET`, `HEAD` or `OPTIONS` and names an `Origin` that isn't in `ALLOWED_ORIGINS` answers `403`, whatever its Session: a page of the same site sends the cookie along, and CORS would only hide the answer. `LEARNING_ORIGIN` is allowed under `/api/courses/` only ([ADR 0024](../../docs/adr/0024-courses-remember-completed-lessons.md)). A request that names no `Origin`, such as a Sync Key's, goes on as before.
+
 ### `GET /api/sessions`
 
 `200`: every Session, oldest first.

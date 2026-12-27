@@ -3,6 +3,8 @@ package tests
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -73,5 +75,25 @@ func TestOneTapRefusesWhatOnlyTheAssistantMayLog(t *testing.T) {
 		if got := phone.entries(day); len(got) != 0 {
 			t.Errorf("entries on %s = %+v, want none logged", day, got)
 		}
+	}
+}
+
+// A page at another origin of the same site sends the Session cookie, and needs no preflight for plain text (ADR 0024).
+func TestAnotherOriginLogsNothingWithTheOwnersSession(t *testing.T) {
+	_, phone := signedInBrowser(t, wednesday)
+	curry := phone.createMeal(mealJSON{Name: "Chicken curry", Kcal: 750})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/calories/days/2026-10-21/entries", strings.NewReader(`{"mealId":"`+curry+`","servings":1}`))
+	req.Header.Set("Origin", "https://learning.example.com")
+	req.Header.Set("Content-Type", "text/plain")
+	req.AddCookie(phone.session)
+	rec := httptest.NewRecorder()
+	phone.nando.handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("status = %d, want %d", rec.Code, http.StatusForbidden)
+	}
+	if got := phone.entries("2026-10-21"); len(got) != 0 {
+		t.Errorf("entries = %+v, want none", got)
 	}
 }

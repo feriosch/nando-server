@@ -26,7 +26,7 @@ func checkOrigin(origin string) mo.Result[bool] {
 		return mo.Errf[bool]("invalid origin scheme: %q", u.Scheme)
 	}
 	if u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return mo.Errf[bool]("ALLOWED_ORIGINS: %q is not an origin like https://web.example.com", origin)
+		return mo.Errf[bool]("%q is not an origin like https://web.example.com", origin)
 	}
 	return mo.Ok(true)
 }
