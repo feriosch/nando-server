@@ -179,6 +179,7 @@ func run() error {
 		Addr: ":" + appConfig.port,
 		Handler: server.New(server.Config{
 			AllowedOrigins: appConfig.allowedOrigins,
+			LearningOrigin: appConfig.learningOrigin,
 			Core:           nandoCore,
 			Modules:        []server.Module{caloriesModule, japaneseModule, careerModule, travelModule, moneyModule, musicModule},
 		}),

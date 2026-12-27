@@ -64,6 +64,7 @@ Notifications go only through the Messenger's Telegram bots (ADR 0008). Without 
 | `MONGO_URI`       | MongoDB connection string (required)                             |
 | `DOMAIN`          | Parent domain of `web.` and `api.`, such as `nanders.app` (required): the Passkeys' relying-party ID and the Session cookie's domain. Changing it means enrolling again. |
 | `ALLOWED_ORIGINS` | Comma-separated web app origins (required), each exactly `scheme://host[:port]` (no trailing slash, no `*`). They may call the API with credentials and are the only origins Passkeys work from ([ADR 0002](docs/adr/0002-passkey-only-identity.md)), so adding one also lets it sign in. |
+| `LEARNING_ORIGIN` | The origin of the courses' lesson pages, such as `https://learning.nanders.app`, written as each of `ALLOWED_ORIGINS` is. They may call only `/api/courses/`, and no Passkey works from there ([ADR 0024](docs/adr/0024-courses-remember-completed-lessons.md)). Optional: without it, the lesson pages can't reach Nando. |
 | `PORT`            | Port to listen on (default `8080`; Cloud Run sets it)            |
 | `TICK_AUDIENCE`   | The audience the Cloud Scheduler job's OIDC token is for (required to serve), exactly as the job sets it: `https://api.nanders.app` in production. |
 | `SCHEDULER_SERVICE_ACCOUNT` | The email of the service account Cloud Scheduler signs its OIDC token as (required to serve). `/internal/tick` accepts no other caller. |

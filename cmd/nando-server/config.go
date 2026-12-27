@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 
@@ -12,6 +13,7 @@ type AppConfig struct {
 	mongoURI       string
 	domain         string   // parent of web. and api., such as "nanders.app"
 	allowedOrigins []string // web app origins, comma-separated in the environment
+	learningOrigin string   // the lesson pages' origin, which may call only Courses (ADR 0024); "" for none
 	port           string   // defaults to 8080
 
 	// Who may call /internal/tick. Needed to serve, not to enroll.
@@ -33,9 +35,10 @@ type AppConfig struct {
 
 func loadAppConfig() mo.Result[AppConfig] {
 	cfg := AppConfig{
-		mongoURI: os.Getenv("MONGO_URI"),
-		domain:   os.Getenv("DOMAIN"),
-		port:     optionalEnv("PORT").OrElse("8080"),
+		mongoURI:       os.Getenv("MONGO_URI"),
+		domain:         os.Getenv("DOMAIN"),
+		learningOrigin: optionalEnv("LEARNING_ORIGIN").OrEmpty(),
+		port:           optionalEnv("PORT").OrElse("8080"),
 
 		tickAudience:             os.Getenv("TICK_AUDIENCE"),
 		schedulerServiceAccount:  os.Getenv("SCHEDULER_SERVICE_ACCOUNT"),
@@ -63,13 +66,18 @@ func loadAppConfig() mo.Result[AppConfig] {
 	for origin := range strings.SplitSeq(os.Getenv("ALLOWED_ORIGINS"), ",") {
 		if origin = strings.TrimSpace(origin); origin != "" {
 			if originRes := checkOrigin(origin); originRes.IsError() {
-				return mo.Err[AppConfig](originRes.Error())
+				return mo.Err[AppConfig](fmt.Errorf("ALLOWED_ORIGINS: %w", originRes.Error()))
 			}
 			cfg.allowedOrigins = append(cfg.allowedOrigins, origin)
 		}
 	}
 	if len(cfg.allowedOrigins) == 0 {
 		return mo.Err[AppConfig](errors.New("ALLOWED_ORIGINS is required"))
+	}
+	if cfg.learningOrigin != "" {
+		if originRes := checkOrigin(cfg.learningOrigin); originRes.IsError() {
+			return mo.Err[AppConfig](fmt.Errorf("LEARNING_ORIGIN: %w", originRes.Error()))
+		}
 	}
 	return mo.Ok(cfg)
 }

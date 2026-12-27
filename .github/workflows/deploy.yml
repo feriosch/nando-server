@@ -22,6 +22,7 @@ jobs:
       DOMAIN: nanders.app
       API_ORIGIN: https://api.nanders.app
       WEB_ORIGIN: https://web.nanders.app
+      LEARNING_ORIGIN: https://learning.nanders.app
     steps:
       - uses: actions/checkout@v4
       - uses: google-github-actions/auth@v2
@@ -52,6 +53,7 @@ jobs:
           --set-secrets "MESSENGER_TRIGGER_TOKEN=nandoproject-messenger-trigger-token:latest"
           --set-env-vars "DOMAIN=$DOMAIN"
           --set-env-vars "ALLOWED_ORIGINS=$WEB_ORIGIN"
+          --set-env-vars "LEARNING_ORIGIN=$LEARNING_ORIGIN"
           --set-env-vars "TICK_AUDIENCE=${{ vars.TICK_AUDIENCE }}"
           --set-env-vars "SCHEDULER_SERVICE_ACCOUNT=${{ vars.GCP_SCHEDULER_SA }}"
           --set-env-vars "WORD_REQUESTS_TRIGGER_URL=${{ vars.WORD_REQUESTS_TRIGGER_URL }}"
