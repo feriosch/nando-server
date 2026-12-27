@@ -28,7 +28,7 @@ import (
 const uriInContainer = "mongodb://localhost:27017"
 
 // nandoDatabases are the databases backup.sh dumps: Core and every Module.
-var nandoDatabases = []string{"core", "calories", "japanese", "career", "travel", "money", "music"}
+var nandoDatabases = []string{"core", "calories", "japanese", "career", "travel", "money", "music", "courses"}
 
 // restoreMarker precedes the README's restore block.
 const restoreMarker = "<!-- restore: scripts/backup_test.go runs the block below -->"
@@ -173,6 +173,7 @@ func TestBackupRestoresEveryDatabase(t *testing.T) {
 		{Key: "related", Value: bson.A{bson.D{{Key: "wordId", Value: relatedID}, {Key: "type", Value: "related"}}}},
 	})
 	source.insert(t, "music", "settings", bson.D{{Key: "_id", Value: "settings"}, {Key: "learningLimit", Value: int32(15)}})
+	source.insert(t, "courses", "completed_lessons", bson.D{{Key: "_id", Value: "box"}, {Key: "course", Value: "nisa-investing"}, {Key: "lesson", Value: "0001-nisa-is-a-box"}})
 
 	target := backupAndRestore(t, source, uriInContainer)
 
@@ -184,6 +185,7 @@ func TestBackupRestoresEveryDatabase(t *testing.T) {
 		"related": bson.A{bson.D{{Key: "wordId", Value: relatedID}, {Key: "type", Value: "related"}}},
 	}})
 	assertDocs(t, target.find(t, "music", "settings"), []bson.M{{"_id": "settings", "learningLimit": int32(15)}})
+	assertDocs(t, target.find(t, "courses", "completed_lessons"), []bson.M{{"_id": "box", "course": "nisa-investing", "lesson": "0001-nisa-is-a-box"}})
 }
 
 func TestBackupLeavesOutOtherDatabases(t *testing.T) {

@@ -18,7 +18,7 @@
 
 ## backup.yml: Backup
 
-- Dumps core, calories, japanese, career and travel to the private bucket (#13, #36), Sundays 03:17 Tokyo time. Off the hour, since GitHub delays or drops runs at :00.
+- Dumps the databases of Core and every Module to the private bucket (#13, #36), Sundays 03:17 Tokyo time. Off the hour, since GitHub delays or drops runs at :00.
 - One at a time; a manual run waits for the scheduled one.
 - The backup account can read the Mongo secret and create objects, but not read, overwrite or delete them.
 - Backups expire after 56 days (the last 8). The bucket only expires names starting with `nando-`.

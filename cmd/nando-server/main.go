@@ -20,6 +20,7 @@ import (
 	"github.com/feriosch/nando-server/internal/calories"
 	"github.com/feriosch/nando-server/internal/career"
 	"github.com/feriosch/nando-server/internal/core"
+	"github.com/feriosch/nando-server/internal/courses"
 	"github.com/feriosch/nando-server/internal/japanese"
 	"github.com/feriosch/nando-server/internal/money"
 	"github.com/feriosch/nando-server/internal/music"
@@ -151,6 +152,10 @@ func run() error {
 	nandoCore.AddNotificationProvider(musicModule.NotificationProvider())
 	nandoCore.AddAssistant(musicModule.Assistant())
 	nandoCore.AddTickJob(musicModule.TickJob())
+	coursesModule, err := courses.NewCoursesModule(connectCtx, dbs.Courses, nandoCore.Service())
+	if err != nil {
+		return err
+	}
 
 	switch args := os.Args[1:]; {
 	case len(args) == 1 && args[0] == "enroll":
@@ -181,7 +186,7 @@ func run() error {
 			AllowedOrigins: appConfig.allowedOrigins,
 			LearningOrigin: appConfig.learningOrigin,
 			Core:           nandoCore,
-			Modules:        []server.Module{caloriesModule, japaneseModule, careerModule, travelModule, moneyModule, musicModule},
+			Modules:        []server.Module{caloriesModule, japaneseModule, careerModule, travelModule, moneyModule, musicModule, coursesModule},
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
