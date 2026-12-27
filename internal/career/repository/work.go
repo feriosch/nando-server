@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/samber/mo"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -13,9 +14,8 @@ import (
 	"github.com/feriosch/nando-server/internal/core/utils"
 )
 
-// NewWork returns the WorkRepository over the work collection in db, where a
-// Conversation has at most one open Item of each kind.
-func NewWork(ctx context.Context, db *mongo.Database) (model.WorkRepository, error) {
+// NewWork indexes the open Items, so a Conversation has at most one open Item of each kind.
+func NewWork(ctx context.Context, db *mongo.Database) mo.Result[model.WorkRepository] {
 	collection := db.Collection("work")
 	_, err := collection.Indexes().CreateOne(ctx, mongo.IndexModel{
 		Keys: bson.D{{Key: "conversationId", Value: 1}, {Key: "kind", Value: 1}},
@@ -23,17 +23,16 @@ func NewWork(ctx context.Context, db *mongo.Database) (model.WorkRepository, err
 			SetPartialFilterExpression(bson.D{{Key: "open", Value: true}}),
 	})
 	if err != nil {
-		return nil, err
+		return mo.Err[model.WorkRepository](err)
 	}
-	return work{collection: collection}, nil
+	return mo.Ok[model.WorkRepository](work{collection: collection})
 }
 
-// work is the work collection.
 type work struct {
 	collection *mongo.Collection
 }
 
-func (r work) Add(ctx context.Context, kind string, conversationID, syncID bson.ObjectID, now time.Time) error {
+func (r work) Add(ctx context.Context, kind string, conversationID, syncID bson.ObjectID, now time.Time) mo.Result[bool] {
 	insert := bson.D{
 		{Key: "state", Value: model.ItemWaiting},
 		{Key: "claims", Value: 0},
@@ -43,20 +42,22 @@ func (r work) Add(ctx context.Context, kind string, conversationID, syncID bson.
 	if !syncID.IsZero() {
 		insert = append(insert, bson.E{Key: "syncId", Value: syncID})
 	}
-	_, err := r.collection.UpdateOne(ctx,
+	res, err := r.collection.UpdateOne(ctx,
 		bson.D{{Key: "conversationId", Value: conversationID}, {Key: "kind", Value: kind}, {Key: "open", Value: true}},
 		bson.D{{Key: "$setOnInsert", Value: insert}},
 		options.UpdateOne().SetUpsert(true),
 	)
 	// Another instance added the same Item at once.
 	if mongo.IsDuplicateKeyError(err) {
-		return nil
+		return mo.Ok(true)
 	}
-	return err
+	if err != nil {
+		return mo.Err[bool](err)
+	}
+	return mo.Ok(res.Acknowledged)
 }
 
-// claimable matches the Items a run may claim: waiting, or claimed with the
-// claim lapsed by now after fewer than maxClaims claims.
+// claimable is waiting, or claimed with the claim lapsed after fewer than maxClaims claims.
 func claimable(now time.Time, maxClaims int) bson.D {
 	return bson.D{{Key: "$or", Value: bson.A{
 		bson.D{{Key: "state", Value: model.ItemWaiting}},
@@ -64,7 +65,6 @@ func claimable(now time.Time, maxClaims int) bson.D {
 	}}}
 }
 
-// lapsed matches the claimed Items whose claim lapsed by now.
 func lapsed(now time.Time) bson.D {
 	return bson.D{
 		{Key: "state", Value: model.ItemClaimed},
@@ -72,7 +72,7 @@ func lapsed(now time.Time) bson.D {
 	}
 }
 
-func (r work) ClaimNext(ctx context.Context, now, claimedUntil time.Time, maxClaims int) (model.Item, error) {
+func (r work) ClaimNext(ctx context.Context, now, claimedUntil time.Time, maxClaims int) mo.Result[model.Item] {
 	var item model.Item
 	err := r.collection.FindOneAndUpdate(ctx,
 		claimable(now, maxClaims),
@@ -88,7 +88,13 @@ func (r work) ClaimNext(ctx context.Context, now, claimedUntil time.Time, maxCla
 			SetSort(bson.D{{Key: "createdAt", Value: 1}, {Key: "_id", Value: 1}}).
 			SetReturnDocument(options.After),
 	).Decode(&item)
-	return item, utils.NotFound(err)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return mo.Err[model.Item](utils.ErrNotFound)
+	}
+	if err != nil {
+		return mo.Err[model.Item](err)
+	}
+	return mo.Ok(item)
 }
 
 func (r work) FailUnfinished(ctx context.Context, now time.Time, maxClaims int) ([]model.Item, error) {
@@ -114,8 +120,8 @@ func (r work) FailUnfinished(ctx context.Context, now time.Time, maxClaims int) 
 	}
 }
 
-func (r work) Complete(ctx context.Context, conversationID bson.ObjectID, kinds []string, now time.Time) error {
-	_, err := r.collection.UpdateMany(ctx,
+func (r work) Complete(ctx context.Context, conversationID bson.ObjectID, kinds []string, now time.Time) mo.Result[bool] {
+	res, err := r.collection.UpdateMany(ctx,
 		bson.D{
 			{Key: "conversationId", Value: conversationID},
 			{Key: "kind", Value: bson.D{{Key: "$in", Value: kinds}}},
@@ -127,29 +133,34 @@ func (r work) Complete(ctx context.Context, conversationID bson.ObjectID, kinds 
 			{Key: "updatedAt", Value: now},
 		}}},
 	)
-	return err
+	if err != nil {
+		return mo.Err[bool](err)
+	}
+	return mo.Ok(res.Acknowledged)
 }
 
-func (r work) AnyClaimable(ctx context.Context, now time.Time, maxClaims int) (bool, error) {
+func (r work) AnyClaimable(ctx context.Context, now time.Time, maxClaims int) mo.Result[bool] {
 	return r.any(ctx, claimable(now, maxClaims))
 }
 
-func (r work) AnyClaimed(ctx context.Context, now time.Time) (bool, error) {
+func (r work) AnyClaimed(ctx context.Context, now time.Time) mo.Result[bool] {
 	return r.any(ctx, bson.D{
 		{Key: "state", Value: model.ItemClaimed},
 		{Key: "claimedUntil", Value: bson.D{{Key: "$gt", Value: now}}},
 	})
 }
 
-func (r work) AnyOpenFromSync(ctx context.Context, syncID bson.ObjectID) (bool, error) {
+func (r work) AnyOpenFromSync(ctx context.Context, syncID bson.ObjectID) mo.Result[bool] {
 	return r.any(ctx, bson.D{{Key: "syncId", Value: syncID}, {Key: "open", Value: true}})
 }
 
-// any reports whether an Item matches filter.
-func (r work) any(ctx context.Context, filter bson.D) (bool, error) {
+func (r work) any(ctx context.Context, filter bson.D) mo.Result[bool] {
 	err := r.collection.FindOne(ctx, filter, options.FindOne().SetProjection(bson.D{{Key: "_id", Value: 1}})).Err()
 	if errors.Is(err, mongo.ErrNoDocuments) {
-		return false, nil
+		return mo.Ok(false)
 	}
-	return err == nil, err
+	if err != nil {
+		return mo.Err[bool](err)
+	}
+	return mo.Ok(true)
 }

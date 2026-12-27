@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/samber/mo"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -15,46 +16,39 @@ import (
 	"github.com/feriosch/nando-server/internal/core/utils"
 )
 
-// NewConversations returns the ConversationsRepository over the conversations
-// collection in db, with one Conversation per LinkedIn thread.
-func NewConversations(ctx context.Context, db *mongo.Database) (model.ConversationsRepository, error) {
+// NewConversations indexes the thread ids, one Conversation per thread.
+func NewConversations(ctx context.Context, db *mongo.Database) mo.Result[model.ConversationsRepository] {
 	collection := db.Collection("conversations")
 	_, err := collection.Indexes().CreateOne(ctx, mongo.IndexModel{
 		Keys:    bson.D{{Key: "threadId", Value: 1}},
 		Options: options.Index().SetUnique(true),
 	})
 	if err != nil {
-		return nil, err
+		return mo.Err[model.ConversationsRepository](err)
 	}
-	return conversations{collection: collection}, nil
+	return mo.Ok[model.ConversationsRepository](conversations{collection: collection})
 }
 
-// notMarkedReplied matches a Conversation whose Suggested Reply, if any,
-// the Owner hasn't marked replied.
 var notMarkedReplied = bson.E{Key: "suggestedReply.markedRepliedAt", Value: bson.D{{Key: "$exists", Value: false}}}
 
-// conversations is the conversations collection.
 type conversations struct {
 	collection *mongo.Collection
 }
 
-func (r conversations) AddMessages(ctx context.Context, update model.ThreadUpdate) (model.Added, error) {
+func (r conversations) AddMessages(ctx context.Context, update model.ThreadUpdate) mo.Result[model.Added] {
 	var held model.Conversation
-	err := utils.NotFound(r.collection.FindOne(ctx, bson.D{{Key: "threadId", Value: update.ThreadID}}).Decode(&held))
-	if err != nil && !errors.Is(err, utils.ErrNotFound) {
-		return model.Added{}, err
+	err := r.collection.FindOne(ctx, bson.D{{Key: "threadId", Value: update.ThreadID}}).Decode(&held)
+	if err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
+		return mo.Err[model.Added](err)
 	}
-	// A thread id is never both LinkedIn's and Gmail's: one sent on the other
-	// channel would mix the two threads' messages and replace its person.
+	// One sent on the other channel would mix the two threads' messages.
 	if err == nil && held.Channel != update.Channel {
-		return model.Added{}, fmt.Errorf("thread %s is a Conversation on another channel", update.ThreadID)
+		return mo.Err[model.Added](fmt.Errorf("thread %s is a Conversation on another channel", update.ThreadID))
 	}
-	// An ignored thread isn't about a role: its messages are dropped.
 	if held.Ignored {
-		return model.Added{ConversationID: held.ID, Ignored: true}, nil
+		return mo.Ok(model.Added{ConversationID: held.ID, Ignored: true})
 	}
-	// Keep only messages Nando doesn't hold, and each of them once, even if
-	// the Sync sent it twice.
+	// Each new message once, even if the Sync sent it twice.
 	var added []model.Message
 	for _, m := range update.Messages {
 		isHeld := func(h model.Message) bool { return sameMessage(h, m) }
@@ -99,18 +93,16 @@ func (r conversations) AddMessages(ctx context.Context, update model.ThreadUpdat
 		options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After).
 			SetProjection(bson.D{{Key: "messages", Value: 0}})).Decode(&after)
 	if err != nil {
-		return model.Added{}, err
+		return mo.Err[model.Added](err)
 	}
 	if err := r.removeAnsweredReply(ctx, after.ID, added); err != nil {
-		return model.Added{}, err
+		return mo.Err[model.Added](err)
 	}
 	fromOther := slices.ContainsFunc(added, func(m model.Message) bool { return m.From == model.MessageFromOther })
-	return model.Added{ConversationID: after.ID, Stored: len(added), RecruiterID: after.RecruiterID, FromOther: fromOther}, nil
+	return mo.Ok(model.Added{ConversationID: after.ID, Stored: len(added), RecruiterID: after.RecruiterID, FromOther: fromOther})
 }
 
-// removeAnsweredReply removes the Conversation's Suggested Reply if one of
-// the added messages is the Owner's and newer than the message it answers:
-// the Owner has replied themselves.
+// removeAnsweredReply removes a Suggested Reply older than an added message of the Owner's: they replied themselves.
 func (r conversations) removeAnsweredReply(ctx context.Context, id bson.ObjectID, added []model.Message) error {
 	var ownerNewest time.Time
 	for _, m := range added {
@@ -128,36 +120,45 @@ func (r conversations) removeAnsweredReply(ctx context.Context, id bson.ObjectID
 	return err
 }
 
-func (r conversations) GetByID(ctx context.Context, id bson.ObjectID) (model.Conversation, error) {
+func (r conversations) GetByID(ctx context.Context, id bson.ObjectID) mo.Result[model.Conversation] {
+	return conversationFrom(r.collection.FindOne(ctx, bson.D{{Key: "_id", Value: id}}))
+}
+
+func (r conversations) Threads(ctx context.Context) mo.Result[[]model.Conversation] {
+	return r.find(ctx, bson.D{{Key: "channel", Value: bson.D{{Key: "$ne", Value: model.ChannelGmail}}}},
+		options.Find().SetProjection(bson.D{{Key: "messages", Value: 0}}))
+}
+
+func (r conversations) GmailThreads(ctx context.Context) mo.Result[[]model.Conversation] {
+	return r.find(ctx, bson.D{{Key: "channel", Value: model.ChannelGmail}},
+		options.Find().SetProjection(bson.D{{Key: "messages", Value: 0}}))
+}
+
+func (r conversations) find(ctx context.Context, filter bson.D, opts ...options.Lister[options.FindOptions]) mo.Result[[]model.Conversation] {
+	cursor, err := r.collection.Find(ctx, filter, opts...)
+	if err != nil {
+		return mo.Err[[]model.Conversation](err)
+	}
+	found := []model.Conversation{}
+	if err := cursor.All(ctx, &found); err != nil {
+		return mo.Err[[]model.Conversation](err)
+	}
+	return mo.Ok(found)
+}
+
+func conversationFrom(found *mongo.SingleResult) mo.Result[model.Conversation] {
 	var c model.Conversation
-	err := r.collection.FindOne(ctx, bson.D{{Key: "_id", Value: id}}).Decode(&c)
-	return c, utils.NotFound(err)
-}
-
-func (r conversations) Threads(ctx context.Context) ([]model.Conversation, error) {
-	// LinkedIn threads only: a Gmail one is no business of the LinkedIn Sync's.
-	cursor, err := r.collection.Find(ctx, bson.D{{Key: "channel", Value: bson.D{{Key: "$ne", Value: model.ChannelGmail}}}},
-		options.Find().SetProjection(bson.D{{Key: "messages", Value: 0}}))
-	if err != nil {
-		return nil, err
+	err := found.Decode(&c)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return mo.Err[model.Conversation](utils.ErrNotFound)
 	}
-	threads := []model.Conversation{}
-	return threads, cursor.All(ctx, &threads)
-}
-
-func (r conversations) GmailThreads(ctx context.Context) ([]model.Conversation, error) {
-	cursor, err := r.collection.Find(ctx, bson.D{{Key: "channel", Value: model.ChannelGmail}},
-		options.Find().SetProjection(bson.D{{Key: "messages", Value: 0}}))
 	if err != nil {
-		return nil, err
+		return mo.Err[model.Conversation](err)
 	}
-	threads := []model.Conversation{}
-	return threads, cursor.All(ctx, &threads)
+	return mo.Ok(c)
 }
 
-// sameMessage reports whether held, a message Nando holds, is m: the same
-// LinkedIn id, or, when either has none, the same sender, time and text.
-// MongoDB keeps times to the millisecond.
+// sameMessage is by LinkedIn or Gmail id, else by sender, time and text. MongoDB keeps times to the millisecond.
 func sameMessage(held, m model.Message) bool {
 	if held.LinkedInID != "" && m.LinkedInID != "" {
 		return held.LinkedInID == m.LinkedInID
@@ -169,9 +170,8 @@ func sameMessage(held, m model.Message) bool {
 		held.SentAt.Truncate(time.Millisecond).Equal(m.SentAt.Truncate(time.Millisecond))
 }
 
-func (r conversations) Ignore(ctx context.Context, id bson.ObjectID) (model.Conversation, error) {
-	var c model.Conversation
-	err := r.collection.FindOneAndUpdate(ctx,
+func (r conversations) Ignore(ctx context.Context, id bson.ObjectID) mo.Result[model.Conversation] {
+	return conversationFrom(r.collection.FindOneAndUpdate(ctx,
 		bson.D{{Key: "_id", Value: id}},
 		bson.D{
 			{Key: "$set", Value: bson.D{{Key: "ignored", Value: true}, {Key: "messages", Value: bson.A{}}}},
@@ -184,87 +184,66 @@ func (r conversations) Ignore(ctx context.Context, id bson.ObjectID) (model.Conv
 			}},
 		},
 		options.FindOneAndUpdate().SetReturnDocument(options.After),
-	).Decode(&c)
-	return c, utils.NotFound(err)
+	))
 }
 
-func (r conversations) File(ctx context.Context, id, recruiterID bson.ObjectID) (model.Conversation, error) {
-	var c model.Conversation
-	err := r.collection.FindOneAndUpdate(ctx,
+func (r conversations) File(ctx context.Context, id, recruiterID bson.ObjectID) mo.Result[model.Conversation] {
+	return conversationFrom(r.collection.FindOneAndUpdate(ctx,
 		bson.D{{Key: "_id", Value: id}, {Key: "ignored", Value: false}},
 		bson.D{{Key: "$set", Value: bson.D{{Key: "recruiterId", Value: recruiterID}}}},
 		options.FindOneAndUpdate().SetReturnDocument(options.After),
-	).Decode(&c)
-	return c, utils.NotFound(err)
+	))
 }
 
-func (r conversations) ByRecruiter(ctx context.Context, recruiterID bson.ObjectID) ([]model.Conversation, error) {
-	cursor, err := r.collection.Find(ctx, bson.D{{Key: "recruiterId", Value: recruiterID}})
-	if err != nil {
-		return nil, err
-	}
-	filed := []model.Conversation{}
-	return filed, cursor.All(ctx, &filed)
+func (r conversations) ByRecruiter(ctx context.Context, recruiterID bson.ObjectID) mo.Result[[]model.Conversation] {
+	return r.find(ctx, bson.D{{Key: "recruiterId", Value: recruiterID}})
 }
 
-func (r conversations) WithSuggestedReply(ctx context.Context, kinds []string) ([]model.Conversation, error) {
-	cursor, err := r.collection.Find(ctx, bson.D{
+func (r conversations) WithSuggestedReply(ctx context.Context, kinds []string) mo.Result[[]model.Conversation] {
+	return r.find(ctx, bson.D{
 		{Key: "recruiterId", Value: bson.D{{Key: "$exists", Value: true}}},
 		{Key: "suggestedReply.kind", Value: bson.D{{Key: "$in", Value: kinds}}},
 		notMarkedReplied,
 	})
-	if err != nil {
-		return nil, err
-	}
-	found := []model.Conversation{}
-	return found, cursor.All(ctx, &found)
 }
 
-func (r conversations) SetSuggestedReply(ctx context.Context, id bson.ObjectID, reply model.SuggestedReply) (model.Conversation, error) {
-	var c model.Conversation
-	err := r.collection.FindOneAndUpdate(ctx,
+func (r conversations) SetSuggestedReply(ctx context.Context, id bson.ObjectID, reply model.SuggestedReply) mo.Result[model.Conversation] {
+	return conversationFrom(r.collection.FindOneAndUpdate(ctx,
 		bson.D{{Key: "_id", Value: id}, {Key: "ignored", Value: false}},
 		bson.D{{Key: "$set", Value: bson.D{{Key: "suggestedReply", Value: reply}}}},
 		options.FindOneAndUpdate().SetReturnDocument(options.After),
-	).Decode(&c)
-	return c, utils.NotFound(err)
+	))
 }
 
-func (r conversations) WithWaitingReplyBefore(ctx context.Context, before time.Time) ([]model.Conversation, error) {
-	cursor, err := r.collection.Find(ctx, bson.D{
+func (r conversations) WithWaitingReplyBefore(ctx context.Context, before time.Time) mo.Result[[]model.Conversation] {
+	return r.find(ctx, bson.D{
 		{Key: "suggestedReply.kind", Value: bson.D{{Key: "$in", Value: model.WaitingReplyKinds}}},
 		{Key: "suggestedReply.answers", Value: bson.D{{Key: "$lt", Value: before}}},
 		notMarkedReplied,
 	})
-	if err != nil {
-		return nil, err
-	}
-	found := []model.Conversation{}
-	return found, cursor.All(ctx, &found)
 }
 
-func (r conversations) MakeReplyLate(ctx context.Context, id bson.ObjectID, reply model.SuggestedReply) (bool, error) {
+func (r conversations) MakeReplyLate(ctx context.Context, id bson.ObjectID, reply model.SuggestedReply) mo.Result[bool] {
 	result, err := r.collection.UpdateOne(ctx, unchangedReply(id, reply),
 		bson.D{{Key: "$set", Value: bson.D{{Key: "suggestedReply.kind", Value: model.ReplyLate}}}},
 	)
 	if err != nil {
-		return false, err
+		return mo.Err[bool](err)
 	}
-	return result.ModifiedCount == 1, nil
+	return mo.Ok(result.ModifiedCount == 1)
 }
 
-func (r conversations) DropReply(ctx context.Context, id bson.ObjectID, reply model.SuggestedReply) (bool, error) {
+func (r conversations) DropReply(ctx context.Context, id bson.ObjectID, reply model.SuggestedReply) mo.Result[bool] {
 	result, err := r.collection.UpdateOne(ctx, unchangedReply(id, reply),
 		bson.D{{Key: "$unset", Value: bson.D{{Key: "suggestedReply", Value: ""}}}},
 	)
 	if err != nil {
-		return false, err
+		return mo.Err[bool](err)
 	}
-	return result.ModifiedCount == 1, nil
+	return mo.Ok(result.ModifiedCount == 1)
 }
 
-// unchangedReply matches the Conversation id while its Suggested Reply is
-// still reply, as it was read, and the Owner hasn't marked it replied.
+// unchangedReply matches while the Suggested Reply is still reply, as it was read, and not marked replied.
 func unchangedReply(id bson.ObjectID, reply model.SuggestedReply) bson.D {
 	return bson.D{
 		{Key: "_id", Value: id},
@@ -274,8 +253,8 @@ func unchangedReply(id bson.ObjectID, reply model.SuggestedReply) bson.D {
 	}
 }
 
-func (r conversations) MarkReplied(ctx context.Context, id bson.ObjectID, reply model.SuggestedReply, at time.Time) error {
-	_, err := r.collection.UpdateOne(ctx,
+func (r conversations) MarkReplied(ctx context.Context, id bson.ObjectID, reply model.SuggestedReply, at time.Time) mo.Result[bool] {
+	res, err := r.collection.UpdateOne(ctx,
 		bson.D{
 			{Key: "_id", Value: id},
 			{Key: "suggestedReply.writtenAt", Value: reply.WrittenAt},
@@ -283,30 +262,46 @@ func (r conversations) MarkReplied(ctx context.Context, id bson.ObjectID, reply 
 		},
 		bson.D{{Key: "$set", Value: bson.D{{Key: "suggestedReply.markedRepliedAt", Value: at}}}},
 	)
-	return err
+	if err != nil {
+		return mo.Err[bool](err)
+	}
+	return mo.Ok(res.Acknowledged)
 }
 
-func (r conversations) UnmarkReplied(ctx context.Context, id bson.ObjectID) error {
-	_, err := r.collection.UpdateByID(ctx, id, bson.D{{Key: "$unset", Value: bson.D{{Key: "suggestedReply.markedRepliedAt", Value: ""}}}})
-	return err
+func (r conversations) UnmarkReplied(ctx context.Context, id bson.ObjectID) mo.Result[bool] {
+	res, err := r.collection.UpdateByID(ctx, id, bson.D{{Key: "$unset", Value: bson.D{{Key: "suggestedReply.markedRepliedAt", Value: ""}}}})
+	if err != nil {
+		return mo.Err[bool](err)
+	}
+	return mo.Ok(res.Acknowledged)
 }
 
-func (r conversations) MarkFollowedUp(ctx context.Context, id bson.ObjectID, sentAt time.Time) error {
-	return utils.Matched(r.collection.UpdateByID(ctx, id, bson.D{{Key: "$set", Value: bson.D{{Key: "followedUp", Value: sentAt}}}}))
+func (r conversations) MarkFollowedUp(ctx context.Context, id bson.ObjectID, sentAt time.Time) mo.Result[bool] {
+	res, err := r.collection.UpdateByID(ctx, id, bson.D{{Key: "$set", Value: bson.D{{Key: "followedUp", Value: sentAt}}}})
+	if err != nil {
+		return mo.Err[bool](err)
+	}
+	if res.MatchedCount == 0 {
+		return mo.Err[bool](utils.ErrNotFound)
+	}
+	return mo.Ok(res.Acknowledged)
 }
 
-func (r conversations) AnyAnswerFromSync(ctx context.Context, syncID bson.ObjectID) (bool, error) {
+func (r conversations) AnyAnswerFromSync(ctx context.Context, syncID bson.ObjectID) mo.Result[bool] {
 	err := r.collection.FindOne(ctx,
 		bson.D{{Key: "suggestedReply.kind", Value: model.ReplyAnswer}, {Key: "suggestedReply.syncId", Value: syncID}, notMarkedReplied},
 		options.FindOne().SetProjection(bson.D{{Key: "_id", Value: 1}}),
 	).Err()
 	if errors.Is(err, mongo.ErrNoDocuments) {
-		return false, nil
+		return mo.Ok(false)
 	}
-	return err == nil, err
+	if err != nil {
+		return mo.Err[bool](err)
+	}
+	return mo.Ok(true)
 }
 
-func (r conversations) WaitingRecruiters(ctx context.Context, since time.Time) (int, error) {
+func (r conversations) WaitingRecruiters(ctx context.Context, since time.Time) mo.Result[int] {
 	waiting, err := r.collection.Distinct(ctx, "recruiterId", bson.D{
 		{Key: "recruiterId", Value: bson.D{{Key: "$exists", Value: true}}},
 		{Key: "suggestedReply.kind", Value: bson.D{{Key: "$in", Value: model.WaitingReplyKinds}}},
@@ -314,8 +309,11 @@ func (r conversations) WaitingRecruiters(ctx context.Context, since time.Time) (
 		notMarkedReplied,
 	}).Raw()
 	if err != nil {
-		return 0, err
+		return mo.Err[int](err)
 	}
 	values, err := waiting.Values()
-	return len(values), err
+	if err != nil {
+		return mo.Err[int](err)
+	}
+	return mo.Ok(len(values))
 }

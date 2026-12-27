@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/samber/mo"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -11,33 +12,35 @@ import (
 	"github.com/feriosch/nando-server/internal/career/model"
 )
 
-// profileID is the _id of the only profile document.
 const profileID = "profile"
 
-// NewProfile returns the ProfileRepository over the profile collection in db.
 func NewProfile(db *mongo.Database) model.ProfileRepository {
 	return profile{collection: db.Collection("profile")}
 }
 
-// profile is the profile collection, with one document holding the Career
-// Profile's Markdown.
 type profile struct {
 	collection *mongo.Collection
 }
 
-func (r profile) Find(ctx context.Context) (string, error) {
+func (r profile) Find(ctx context.Context) mo.Result[string] {
 	var doc struct {
 		Markdown string `bson:"markdown"`
 	}
 	err := r.collection.FindOne(ctx, bson.D{{Key: "_id", Value: profileID}}).Decode(&doc)
 	if errors.Is(err, mongo.ErrNoDocuments) {
-		return "", nil
+		return mo.Ok("")
 	}
-	return doc.Markdown, err
+	if err != nil {
+		return mo.Err[string](err)
+	}
+	return mo.Ok(doc.Markdown)
 }
 
-func (r profile) Save(ctx context.Context, markdown string) error {
-	_, err := r.collection.ReplaceOne(ctx, bson.D{{Key: "_id", Value: profileID}},
+func (r profile) Save(ctx context.Context, markdown string) mo.Result[bool] {
+	res, err := r.collection.ReplaceOne(ctx, bson.D{{Key: "_id", Value: profileID}},
 		bson.D{{Key: "markdown", Value: markdown}}, options.Replace().SetUpsert(true))
-	return err
+	if err != nil {
+		return mo.Err[bool](err)
+	}
+	return mo.Ok(res.Acknowledged)
 }

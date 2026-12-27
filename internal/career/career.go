@@ -1,10 +1,5 @@
-// Package career is the Module for keeping up with the Opportunities that
-// Recruiters bring the Owner, from the first message until each one closes.
-//
-// The Module is split in three layers: model declares its data and one
-// repository interface per collection, service handles requests, Tools and
-// validation, and repository holds all database code. The services see only
-// the repository and CoreService interfaces, never a database.
+// Package career keeps up with the Opportunities that Recruiters bring the Owner, from the first message until each
+// one closes.
 package career
 
 import (
@@ -21,17 +16,12 @@ import (
 	coreutils "github.com/feriosch/nando-server/internal/core/utils"
 )
 
-// Module is the Career Module. Its only access to data is its own database
-// and Core's service.
 type Module struct {
-	settings *service.SettingsService
-	syncs    *service.SyncsService
-	work     *service.WorkService
-	// notifications is the Module's Notification provider.
+	settings      *service.SettingsService
+	syncs         *service.SyncsService
+	work          *service.WorkService
 	notifications *service.NotificationsService
-	// tickRules apply the rules that need no model at every tick.
-	tickRules *service.TickRulesService
-	// conversations sorts Conversations: ignores or files them.
+	tickRules     *service.TickRulesService // the rules that need no model
 	conversations *service.ConversationsService
 	opportunities *service.OpportunitiesService
 	companies     *service.CompaniesService
@@ -42,26 +32,25 @@ type Module struct {
 	gmailSync     *service.GmailCareerSyncService
 }
 
-// Config is what the Module needs besides its database and Core.
 type Config struct {
-	// SyncTriggerURL and SyncTriggerToken are the API trigger of the
-	// scheduled task whose runs work through what Syncs bring, and its
-	// bearer token. An empty one means none: Claude is never woken.
+	// SyncTriggerURL and SyncTriggerToken are the API trigger of the scheduled task that works through what Syncs
+	// bring. Empty, Claude is never woken.
 	SyncTriggerURL   string
 	SyncTriggerToken string
 }
 
-// NewCareerModule returns the Career Module reading and writing its own data
-// through db and asking Core for Core's data through core.
 func NewCareerModule(ctx context.Context, db *mongo.Database, core coremodel.CoreService, cfg Config) (*Module, error) {
-	conversations, err := repository.NewConversations(ctx, db)
-	if err != nil {
-		return nil, err
+	db = coreutils.WithOptions(db)
+	conversationsRepo := repository.NewConversations(ctx, db)
+	if conversationsRepo.IsError() {
+		return nil, conversationsRepo.Error()
 	}
-	work, err := repository.NewWork(ctx, db)
-	if err != nil {
-		return nil, err
+	conversations := conversationsRepo.MustGet()
+	workRepo := repository.NewWork(ctx, db)
+	if workRepo.IsError() {
+		return nil, workRepo.Error()
 	}
+	work := workRepo.MustGet()
 	settings, syncs, recruiters := repository.NewSettings(db), repository.NewSyncs(db), repository.NewRecruiters(db)
 	opportunities, companies := repository.NewOpportunities(db), repository.NewCompanies(db)
 	profile := repository.NewProfile(db)
@@ -86,7 +75,7 @@ func NewCareerModule(ctx context.Context, db *mongo.Database, core coremodel.Cor
 	}, nil
 }
 
-// Routes adds the Module's routes to mux, all under /api/career/.
+// Routes are all under /api/career/.
 func (m *Module) Routes(mux *http.ServeMux) {
 	m.settings.Routes(mux)
 	m.opportunities.Routes(mux)
@@ -95,41 +84,32 @@ func (m *Module) Routes(mux *http.ServeMux) {
 	m.overview.Routes(mux)
 }
 
-// NotificationProvider is the Module's Notification provider, for
-// Core.AddNotificationProvider.
 func (m *Module) NotificationProvider() coremodel.NotificationProvider {
 	return m.notifications
 }
 
-// TickJob is what the Module does at every tick, for Core.AddTickJob: it
-// applies the rules that need no model, such as closing faded Opportunities,
-// sets aside the Items no run could do, and wakes Claude for those still
-// waiting, including any the rules just queued.
+// TickJob applies the rules that need no model, sets aside the Items no run could do, and wakes Claude for those
+// still waiting.
 func (m *Module) TickJob() coremodel.TickJob {
 	return tickJob{m}
 }
 
-// tickJob is the Module's work at every tick.
 type tickJob struct{ m *Module }
 
-// RunAtTick applies the rules first, so the run is woken for what they
-// queue. A rule that fails doesn't stop the run's work, nor it the rules.
+// RunAtTick applies the rules first, so the run is woken for what they queue. Neither failing stops the other.
 func (j tickJob) RunAtTick(ctx context.Context) error {
 	return errors.Join(j.m.tickRules.Apply(ctx), j.m.work.RunAtTick(ctx))
 }
 
-// Assistant is the Module's Assistant, for Core to receive the Owner's
-// messages to it in the Messenger (ADR 0008).
+// Assistant receives the Owner's messages to it in the Messenger (ADR 0008).
 func (m *Module) Assistant() coremodel.Assistant {
 	return coremodel.Assistant{Name: "career"}
 }
 
-// ToolProvider gathers the Module's Tools, for Core to serve to Connectors.
 func (m *Module) ToolProvider() coremodel.ToolProvider {
 	return toolProvider{m}
 }
 
-// toolProvider is the Module's Tools, from each of its services.
 type toolProvider struct{ m *Module }
 
 func (p toolProvider) Tools() []coremodel.Tool {

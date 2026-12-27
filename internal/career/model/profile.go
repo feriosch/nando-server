@@ -1,17 +1,18 @@
 package model
 
-import "context"
+import (
+	"context"
 
-// ProfileRepository reads and writes the profile collection: the Career
-// Profile, one Markdown document.
+	"github.com/samber/mo"
+)
+
+// ProfileRepository keeps the Career Profile, one Markdown document.
 type ProfileRepository interface {
-	// Find returns the Career Profile, or "" if it was never saved.
-	Find(ctx context.Context) (string, error)
-	// Save replaces the Career Profile.
-	Save(ctx context.Context, markdown string) error
+	// Find is "" if it was never saved.
+	Find(ctx context.Context) mo.Result[string]
+	Save(ctx context.Context, markdown string) mo.Result[bool]
 }
 
-// ProfileJSON is the Career Profile, as its Tools read and write it.
 type ProfileJSON struct {
 	Markdown string `json:"markdown"`
 }

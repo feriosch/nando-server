@@ -6,26 +6,25 @@ import (
 	"errors"
 	"time"
 
+	"github.com/samber/mo"
+
 	"github.com/feriosch/nando-server/internal/career/model"
 	careerutils "github.com/feriosch/nando-server/internal/career/utils"
 	coremodel "github.com/feriosch/nando-server/internal/core/model"
 	coreutils "github.com/feriosch/nando-server/internal/core/utils"
 )
 
-// GmailCareerSyncService serves the Tools that record a Gmail Career Sync's
-// passes (ADR 0010).
+// GmailCareerSyncService records a Gmail Career Sync's passes (ADR 0010).
 type GmailCareerSyncService struct {
 	passes        model.GmailPassesRepository
 	conversations model.ConversationsRepository
 	now           func() time.Time
 }
 
-// NewGmailCareerSync returns the GmailCareerSyncService.
 func NewGmailCareerSync(passes model.GmailPassesRepository, conversations model.ConversationsRepository, now func() time.Time) *GmailCareerSyncService {
 	return &GmailCareerSyncService{passes: passes, conversations: conversations, now: now}
 }
 
-// Tools are what the Career Assistant's run records its passes with.
 func (s *GmailCareerSyncService) Tools() []coremodel.Tool {
 	return []coremodel.Tool{{
 		Name: "career_start_gmail_career_sync",
@@ -35,52 +34,56 @@ func (s *GmailCareerSyncService) Tools() []coremodel.Tool {
 			"or 2025-01-01 before any has finished. Finish the pass with career_finish_gmail_career_sync once every thread is read; " +
 			"a pass that never finishes doesn't move since, so the next one picks up what it missed.",
 		InputSchema: json.RawMessage(`{"type":"object"}`),
-		Handle:      s.startTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.startTool(ctx, arguments).Get()
+		},
 	}, {
 		Name:        "career_finish_gmail_career_sync",
 		Description: "Finishes a Gmail Career Sync's pass, once every labeled thread it had to read is read. Answers {}.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"passId":{"type":"string"}},"required":["passId"]}`),
-		Handle:      s.finishTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.finishTool(ctx, arguments).Get()
+		},
 	}}
 }
 
-func (s *GmailCareerSyncService) startTool(ctx context.Context, _ json.RawMessage) (any, error) {
+func (s *GmailCareerSyncService) startTool(ctx context.Context, _ json.RawMessage) mo.Result[any] {
 	since := model.GmailBacklogStart
-	last, err := s.passes.LastFinished(ctx)
+	last, err := s.passes.LastFinished(ctx).Get()
 	switch {
 	case err == nil:
 		since = last.StartedAt
 	case !errors.Is(err, coreutils.ErrNotFound):
-		return nil, err
+		return mo.Err[any](err)
 	}
-	held, err := s.conversations.GmailThreads(ctx)
+	held, err := s.conversations.GmailThreads(ctx).Get()
 	if err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	pass, err := s.passes.Start(ctx, s.now())
+	pass, err := s.passes.Start(ctx, s.now()).Get()
 	if err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
 	answer := model.GmailPassJSON{PassID: pass.ID.Hex(), Since: since, Held: []model.ThreadJSON{}}
 	for _, c := range held {
 		answer.Held = append(answer.Held, model.ThreadJSON{ThreadID: c.ThreadID, Newest: c.Newest, Ignored: c.Ignored})
 	}
-	return answer, nil
+	return mo.Ok[any](answer)
 }
 
-func (s *GmailCareerSyncService) finishTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *GmailCareerSyncService) finishTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
 		PassID string `json:"passId"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	id, err := careerutils.ID("pass", args.PassID)
+	id, err := careerutils.ID("pass", args.PassID).Get()
 	if err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	if err := s.passes.Finish(ctx, id, s.now()); err != nil {
-		return nil, careerutils.Found(err, "pass", args.PassID)
+	if err := s.passes.Finish(ctx, id, s.now()).Error(); err != nil {
+		return mo.Err[any](careerutils.Found(err, "pass", args.PassID))
 	}
-	return struct{}{}, nil
+	return mo.Ok[any](struct{}{})
 }
