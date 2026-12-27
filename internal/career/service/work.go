@@ -7,6 +7,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/samber/mo"
 	"go.mongodb.org/mongo-driver/v2/bson"
 
 	"github.com/feriosch/nando-server/internal/career/model"
@@ -15,26 +16,19 @@ import (
 	coreutils "github.com/feriosch/nando-server/internal/core/utils"
 )
 
+// See info.md.
 const (
-	// claimAtOnce is the most Items one career_list_work claims.
 	claimAtOnce = 5
-	// claimFor is how long a run holds the Items it claims before another
-	// run may take them.
-	claimFor = 15 * time.Minute
-	// maxClaims is how many times an Item is claimed before it is set aside
-	// as failed: that many runs took it and none did it.
-	maxClaims = 3
+	claimFor    = 15 * time.Minute
+	maxClaims   = 3
 )
 
-// WorkService serves the Tools the cloud run works through its Items with.
+// WorkService serves the Tool the cloud run works through its Items with.
 type WorkService struct {
-	// scheduledTask learns when a run works or stops.
 	scheduledTask *coreutils.ScheduledTask
 	work          model.WorkRepository
 	conversations model.ConversationsRepository
 	recruiters    model.RecruitersRepository
-	// opportunities shows a Recruiter's Opportunities, and settings
-	// whether the Owner is Looking.
 	opportunities *OpportunitiesService
 	settings      *SettingsService
 	profile       model.ProfileRepository
@@ -42,7 +36,6 @@ type WorkService struct {
 	now           func() time.Time
 }
 
-// NewWork returns the WorkService.
 func NewWork(scheduledTask *coreutils.ScheduledTask, work model.WorkRepository, conversations model.ConversationsRepository, recruiters model.RecruitersRepository,
 	opportunities *OpportunitiesService, settings *SettingsService, profile model.ProfileRepository, syncs model.SyncsRepository, now func() time.Time) *WorkService {
 	return &WorkService{
@@ -51,7 +44,6 @@ func NewWork(scheduledTask *coreutils.ScheduledTask, work model.WorkRepository, 
 	}
 }
 
-// Tools are what the cloud run uses to take its work.
 func (s *WorkService) Tools() []coremodel.Tool {
 	return []coremodel.Tool{{
 		Name: "career_list_work",
@@ -67,32 +59,34 @@ func (s *WorkService) Tools() []coremodel.Tool {
 			"nothing from before it becomes an Opportunity. Call this again until it answers no Items. " +
 			"Answers {\"items\": [{\"id\", \"kind\", \"conversation\"}], \"looking\", \"profile\", \"liveSince\"}.",
 		InputSchema: json.RawMessage(`{"type":"object"}`),
-		Handle:      s.listTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.listTool(ctx, arguments).Get()
+		},
 	}}
 }
 
-func (s *WorkService) listTool(ctx context.Context, _ json.RawMessage) (any, error) {
+func (s *WorkService) listTool(ctx context.Context, _ json.RawMessage) mo.Result[any] {
 	if err := s.failUnfinished(ctx); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
 	items := []model.ItemJSON{}
 	for len(items) < claimAtOnce {
 		now := s.now()
-		item, err := s.work.ClaimNext(ctx, now, now.Add(claimFor), maxClaims)
+		item, err := s.work.ClaimNext(ctx, now, now.Add(claimFor), maxClaims).Get()
 		if errors.Is(err, coreutils.ErrNotFound) {
 			break
 		}
 		if err != nil {
-			return nil, err
+			return mo.Err[any](err)
 		}
-		conversation, err := s.conversations.GetByID(ctx, item.ConversationID)
+		conversation, err := s.conversations.GetByID(ctx, item.ConversationID).Get()
 		if err != nil {
-			return nil, err
+			return mo.Err[any](err)
 		}
 		j := model.ItemJSON{ID: item.ID.Hex(), Kind: item.Kind, Conversation: careerutils.ToConversationJSON(conversation)}
-		if conversation.RecruiterID != nil {
-			if j.Recruiter, err = s.recruiterWithWork(ctx, *conversation.RecruiterID, conversation.ID); err != nil {
-				return nil, err
+		if id, ok := conversation.RecruiterID.Get(); ok {
+			if j.Recruiter, err = s.recruiterWithWork(ctx, id, conversation.ID).Get(); err != nil {
+				return mo.Err[any](err)
 			}
 		}
 		items = append(items, j)
@@ -102,38 +96,37 @@ func (s *WorkService) listTool(ctx context.Context, _ json.RawMessage) (any, err
 	} else {
 		s.scheduledTask.RunWorking(ctx)
 	}
-	settings, err := s.settings.Settings(ctx)
+	settings, err := s.settings.Settings(ctx).Get()
 	if err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	profile, err := s.profile.Find(ctx)
+	profile, err := s.profile.Find(ctx).Get()
 	if err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	var liveSince *time.Time
-	first, err := s.syncs.FirstRead(ctx)
+	liveSince := mo.None[time.Time]()
+	first, err := s.syncs.FirstRead(ctx).Get()
 	if err == nil {
-		liveSince = &first.At
+		liveSince = mo.Some(first.At)
 	} else if !errors.Is(err, coreutils.ErrNotFound) {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	return model.WorkJSON{Items: items, Looking: settings.Looking, Profile: profile, LiveSince: liveSince}, nil
+	return mo.Ok[any](model.WorkJSON{Items: items, Looking: settings.Looking, Profile: profile, LiveSince: liveSince})
 }
 
-// recruiterWithWork is the Recruiter, with their Conversations other than
-// the one with the id item, and their Opportunities.
-func (s *WorkService) recruiterWithWork(ctx context.Context, id, item bson.ObjectID) (*model.RecruiterWithWorkJSON, error) {
-	recruiter, err := s.recruiters.GetByID(ctx, id)
+// recruiterWithWork leaves out the Conversation of the Item item.
+func (s *WorkService) recruiterWithWork(ctx context.Context, id, item bson.ObjectID) mo.Result[*model.RecruiterWithWorkJSON] {
+	recruiter, err := s.recruiters.GetByID(ctx, id).Get()
 	if err != nil {
-		return nil, err
+		return mo.Err[*model.RecruiterWithWorkJSON](err)
 	}
-	filed, err := s.conversations.ByRecruiter(ctx, id)
+	filed, err := s.conversations.ByRecruiter(ctx, id).Get()
 	if err != nil {
-		return nil, err
+		return mo.Err[*model.RecruiterWithWorkJSON](err)
 	}
-	brought, err := s.opportunities.ByRecruiter(ctx, id)
+	brought, err := s.opportunities.ByRecruiter(ctx, id).Get()
 	if err != nil {
-		return nil, err
+		return mo.Err[*model.RecruiterWithWorkJSON](err)
 	}
 	j := &model.RecruiterWithWorkJSON{RecruiterJSON: careerutils.ToRecruiterJSON(recruiter), Conversations: []model.ConversationJSON{}, Opportunities: brought}
 	for _, c := range filed {
@@ -141,12 +134,10 @@ func (s *WorkService) recruiterWithWork(ctx context.Context, id, item bson.Objec
 			j.Conversations = append(j.Conversations, careerutils.ToConversationJSON(c))
 		}
 	}
-	return j, nil
+	return mo.Ok(j)
 }
 
-// RunAtTick is the Module's work at every tick: it sets aside the Items no
-// run could do, and wakes the scheduled task while others wait, such as
-// those whose run stopped when the Owner's usage ran out.
+// RunAtTick sets aside the Items no run could do, and wakes the scheduled task while others wait.
 func (s *WorkService) RunAtTick(ctx context.Context) error {
 	if err := s.failUnfinished(ctx); err != nil {
 		return err
@@ -154,27 +145,24 @@ func (s *WorkService) RunAtTick(ctx context.Context) error {
 	return s.scheduledTask.WakeAtTick(ctx)
 }
 
-// WorkQueue is the run's Items as the queue the scheduled task works
-// through, for Core's utils.NewScheduledTask.
+// WorkQueue is for Core's utils.NewScheduledTask.
 func WorkQueue(work model.WorkRepository) coreutils.Queue {
 	return workQueue{work}
 }
 
-// workQueue is the Items waiting for, or held by, a run.
 type workQueue struct {
 	work model.WorkRepository
 }
 
 func (q workQueue) AnyClaimable(ctx context.Context, now time.Time) (bool, error) {
-	return q.work.AnyClaimable(ctx, now, maxClaims)
+	return q.work.AnyClaimable(ctx, now, maxClaims).Get()
 }
 
 func (q workQueue) AnyClaimed(ctx context.Context, now time.Time) (bool, error) {
-	return q.work.AnyClaimed(ctx, now)
+	return q.work.AnyClaimed(ctx, now).Get()
 }
 
-// failUnfinished sets aside, by the clock, every Item whose last claim lapsed
-// after maxClaims claims, and logs each: no run could do it.
+// failUnfinished logs each Item it set aside, also when it then fails.
 func (s *WorkService) failUnfinished(ctx context.Context) error {
 	failed, err := s.work.FailUnfinished(ctx, s.now(), maxClaims)
 	for _, item := range failed {

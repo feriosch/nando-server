@@ -6,27 +6,26 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/samber/mo"
 	"go.mongodb.org/mongo-driver/v2/bson"
 
 	coreutils "github.com/feriosch/nando-server/internal/core/utils"
 )
 
-// ID is the id hex names in a Tool's arguments, or an error saying that no
-// what, such as "Recruiter", has it.
-func ID(what, hex string) (bson.ObjectID, error) {
+// ID is the id hex names in a Tool's arguments, or NoSuch(what, hex).
+func ID(what, hex string) mo.Result[bson.ObjectID] {
 	id, err := bson.ObjectIDFromHex(hex)
 	if err != nil {
-		return bson.ObjectID{}, NoSuch(what, hex)
+		return mo.Err[bson.ObjectID](NoSuch(what, hex))
 	}
-	return id, nil
+	return mo.Ok(id)
 }
 
-// NoSuch is the error that no what, such as "Recruiter", has the id hex.
 func NoSuch(what, hex string) error {
 	return fmt.Errorf("no %s has the id %q", what, hex)
 }
 
-// Found is err, but NoSuch(what, hex) for a repository's ErrNotFound.
+// Found is err, but NoSuch(what, hex) for Core's utils.ErrNotFound.
 func Found(err error, what, hex string) error {
 	if errors.Is(err, coreutils.ErrNotFound) {
 		return NoSuch(what, hex)
@@ -34,24 +33,22 @@ func Found(err error, what, hex string) error {
 	return err
 }
 
-// FromPath returns what get finds for the id in r's path and true. When the
-// id is no what's, such as "Opportunity", it answers 404 instead, or 500 on
-// another error, and returns false.
-func FromPath[T any](w http.ResponseWriter, r *http.Request, what string, get func(context.Context, bson.ObjectID) (T, error)) (T, bool) {
-	var found T
+// FromPath is what get finds for the id in r's path, or false once it answered 404 or 500.
+func FromPath[T any](w http.ResponseWriter, r *http.Request, what string, get func(context.Context, bson.ObjectID) mo.Result[T]) (T, bool) {
+	var none T
 	id, err := bson.ObjectIDFromHex(r.PathValue("id"))
 	if err != nil {
 		http.Error(w, "there's no such "+what, http.StatusNotFound)
-		return found, false
+		return none, false
 	}
-	found, err = get(r.Context(), id)
+	found := get(r.Context(), id)
 	switch {
-	case errors.Is(err, coreutils.ErrNotFound):
+	case errors.Is(found.Error(), coreutils.ErrNotFound):
 		http.Error(w, "there's no such "+what, http.StatusNotFound)
-		return found, false
-	case err != nil:
-		coreutils.ServerError(w, err)
-		return found, false
+		return none, false
+	case found.IsError():
+		coreutils.ServerError(w, found.Error())
+		return none, false
 	}
-	return found, true
+	return found.MustGet(), true
 }

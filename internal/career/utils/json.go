@@ -6,11 +6,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/samber/mo"
+
 	"github.com/feriosch/nando-server/internal/career/model"
 	coremodel "github.com/feriosch/nando-server/internal/core/model"
 )
 
-// OrNull is s, or nil if s is "": an optional string as the Tools write it.
+// OrNull is nil for "". Optional texts stay pointers in a Tool's answer: see the model's info.md.
 func OrNull(s string) *string {
 	if s == "" {
 		return nil
@@ -18,16 +20,7 @@ func OrNull(s string) *string {
 	return &s
 }
 
-// OrNullTime is t, or nil if t is zero: an optional time as the API and the
-// Tools write it.
-func OrNullTime(t time.Time) *time.Time {
-	if t.IsZero() {
-		return nil
-	}
-	return &t
-}
-
-// Trimmed is list with each item trimmed and the blank ones left out.
+// Trimmed trims each item and leaves out the blank ones.
 func Trimmed(list []string) []string {
 	out := []string{}
 	for _, item := range list {
@@ -38,7 +31,6 @@ func Trimmed(list []string) []string {
 	return out
 }
 
-// channelOf is c's channel: linkedin for a Conversation that stores none.
 func channelOf(c model.Conversation) string {
 	if c.Channel == "" {
 		return model.ChannelLinkedIn
@@ -46,7 +38,6 @@ func channelOf(c model.Conversation) string {
 	return c.Channel
 }
 
-// ToConversationJSON returns c as the Tools answer it.
 func ToConversationJSON(c model.Conversation) model.ConversationJSON {
 	j := model.ConversationJSON{
 		ID:       c.ID.Hex(),
@@ -63,21 +54,19 @@ func ToConversationJSON(c model.Conversation) model.ConversationJSON {
 			ID: m.LinkedInID, From: m.From, SentAt: m.SentAt, Text: m.Text, GmailID: m.GmailID, Attachments: m.Attachments,
 		})
 	}
-	if c.RecruiterID != nil {
-		id := c.RecruiterID.Hex()
-		j.RecruiterID = &id
+	if id, ok := c.RecruiterID.Get(); ok {
+		j.RecruiterID = OrNull(id.Hex())
 	}
-	if r := c.SuggestedReply; r != nil {
+	if r, ok := c.SuggestedReply.Get(); ok {
 		j.SuggestedReply = &model.SuggestedReplyJSON{
 			Text: r.Text, Language: r.Language, Kind: r.Kind, Answers: r.Answers,
 			Notes: append([]model.LanguageNote{}, r.Notes...), WrittenAt: r.WrittenAt,
-			MarkedRepliedAt: OrNullTime(r.MarkedRepliedAt),
+			MarkedRepliedAt: mo.EmptyableToOption(r.MarkedRepliedAt),
 		}
 	}
 	return j
 }
 
-// ToRecruiterJSON returns r as the Tools answer it.
 func ToRecruiterJSON(r model.Recruiter) model.RecruiterJSON {
 	return model.RecruiterJSON{
 		ID: r.ID.Hex(), Name: r.Name, ProfileURL: r.ProfileURL, Kind: r.Kind, Organisation: r.Organisation,
@@ -85,7 +74,6 @@ func ToRecruiterJSON(r model.Recruiter) model.RecruiterJSON {
 	}
 }
 
-// ToOpportunityJSON returns o in short, at company.
 func ToOpportunityJSON(o model.Opportunity, company model.Company) model.OpportunityJSON {
 	j := model.OpportunityJSON{
 		ID:       o.ID.Hex(),
@@ -95,19 +83,16 @@ func ToOpportunityJSON(o model.Opportunity, company model.Company) model.Opportu
 		Outcome:  OrNull(o.Outcome),
 		Interest: o.Interest,
 	}
-	if o.RecruiterID != nil {
-		id := o.RecruiterID.Hex()
-		j.RecruiterID = &id
+	if id, ok := o.RecruiterID.Get(); ok {
+		j.RecruiterID = OrNull(id.Hex())
 	}
 	return j
 }
 
-// ToPayJSON returns pay as the Tools and the API answer it.
 func ToPayJSON(pay model.Pay) model.PayJSON {
 	return model.PayJSON{FirstStated: pay.FirstStated, Offered: pay.Offered, BonusIncluded: pay.BonusIncluded}
 }
 
-// ToConditionsJSON returns c as the Tools and the API answer them.
 func ToConditionsJSON(c model.Conditions) model.ConditionsJSON {
 	return model.ConditionsJSON{
 		Remote:          OrNull(c.Remote),
@@ -117,13 +102,10 @@ func ToConditionsJSON(c model.Conditions) model.ConditionsJSON {
 	}
 }
 
-// ToStepJSON returns step as the Tools and the API answer it.
 func ToStepJSON(step model.Step) model.StepJSON {
 	return model.StepJSON{ID: step.ID.Hex(), Kind: step.Kind, Date: step.Date, Time: OrNull(step.Time), Notes: step.Notes}
 }
 
-// ToTopOpportunityJSON returns the open Opportunity o, at company, as the
-// app's lists show it, with its next Step from today.
 func ToTopOpportunityJSON(o model.Opportunity, company model.Company, today coremodel.Day) model.TopOpportunityJSON {
 	j := model.TopOpportunityJSON{
 		ID:       o.ID.Hex(),
@@ -132,15 +114,14 @@ func ToTopOpportunityJSON(o model.Opportunity, company model.Company, today core
 		Stage:    o.Stage,
 		Interest: o.Interest,
 	}
-	if step := NextStep(o, today); step != nil {
+	if step, ok := NextStep(o, today).Get(); ok {
 		j.NextStep = &model.NextStepJSON{Kind: step.Kind, Date: step.Date, Time: OrNull(step.Time)}
 	}
 	return j
 }
 
-// ToOpportunityPageJSON returns o, at company and brought by recruiter, if
-// any, as its page shows it, with its next Step from today marked.
-func ToOpportunityPageJSON(o model.Opportunity, company model.Company, recruiter *model.Recruiter, today coremodel.Day) model.OpportunityPageJSON {
+// ToOpportunityPageJSON marks the next Step from today.
+func ToOpportunityPageJSON(o model.Opportunity, company model.Company, recruiter mo.Option[model.Recruiter], today coremodel.Day) model.OpportunityPageJSON {
 	j := model.OpportunityPageJSON{
 		ID:         o.ID.Hex(),
 		Role:       o.Role,
@@ -159,16 +140,15 @@ func ToOpportunityPageJSON(o model.Opportunity, company model.Company, recruiter
 	}
 	next := NextStep(o, today)
 	for _, step := range o.Steps {
-		j.Steps = append(j.Steps, model.OpportunityPageStepJSON{StepJSON: ToStepJSON(step), Next: next != nil && step.ID == next.ID})
+		j.Steps = append(j.Steps, model.OpportunityPageStepJSON{StepJSON: ToStepJSON(step), Next: next.IsPresent() && step.ID == next.MustGet().ID})
 	}
-	if recruiter != nil {
+	if recruiter, ok := recruiter.Get(); ok {
 		j.Recruiter = &model.RecruiterRefJSON{ID: recruiter.ID.Hex(), Name: recruiter.Name}
 	}
 	return j
 }
 
-// ToRecruiterPageConversationJSON returns c as its Recruiter's page shows it,
-// with its last n messages by when they were sent, oldest first.
+// ToRecruiterPageConversationJSON keeps c's last n messages by when they were sent, oldest first.
 func ToRecruiterPageConversationJSON(c model.Conversation, n int) model.RecruiterPageConversationJSON {
 	messages := slices.Clone(c.Messages)
 	slices.SortStableFunc(messages, func(a, b model.Message) int { return a.SentAt.Compare(b.SentAt) })
@@ -186,27 +166,25 @@ func ToRecruiterPageConversationJSON(c model.Conversation, n int) model.Recruite
 			ID: id, From: m.From, SentAt: m.SentAt, Text: m.Text, GmailID: m.GmailID, Attachments: m.Attachments,
 		})
 	}
-	if r := c.SuggestedReply; r != nil {
+	if r, ok := c.SuggestedReply.Get(); ok {
 		j.SuggestedReply = &model.RecruiterPageReplyJSON{
 			Text: r.Text, Language: r.Language, Kind: r.Kind, Notes: append([]model.LanguageNote{}, r.Notes...),
-			MarkedRepliedAt: OrNullTime(r.MarkedRepliedAt),
+			MarkedRepliedAt: mo.EmptyableToOption(r.MarkedRepliedAt),
 		}
 	}
 	return j
 }
 
-// ToRecruiterReplyJSON returns recruiter with c's Suggested Reply, as the
-// Career screen and Late Replies list them.
+// ToRecruiterReplyJSON is for a c with a Suggested Reply.
 func ToRecruiterReplyJSON(recruiter model.Recruiter, c model.Conversation) model.RecruiterReplyJSON {
-	firstLine, _, _ := strings.Cut(c.SuggestedReply.Text, "\n")
+	firstLine, _, _ := strings.Cut(c.SuggestedReply.OrEmpty().Text, "\n")
 	return model.RecruiterReplyJSON{
 		ID: recruiter.ID.Hex(), Name: recruiter.Name, Organisation: recruiter.Organisation,
 		LastMessageAt: lastFromRecruiter(c), FirstLine: strings.TrimSpace(firstLine),
 	}
 }
 
-// lastFromRecruiter is when c's newest message from its Recruiter was sent,
-// or its newest message, if they sent none.
+// lastFromRecruiter falls back to c's newest message if the Recruiter sent none.
 func lastFromRecruiter(c model.Conversation) time.Time {
 	var last time.Time
 	for _, m := range c.Messages {

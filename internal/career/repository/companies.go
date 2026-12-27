@@ -2,7 +2,9 @@ package repository
 
 import (
 	"context"
+	"errors"
 
+	"github.com/samber/mo"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 
@@ -11,44 +13,61 @@ import (
 	"github.com/feriosch/nando-server/internal/core/utils"
 )
 
-// NewCompanies returns the CompaniesRepository over the companies collection
-// in db.
 func NewCompanies(db *mongo.Database) model.CompaniesRepository {
 	return companies{collection: db.Collection("companies")}
 }
 
-// companies is the companies collection.
 type companies struct {
 	collection *mongo.Collection
 }
 
-func (r companies) Insert(ctx context.Context, company model.Company) (model.Company, error) {
+func (r companies) Insert(ctx context.Context, company model.Company) mo.Result[model.Company] {
 	company.ID = bson.NewObjectID()
-	_, err := r.collection.InsertOne(ctx, company)
-	return company, err
+	if _, err := r.collection.InsertOne(ctx, company); err != nil {
+		return mo.Err[model.Company](err)
+	}
+	return mo.Ok(company)
 }
 
-func (r companies) GetByID(ctx context.Context, id bson.ObjectID) (model.Company, error) {
+func (r companies) GetByID(ctx context.Context, id bson.ObjectID) mo.Result[model.Company] {
+	return r.findOne(ctx, bson.D{{Key: "_id", Value: id}})
+}
+
+func (r companies) GetByName(ctx context.Context, name string) mo.Result[model.Company] {
+	return r.findOne(ctx, bson.D{{Key: "name", Value: careerutils.Exactly(name)}})
+}
+
+func (r companies) findOne(ctx context.Context, filter bson.D) mo.Result[model.Company] {
 	var company model.Company
-	err := r.collection.FindOne(ctx, bson.D{{Key: "_id", Value: id}}).Decode(&company)
-	return company, utils.NotFound(err)
+	err := r.collection.FindOne(ctx, filter).Decode(&company)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return mo.Err[model.Company](utils.ErrNotFound)
+	}
+	if err != nil {
+		return mo.Err[model.Company](err)
+	}
+	return mo.Ok(company)
 }
 
-func (r companies) GetByName(ctx context.Context, name string) (model.Company, error) {
-	var company model.Company
-	err := r.collection.FindOne(ctx, bson.D{{Key: "name", Value: careerutils.Exactly(name)}}).Decode(&company)
-	return company, utils.NotFound(err)
-}
-
-func (r companies) Search(ctx context.Context, query string) ([]model.Company, error) {
+func (r companies) Search(ctx context.Context, query string) mo.Result[[]model.Company] {
 	cursor, err := r.collection.Find(ctx, bson.D{{Key: "name", Value: careerutils.Containing(query)}}, careerutils.ByName())
 	if err != nil {
-		return nil, err
+		return mo.Err[[]model.Company](err)
 	}
 	found := []model.Company{}
-	return found, cursor.All(ctx, &found)
+	if err := cursor.All(ctx, &found); err != nil {
+		return mo.Err[[]model.Company](err)
+	}
+	return mo.Ok(found)
 }
 
-func (r companies) Replace(ctx context.Context, company model.Company) error {
-	return utils.Matched(r.collection.ReplaceOne(ctx, bson.D{{Key: "_id", Value: company.ID}}, company))
+func (r companies) Replace(ctx context.Context, company model.Company) mo.Result[bool] {
+	res, err := r.collection.ReplaceOne(ctx, bson.D{{Key: "_id", Value: company.ID}}, company)
+	if err != nil {
+		return mo.Err[bool](err)
+	}
+	if res.MatchedCount == 0 {
+		return mo.Err[bool](utils.ErrNotFound)
+	}
+	return mo.Ok(res.Acknowledged)
 }

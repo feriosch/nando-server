@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/samber/mo"
 	"go.mongodb.org/mongo-driver/v2/bson"
 
 	"github.com/feriosch/nando-server/internal/career/model"
@@ -18,11 +19,8 @@ import (
 	coreutils "github.com/feriosch/nando-server/internal/core/utils"
 )
 
-// ConversationsService serves the Tools that sort Conversations: ignoring a
-// thread that isn't about a role, or filing it under its Recruiter. It also
-// serves the app's mark that the Owner replied.
+// ConversationsService sorts Conversations, and serves the app's mark that the Owner replied.
 type ConversationsService struct {
-	// scheduledTask learns when a run did an Item.
 	scheduledTask *coreutils.ScheduledTask
 	conversations model.ConversationsRepository
 	recruiters    model.RecruitersRepository
@@ -30,44 +28,38 @@ type ConversationsService struct {
 	now           func() time.Time
 }
 
-// NewConversations returns the ConversationsService.
 func NewConversations(scheduledTask *coreutils.ScheduledTask, conversations model.ConversationsRepository, recruiters model.RecruitersRepository,
 	work model.WorkRepository, now func() time.Time) *ConversationsService {
 	return &ConversationsService{scheduledTask: scheduledTask, conversations: conversations, recruiters: recruiters, work: work, now: now}
 }
 
-// complete does the Conversation's open Items of kinds: a run may list the
-// work again after it.
+// complete does the Conversation's open Items of kinds, as a run's work.
 func (s *ConversationsService) complete(ctx context.Context, id bson.ObjectID, kinds ...string) error {
-	if err := s.work.Complete(ctx, id, kinds, s.now()); err != nil {
+	if err := s.work.Complete(ctx, id, kinds, s.now()).Error(); err != nil {
 		return err
 	}
 	s.scheduledTask.RunWorking(ctx)
 	return nil
 }
 
-// Routes adds the routes that mark a Conversation's Suggested Reply replied
-// to mux, under /api/career/conversations.
 func (s *ConversationsService) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/career/conversations/{id}/replied", s.markReplied)
 	mux.HandleFunc("DELETE /api/career/conversations/{id}/replied", s.unmarkReplied)
 }
 
-// unmarkReplied is Undo: it clears the mark on the Conversation's Suggested
-// Reply, if any. A follow_up Item the tick queued for the mark is done with
-// it: the Owner hasn't sent the reply after all.
+// unmarkReplied is Undo. A follow_up Item the tick queued for the mark is done with it.
 func (s *ConversationsService) unmarkReplied(w http.ResponseWriter, r *http.Request) {
 	conversation, ok := careerutils.FromPath(w, r, "Conversation", s.conversations.GetByID)
 	if !ok {
 		return
 	}
-	if reply := conversation.SuggestedReply; reply != nil && !reply.MarkedRepliedAt.IsZero() {
-		if err := s.conversations.UnmarkReplied(r.Context(), conversation.ID); err != nil {
+	if reply, ok := conversation.SuggestedReply.Get(); ok && !reply.MarkedRepliedAt.IsZero() {
+		if err := s.conversations.UnmarkReplied(r.Context(), conversation.ID).Error(); err != nil {
 			coreutils.ServerError(w, err)
 			return
 		}
 		// Not s.complete: no run did it, so the run's activity is unchanged.
-		if err := s.work.Complete(r.Context(), conversation.ID, []string{model.ItemFollowUp}, s.now()); err != nil {
+		if err := s.work.Complete(r.Context(), conversation.ID, []string{model.ItemFollowUp}, s.now()).Error(); err != nil {
 			coreutils.ServerError(w, err)
 			return
 		}
@@ -75,25 +67,23 @@ func (s *ConversationsService) unmarkReplied(w http.ResponseWriter, r *http.Requ
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// markReplied marks the Conversation's Suggested Reply replied, now: the
-// Owner sent it in LinkedIn.
 func (s *ConversationsService) markReplied(w http.ResponseWriter, r *http.Request) {
 	conversation, ok := careerutils.FromPath(w, r, "Conversation", s.conversations.GetByID)
 	if !ok {
 		return
 	}
-	if conversation.SuggestedReply == nil {
+	reply, ok := conversation.SuggestedReply.Get()
+	if !ok {
 		http.Error(w, "that Conversation has no Suggested Reply", http.StatusConflict)
 		return
 	}
-	if err := s.conversations.MarkReplied(r.Context(), conversation.ID, *conversation.SuggestedReply, s.now()); err != nil {
+	if err := s.conversations.MarkReplied(r.Context(), conversation.ID, reply, s.now()).Error(); err != nil {
 		coreutils.ServerError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// Tools are what the run, and the Owner's chat, sort Conversations with.
 func (s *ConversationsService) Tools() []coremodel.Tool {
 	return []coremodel.Tool{{
 		Name: "career_ignore_thread",
@@ -103,7 +93,9 @@ func (s *ConversationsService) Tools() []coremodel.Tool {
 		InputSchema: json.RawMessage(`{"type":"object","properties":{` +
 			`"conversationId":{"type":"string"}},` +
 			`"required":["conversationId"]}`),
-		Handle: s.ignoreTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.ignoreTool(ctx, arguments).Get()
+		},
 	}, {
 		Name: "career_file_conversation",
 		Description: "Files a Conversation about roles under its Recruiter: an existing one (recruiterId), " +
@@ -121,7 +113,9 @@ func (s *ConversationsService) Tools() []coremodel.Tool {
 			`"organisation":{"type":"string"}},` +
 			`"required":["name","kind"]}},` +
 			`"required":["conversationId"]}`),
-		Handle: s.fileTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.fileTool(ctx, arguments).Get()
+		},
 	}, {
 		Name: "career_add_gmail_thread",
 		Description: "Adds a Gmail thread the Owner labeled Career to Nando, in a Gmail Career Sync (ADR 0010): it becomes a Gmail Conversation " +
@@ -143,7 +137,9 @@ func (s *ConversationsService) Tools() []coremodel.Tool {
 			`"attachments":{"type":"array","items":{"type":"string"}}},` +
 			`"required":["gmailId","from","sentAt","text"]}}},` +
 			`"required":["threadId","person","messages"]}`),
-		Handle: s.addGmailThreadTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.addGmailThreadTool(ctx, arguments).Get()
+		},
 	}, {
 		Name: "career_remove_recruiter_email",
 		Description: "Forgets an email address a Recruiter was remembered by, when it isn't theirs, such as an agency's shared inbox: " +
@@ -152,7 +148,9 @@ func (s *ConversationsService) Tools() []coremodel.Tool {
 			`"recruiterId":{"type":"string"},` +
 			`"email":{"type":"string"}},` +
 			`"required":["recruiterId","email"]}`),
-		Handle: s.removeRecruiterEmailTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.removeRecruiterEmailTool(ctx, arguments).Get()
+		},
 	}, {
 		Name: "career_get_conversation",
 		Description: "A Conversation, with its messages, the Recruiter it is filed under (recruiterId) and its current Suggested Reply. " +
@@ -160,7 +158,9 @@ func (s *ConversationsService) Tools() []coremodel.Tool {
 			"Answers the Conversation.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}`),
 		ReadOnly:    true,
-		Handle:      s.getTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.getTool(ctx, arguments).Get()
+		},
 	}, {
 		Name: "career_set_suggested_reply",
 		Description: "Sets a Conversation's Suggested Reply, Claude's draft of the Owner's next message, replacing any earlier one. " +
@@ -181,11 +181,13 @@ func (s *ConversationsService) Tools() []coremodel.Tool {
 			`"wrote":{"type":"string"},"natural":{"type":"string"},"why":{"type":"string"}},` +
 			`"required":["wrote","natural","why"]}}},` +
 			`"required":["conversationId","text","language","kind","answers"]}`),
-		Handle: s.setSuggestedReplyTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.setSuggestedReplyTool(ctx, arguments).Get()
+		},
 	}}
 }
 
-func (s *ConversationsService) setSuggestedReplyTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *ConversationsService) setSuggestedReplyTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
 		ConversationID string               `json:"conversationId"`
 		Text           string               `json:"text"`
@@ -195,15 +197,15 @@ func (s *ConversationsService) setSuggestedReplyTool(ctx context.Context, argume
 		Notes          []model.LanguageNote `json:"notes"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	id, err := careerutils.ID("Conversation", args.ConversationID)
+	id, err := careerutils.ID("Conversation", args.ConversationID).Get()
 	if err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	held, err := s.conversations.GetByID(ctx, id)
+	held, err := s.conversations.GetByID(ctx, id).Get()
 	if err != nil {
-		return nil, careerutils.Found(err, "Conversation", args.ConversationID)
+		return mo.Err[any](careerutils.Found(err, "Conversation", args.ConversationID))
 	}
 	reply := model.SuggestedReply{
 		Text: strings.TrimSpace(args.Text), Language: args.Language, Kind: args.Kind, Answers: args.Answers,
@@ -211,23 +213,22 @@ func (s *ConversationsService) setSuggestedReplyTool(ctx context.Context, argume
 	}
 	switch {
 	case reply.Text == "":
-		return nil, errors.New("a Suggested Reply needs its text")
+		return mo.Err[any](errors.New("a Suggested Reply needs its text"))
 	case reply.Language != model.LanguageJA && reply.Language != model.LanguageEN:
-		return nil, errors.New("a Suggested Reply's language is ja or en")
+		return mo.Err[any](errors.New("a Suggested Reply's language is ja or en"))
 	case !slices.Contains([]string{model.ReplyAnswer, model.ReplyFollowUp, model.ReplyLate}, reply.Kind):
-		return nil, errors.New("a Suggested Reply's kind is answer, follow_up or late")
+		return mo.Err[any](errors.New("a Suggested Reply's kind is answer, follow_up or late"))
 	case !slices.ContainsFunc(held.Messages, func(m model.Message) bool { return sameTime(m.SentAt, args.Answers) }) &&
 		!(reply.Kind == model.ReplyFollowUp && followsUpMark(held, args.Answers)):
-		return nil, errors.New("answers is the sentAt of a message in the Conversation, or for a follow_up the markedRepliedAt of its Suggested Reply, " +
-			"as career_get_conversation shows them")
+		return mo.Err[any](errors.New("answers is the sentAt of a message in the Conversation, or for a follow_up the markedRepliedAt of its Suggested Reply, " +
+			"as career_get_conversation shows them"))
 	case reply.Kind != model.ReplyFollowUp && !sameTime(args.Answers, newestFrom(held, model.MessageFromOther)):
-		return nil, fmt.Errorf("an answer or late reply answers the Recruiter's newest message, sent at %s: read the Conversation again with career_get_conversation",
-			newestFrom(held, model.MessageFromOther).Format(time.RFC3339))
+		return mo.Err[any](fmt.Errorf("an answer or late reply answers the Recruiter's newest message, sent at %s: read the Conversation again with career_get_conversation",
+			newestFrom(held, model.MessageFromOther).Format(time.RFC3339)))
 	case len(args.Notes) > model.MaxLanguageNotes:
-		return nil, fmt.Errorf("a Suggested Reply has at most %d language notes", model.MaxLanguageNotes)
+		return mo.Err[any](fmt.Errorf("a Suggested Reply has at most %d language notes", model.MaxLanguageNotes))
 	}
-	// The Sync that brought the message it answers learns it led to an
-	// answer, for its Notification.
+	// For the Notification of the Sync that brought the message it answers.
 	for _, m := range held.Messages {
 		if sameTime(m.SentAt, args.Answers) && m.From == model.MessageFromOther {
 			reply.SyncID = m.SyncID
@@ -236,32 +237,29 @@ func (s *ConversationsService) setSuggestedReplyTool(ctx context.Context, argume
 	for _, n := range args.Notes {
 		n = model.LanguageNote{Wrote: strings.TrimSpace(n.Wrote), Natural: strings.TrimSpace(n.Natural), Why: strings.TrimSpace(n.Why)}
 		if n.Wrote == "" || n.Natural == "" || n.Why == "" {
-			return nil, errors.New("each language note needs what the Owner wrote, what is natural, and why")
+			return mo.Err[any](errors.New("each language note needs what the Owner wrote, what is natural, and why"))
 		}
 		reply.Notes = append(reply.Notes, n)
 	}
-	conversation, err := s.conversations.SetSuggestedReply(ctx, id, reply)
+	conversation, err := s.conversations.SetSuggestedReply(ctx, id, reply).Get()
 	if err != nil {
 		if errors.Is(err, coreutils.ErrNotFound) {
-			return nil, errors.New("that Conversation is ignored: it isn't about a role")
+			return mo.Err[any](errors.New("that Conversation is ignored: it isn't about a role"))
 		}
-		return nil, err
+		return mo.Err[any](err)
 	}
 	if err := s.complete(ctx, id, model.ItemReply, model.ItemLateReply, model.ItemFollowUp); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	return careerutils.ToConversationJSON(conversation), nil
+	return mo.Ok[any](careerutils.ToConversationJSON(conversation))
 }
 
-// followsUpMark reports whether answers is when the Owner marked c's
-// Suggested Reply replied: a follow-up may answer the mark, which stands for
-// the Owner's message until a Sync brings it.
+// followsUpMark: a follow-up may answer the mark, which stands for the Owner's message until a Sync brings it.
 func followsUpMark(c model.Conversation, answers time.Time) bool {
-	return c.SuggestedReply != nil && !c.SuggestedReply.MarkedRepliedAt.IsZero() && sameTime(c.SuggestedReply.MarkedRepliedAt, answers)
+	reply, ok := c.SuggestedReply.Get()
+	return ok && !reply.MarkedRepliedAt.IsZero() && sameTime(reply.MarkedRepliedAt, answers)
 }
 
-// newestFrom is when the newest of c's messages from sender was sent, or the
-// zero time if there is none.
 func newestFrom(c model.Conversation, sender string) time.Time {
 	var newest time.Time
 	for _, m := range c.Messages {
@@ -272,66 +270,67 @@ func newestFrom(c model.Conversation, sender string) time.Time {
 	return newest
 }
 
-// recruiter returns the Recruiter with the id from a Tool's arguments.
-func (s *ConversationsService) recruiter(ctx context.Context, hex string) (model.Recruiter, error) {
-	id, err := careerutils.ID("Recruiter", hex)
+func (s *ConversationsService) recruiter(ctx context.Context, hex string) mo.Result[model.Recruiter] {
+	id, err := careerutils.ID("Recruiter", hex).Get()
 	if err != nil {
-		return model.Recruiter{}, err
+		return mo.Err[model.Recruiter](err)
 	}
-	recruiter, err := s.recruiters.GetByID(ctx, id)
-	return recruiter, careerutils.Found(err, "Recruiter", hex)
+	recruiter, err := s.recruiters.GetByID(ctx, id).Get()
+	if err != nil {
+		return mo.Err[model.Recruiter](careerutils.Found(err, "Recruiter", hex))
+	}
+	return mo.Ok(recruiter)
 }
 
-// sameTime reports whether a and b are the same time to the millisecond, as
-// MongoDB keeps times.
+// sameTime is to the millisecond, as MongoDB keeps times.
 func sameTime(a, b time.Time) bool {
 	return a.Truncate(time.Millisecond).Equal(b.Truncate(time.Millisecond))
 }
 
-func (s *ConversationsService) getTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *ConversationsService) getTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
 		ID string `json:"id"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	id, err := careerutils.ID("Conversation", args.ID)
+	id, err := careerutils.ID("Conversation", args.ID).Get()
 	if err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	conversation, err := s.conversations.GetByID(ctx, id)
+	conversation, err := s.conversations.GetByID(ctx, id).Get()
 	if err != nil {
-		return nil, careerutils.Found(err, "Conversation", args.ID)
+		return mo.Err[any](careerutils.Found(err, "Conversation", args.ID))
 	}
-	return careerutils.ToConversationJSON(conversation), nil
+	return mo.Ok[any](careerutils.ToConversationJSON(conversation))
 }
 
-func (s *ConversationsService) fileTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *ConversationsService) fileTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
 		ConversationID string               `json:"conversationId"`
 		RecruiterID    string               `json:"recruiterId"`
 		Recruiter      *model.RecruiterJSON `json:"recruiter"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	id, err := careerutils.ID("Conversation", args.ConversationID)
+	id, err := careerutils.ID("Conversation", args.ConversationID).Get()
 	if err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
 	// Check everything before storing a new Recruiter.
-	held, err := s.conversations.GetByID(ctx, id)
+	held, err := s.conversations.GetByID(ctx, id).Get()
 	if err != nil {
-		return nil, careerutils.Found(err, "Conversation", args.ConversationID)
+		return mo.Err[any](careerutils.Found(err, "Conversation", args.ConversationID))
 	}
 	if held.Ignored {
-		return nil, errors.New("that Conversation is ignored: it isn't about a role")
+		return mo.Err[any](errors.New("that Conversation is ignored: it isn't about a role"))
 	}
 	var recruiter model.Recruiter
 	switch {
 	case args.RecruiterID != "":
-		if recruiter, err = s.recruiter(ctx, args.RecruiterID); err != nil {
-			return nil, err
+		if recruiter, err = s.recruiter(ctx, args.RecruiterID).Get(); err != nil {
+			return mo.Err[any](err)
 		}
 	case args.Recruiter != nil:
 		r := model.Recruiter{
@@ -344,72 +343,69 @@ func (s *ConversationsService) fileTool(ctx context.Context, arguments json.RawM
 			r.ProfileURL = held.Person.ProfileURL
 		}
 		if r.Name == "" {
-			return nil, errors.New("a new Recruiter needs a name")
+			return mo.Err[any](errors.New("a new Recruiter needs a name"))
 		}
 		if r.Kind != model.RecruiterAgency && r.Kind != model.RecruiterInHouse {
-			return nil, fmt.Errorf("a Recruiter's kind is %s or %s", model.RecruiterAgency, model.RecruiterInHouse)
+			return mo.Err[any](fmt.Errorf("a Recruiter's kind is %s or %s", model.RecruiterAgency, model.RecruiterInHouse))
 		}
-		if recruiter, err = s.recruiters.Insert(ctx, r); err != nil {
-			return nil, err
+		if recruiter, err = s.recruiters.Insert(ctx, r).Get(); err != nil {
+			return mo.Err[any](err)
 		}
 	default:
-		return nil, errors.New("file it under a Recruiter: recruiterId for an existing one, or recruiter for a new one")
+		return mo.Err[any](errors.New("file it under a Recruiter: recruiterId for an existing one, or recruiter for a new one"))
 	}
-	conversation, err := s.conversations.File(ctx, id, recruiter.ID)
+	conversation, err := s.conversations.File(ctx, id, recruiter.ID).Get()
 	if err != nil {
-		return nil, careerutils.Found(err, "Conversation", args.ConversationID)
+		return mo.Err[any](careerutils.Found(err, "Conversation", args.ConversationID))
 	}
 	// Once it's filed: a Recruiter with no link takes the Conversation's.
 	if link := conversation.Person.ProfileURL; link != "" && recruiter.ProfileURL == "" {
-		if err := s.recruiters.GiveProfileURL(ctx, recruiter.ID, link); err != nil {
-			return nil, err
+		if err := s.recruiters.GiveProfileURL(ctx, recruiter.ID, link).Error(); err != nil {
+			return mo.Err[any](err)
 		}
 		recruiter.ProfileURL = link
 	}
-	// And a Gmail thread's address is remembered, so the next thread from it
-	// is filed to them (ADR 0010).
+	// So the next Gmail thread from the address is filed to them (ADR 0010).
 	if email := conversation.Person.Email; email != "" && !slices.Contains(recruiter.Emails, email) {
-		if err := s.recruiters.AddEmail(ctx, recruiter.ID, email); err != nil {
-			return nil, err
+		if err := s.recruiters.AddEmail(ctx, recruiter.ID, email).Error(); err != nil {
+			return mo.Err[any](err)
 		}
 		recruiter.Emails = append(recruiter.Emails, email)
 	}
 	if err := s.complete(ctx, id, model.ItemSort); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	return model.FiledJSON{Conversation: careerutils.ToConversationJSON(conversation), Recruiter: careerutils.ToRecruiterJSON(recruiter)}, nil
+	return mo.Ok[any](model.FiledJSON{Conversation: careerutils.ToConversationJSON(conversation), Recruiter: careerutils.ToRecruiterJSON(recruiter)})
 }
 
-func (s *ConversationsService) ignoreTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *ConversationsService) ignoreTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
 		ConversationID string `json:"conversationId"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	id, err := careerutils.ID("Conversation", args.ConversationID)
+	id, err := careerutils.ID("Conversation", args.ConversationID).Get()
 	if err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	conversation, err := s.conversations.Ignore(ctx, id)
+	conversation, err := s.conversations.Ignore(ctx, id).Get()
 	if err != nil {
-		return nil, careerutils.Found(err, "Conversation", args.ConversationID)
+		return mo.Err[any](careerutils.Found(err, "Conversation", args.ConversationID))
 	}
-	// Nothing is left to do for a thread that isn't about a role.
 	if err := s.complete(ctx, id, model.ItemKinds...); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	return careerutils.ToConversationJSON(conversation), nil
+	return mo.Ok[any](careerutils.ToConversationJSON(conversation))
 }
 
-// addedGmailJSON is what career_add_gmail_thread answers.
 type addedGmailJSON struct {
 	Conversation model.ConversationJSON `json:"conversation"`
 	Stored       int                    `json:"stored"`
 	Recruiter    *model.RecruiterJSON   `json:"recruiter"`
 }
 
-func (s *ConversationsService) addGmailThreadTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *ConversationsService) addGmailThreadTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
 		ThreadID string              `json:"threadId"`
 		URL      string              `json:"url"`
@@ -418,7 +414,7 @@ func (s *ConversationsService) addGmailThreadTool(ctx context.Context, arguments
 		Messages []model.MessageJSON `json:"messages"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
 	update := model.ThreadUpdate{
 		Channel:  model.ChannelGmail,
@@ -428,64 +424,64 @@ func (s *ConversationsService) addGmailThreadTool(ctx context.Context, arguments
 		Person:   model.Person{Name: strings.TrimSpace(args.Person.Name), Email: strings.ToLower(strings.TrimSpace(args.Person.Email))},
 	}
 	if update.ThreadID == "" || update.Person.Email == "" {
-		return nil, errors.New("a Gmail thread needs its threadId and its person's email")
+		return mo.Err[any](errors.New("a Gmail thread needs its threadId and its person's email"))
 	}
 	for _, m := range args.Messages {
 		if m.GmailID == "" || m.SentAt.IsZero() || (m.From != model.MessageFromOwner && m.From != model.MessageFromOther) {
-			return nil, errors.New("every message needs its gmailId and sentAt, and from is owner or other")
+			return mo.Err[any](errors.New("every message needs its gmailId and sentAt, and from is owner or other"))
 		}
 		update.Messages = append(update.Messages, model.Message{
 			GmailID: m.GmailID, From: m.From, SentAt: m.SentAt, Text: m.Text, Attachments: careerutils.Trimmed(m.Attachments),
 		})
 	}
-	added, err := s.conversations.AddMessages(ctx, update)
+	added, err := s.conversations.AddMessages(ctx, update).Get()
 	if err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	if added.RecruiterID == nil && !added.Ignored {
+	if added.RecruiterID.IsAbsent() && !added.Ignored {
 		// A thread from an address a Recruiter writes from is theirs.
-		known, err := s.recruiters.ByEmail(ctx, update.Person.Email)
+		known, err := s.recruiters.ByEmail(ctx, update.Person.Email).Get()
 		switch {
 		case err == nil:
-			if _, err := s.conversations.File(ctx, added.ConversationID, known.ID); err != nil {
-				return nil, err
+			if err := s.conversations.File(ctx, added.ConversationID, known.ID).Error(); err != nil {
+				return mo.Err[any](err)
 			}
-			added.RecruiterID = &known.ID
+			added.RecruiterID = mo.Some(known.ID)
 		case !errors.Is(err, coreutils.ErrNotFound):
-			return nil, err
+			return mo.Err[any](err)
 		}
 	}
-	conversation, err := s.conversations.GetByID(ctx, added.ConversationID)
+	conversation, err := s.conversations.GetByID(ctx, added.ConversationID).Get()
 	if err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
 	answer := addedGmailJSON{Conversation: careerutils.ToConversationJSON(conversation), Stored: added.Stored}
-	if added.RecruiterID != nil {
-		recruiter, err := s.recruiters.GetByID(ctx, *added.RecruiterID)
+	if id, ok := added.RecruiterID.Get(); ok {
+		recruiter, err := s.recruiters.GetByID(ctx, id).Get()
 		if err != nil {
-			return nil, err
+			return mo.Err[any](err)
 		}
 		j := careerutils.ToRecruiterJSON(recruiter)
 		answer.Recruiter = &j
 	}
-	return answer, nil
+	return mo.Ok[any](answer)
 }
 
-func (s *ConversationsService) removeRecruiterEmailTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *ConversationsService) removeRecruiterEmailTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
 		RecruiterID string `json:"recruiterId"`
 		Email       string `json:"email"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	id, err := careerutils.ID("Recruiter", args.RecruiterID)
+	id, err := careerutils.ID("Recruiter", args.RecruiterID).Get()
 	if err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	recruiter, err := s.recruiters.RemoveEmail(ctx, id, strings.ToLower(strings.TrimSpace(args.Email)))
+	recruiter, err := s.recruiters.RemoveEmail(ctx, id, strings.ToLower(strings.TrimSpace(args.Email))).Get()
 	if err != nil {
-		return nil, careerutils.Found(err, "Recruiter", args.RecruiterID)
+		return mo.Err[any](careerutils.Found(err, "Recruiter", args.RecruiterID))
 	}
-	return careerutils.ToRecruiterJSON(recruiter), nil
+	return mo.Ok[any](careerutils.ToRecruiterJSON(recruiter))
 }

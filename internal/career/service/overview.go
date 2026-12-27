@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/samber/mo"
 	"go.mongodb.org/mongo-driver/v2/bson"
 
 	"github.com/feriosch/nando-server/internal/career/model"
@@ -19,10 +20,7 @@ const (
 	screenTop   = 5
 )
 
-// OverviewService answers the app's overviews of the Module: the Home Card,
-// the Career screen and Late Replies. A Recruiter is waiting when one of
-// their Conversations has a Suggested Reply that is an answer or a
-// follow-up; a late one is a Late Reply instead.
+// OverviewService answers the Home Card, the Career screen and Late Replies.
 type OverviewService struct {
 	conversations model.ConversationsRepository
 	recruiters    model.RecruitersRepository
@@ -30,31 +28,28 @@ type OverviewService struct {
 	settings      *SettingsService
 }
 
-// NewOverview returns the OverviewService.
 func NewOverview(conversations model.ConversationsRepository, recruiters model.RecruitersRepository, opportunities *OpportunitiesService, settings *SettingsService) *OverviewService {
 	return &OverviewService{conversations: conversations, recruiters: recruiters, opportunities: opportunities, settings: settings}
 }
 
-// Routes adds the overviews' routes to mux.
 func (s *OverviewService) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/career/home-card", s.getHomeCard)
 	mux.HandleFunc("GET /api/career", s.getScreen)
 	mux.HandleFunc("GET /api/career/late-replies", s.listLate)
 }
 
-// getHomeCard answers the Career Home Card.
 func (s *OverviewService) getHomeCard(w http.ResponseWriter, r *http.Request) {
-	settings, err := s.settings.Settings(r.Context())
+	settings, err := s.settings.Settings(r.Context()).Get()
 	if err != nil {
 		coreutils.ServerError(w, err)
 		return
 	}
-	waiting, err := s.waiting(r.Context())
+	waiting, err := s.waiting(r.Context()).Get()
 	if err != nil {
 		coreutils.ServerError(w, err)
 		return
 	}
-	ranked, err := s.opportunities.Ranked(r.Context())
+	ranked, err := s.opportunities.Ranked(r.Context()).Get()
 	if err != nil {
 		coreutils.ServerError(w, err)
 		return
@@ -62,19 +57,18 @@ func (s *OverviewService) getHomeCard(w http.ResponseWriter, r *http.Request) {
 	coreutils.WriteJSON(w, http.StatusOK, model.HomeCardJSON{Looking: settings.Looking, Waiting: len(waiting), Top: ranked[:min(len(ranked), homeCardTop)]})
 }
 
-// getScreen answers the Career screen.
 func (s *OverviewService) getScreen(w http.ResponseWriter, r *http.Request) {
-	waiting, err := s.waiting(r.Context())
+	waiting, err := s.waiting(r.Context()).Get()
 	if err != nil {
 		coreutils.ServerError(w, err)
 		return
 	}
-	late, err := s.late(r.Context())
+	late, err := s.late(r.Context()).Get()
 	if err != nil {
 		coreutils.ServerError(w, err)
 		return
 	}
-	ranked, err := s.opportunities.Ranked(r.Context())
+	ranked, err := s.opportunities.Ranked(r.Context()).Get()
 	if err != nil {
 		coreutils.ServerError(w, err)
 		return
@@ -87,9 +81,8 @@ func (s *OverviewService) getScreen(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// listLate answers Late Replies.
 func (s *OverviewService) listLate(w http.ResponseWriter, r *http.Request) {
-	late, err := s.late(r.Context())
+	late, err := s.late(r.Context()).Get()
 	if err != nil {
 		coreutils.ServerError(w, err)
 		return
@@ -97,36 +90,32 @@ func (s *OverviewService) listLate(w http.ResponseWriter, r *http.Request) {
 	coreutils.WriteJSON(w, http.StatusOK, late)
 }
 
-// waiting is each Recruiter waiting, once, by their newest message waiting
-// for an answer or a follow-up, newest first.
-func (s *OverviewService) waiting(ctx context.Context) ([]model.RecruiterReplyJSON, error) {
+// waiting is by each Recruiter's newest message waiting for an answer or a follow-up, newest first.
+func (s *OverviewService) waiting(ctx context.Context) mo.Result[[]model.RecruiterReplyJSON] {
 	return s.withReplies(ctx, func(a, b model.RecruiterReplyJSON) int { return b.LastMessageAt.Compare(a.LastMessageAt) },
 		model.WaitingReplyKinds...)
 }
 
-// late is each Recruiter with a Late Reply, once, by their oldest message
-// waiting for one, oldest first.
-func (s *OverviewService) late(ctx context.Context) ([]model.RecruiterReplyJSON, error) {
+// late is by each Recruiter's oldest message waiting for a Late Reply, oldest first.
+func (s *OverviewService) late(ctx context.Context) mo.Result[[]model.RecruiterReplyJSON] {
 	return s.withReplies(ctx, func(a, b model.RecruiterReplyJSON) int { return a.LastMessageAt.Compare(b.LastMessageAt) },
 		model.ReplyLate)
 }
 
-// withReplies lists each Recruiter with a Suggested Reply of one of kinds,
-// once, from whichever of their Conversations comes first in order, and in
-// that order. Ties fall back to the Recruiter's id, then the reply, so the
-// list is the same on every request.
-func (s *OverviewService) withReplies(ctx context.Context, order func(a, b model.RecruiterReplyJSON) int, kinds ...string) ([]model.RecruiterReplyJSON, error) {
-	conversations, err := s.conversations.WithSuggestedReply(ctx, kinds)
+// withReplies lists each Recruiter once, from whichever of their Conversations comes first in order. Ties fall back
+// to the Recruiter's id, then the reply, so the list is the same on every request.
+func (s *OverviewService) withReplies(ctx context.Context, order func(a, b model.RecruiterReplyJSON) int, kinds ...string) mo.Result[[]model.RecruiterReplyJSON] {
+	conversations, err := s.conversations.WithSuggestedReply(ctx, kinds).Get()
 	if err != nil {
-		return nil, err
+		return mo.Err[[]model.RecruiterReplyJSON](err)
 	}
 	recruiters := map[bson.ObjectID]model.Recruiter{}
 	listed := []model.RecruiterReplyJSON{}
 	for _, c := range conversations {
-		recruiter, ok := recruiters[*c.RecruiterID]
+		recruiter, ok := recruiters[c.RecruiterID.MustGet()]
 		if !ok {
-			if recruiter, err = s.recruiters.GetByID(ctx, *c.RecruiterID); err != nil {
-				return nil, err
+			if recruiter, err = s.recruiters.GetByID(ctx, c.RecruiterID.MustGet()).Get(); err != nil {
+				return mo.Err[[]model.RecruiterReplyJSON](err)
 			}
 			recruiters[recruiter.ID] = recruiter
 		}
@@ -148,5 +137,5 @@ func (s *OverviewService) withReplies(ctx context.Context, order func(a, b model
 			once = append(once, j)
 		}
 	}
-	return once, nil
+	return mo.Ok(once)
 }

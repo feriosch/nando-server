@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/samber/mo"
 	"go.mongodb.org/mongo-driver/v2/bson"
 
 	"github.com/feriosch/nando-server/internal/career/model"
@@ -18,8 +19,6 @@ import (
 	coreutils "github.com/feriosch/nando-server/internal/core/utils"
 )
 
-// OpportunitiesService serves the Tools for Opportunities and their Steps,
-// and the app's routes that read them.
 type OpportunitiesService struct {
 	opportunities model.OpportunitiesRepository
 	companies     model.CompaniesRepository
@@ -27,21 +26,17 @@ type OpportunitiesService struct {
 	core          coremodel.CoreService
 }
 
-// NewOpportunities returns the OpportunitiesService.
 func NewOpportunities(opportunities model.OpportunitiesRepository, companies model.CompaniesRepository, recruiters model.RecruitersRepository, core coremodel.CoreService) *OpportunitiesService {
 	return &OpportunitiesService{opportunities: opportunities, companies: companies, recruiters: recruiters, core: core}
 }
 
-// Routes adds the routes that read Opportunities to mux, under
-// /api/career/opportunities.
 func (s *OpportunitiesService) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/career/opportunities", s.listOpen)
 	mux.HandleFunc("GET /api/career/opportunities/{id}", s.getPage)
 }
 
-// listOpen answers every open Opportunity, top first.
 func (s *OpportunitiesService) listOpen(w http.ResponseWriter, r *http.Request) {
-	ranked, err := s.Ranked(r.Context())
+	ranked, err := s.Ranked(r.Context()).Get()
 	if err != nil {
 		coreutils.ServerError(w, err)
 		return
@@ -49,49 +44,46 @@ func (s *OpportunitiesService) listOpen(w http.ResponseWriter, r *http.Request) 
 	coreutils.WriteJSON(w, http.StatusOK, ranked)
 }
 
-// Ranked is every open Opportunity, top first, as the app's lists show them,
-// for the Module's other services too.
-func (s *OpportunitiesService) Ranked(ctx context.Context) ([]model.TopOpportunityJSON, error) {
-	open, err := s.opportunities.Open(ctx)
+// Ranked is every open Opportunity, top first.
+func (s *OpportunitiesService) Ranked(ctx context.Context) mo.Result[[]model.TopOpportunityJSON] {
+	open, err := s.opportunities.Open(ctx).Get()
 	if err != nil {
-		return nil, err
+		return mo.Err[[]model.TopOpportunityJSON](err)
 	}
 	today, err := s.core.Today(ctx)
 	if err != nil {
-		return nil, err
+		return mo.Err[[]model.TopOpportunityJSON](err)
 	}
 	careerutils.Rank(open, today)
 	ranked := []model.TopOpportunityJSON{}
 	for _, o := range open {
-		company, err := s.companies.GetByID(ctx, o.CompanyID)
+		company, err := s.companies.GetByID(ctx, o.CompanyID).Get()
 		if err != nil {
-			return nil, err
+			return mo.Err[[]model.TopOpportunityJSON](err)
 		}
 		ranked = append(ranked, careerutils.ToTopOpportunityJSON(o, company, today))
 	}
-	return ranked, nil
+	return mo.Ok(ranked)
 }
 
-// getPage answers everything about an Opportunity, open or closed, with its
-// Recruiter and Company.
 func (s *OpportunitiesService) getPage(w http.ResponseWriter, r *http.Request) {
 	o, ok := careerutils.FromPath(w, r, "Opportunity", s.opportunities.GetByID)
 	if !ok {
 		return
 	}
-	company, err := s.companies.GetByID(r.Context(), o.CompanyID)
+	company, err := s.companies.GetByID(r.Context(), o.CompanyID).Get()
 	if err != nil {
 		coreutils.ServerError(w, err)
 		return
 	}
-	var recruiter *model.Recruiter
-	if o.RecruiterID != nil {
-		brought, err := s.recruiters.GetByID(r.Context(), *o.RecruiterID)
+	recruiter := mo.None[model.Recruiter]()
+	if id, ok := o.RecruiterID.Get(); ok {
+		brought, err := s.recruiters.GetByID(r.Context(), id).Get()
 		if err != nil {
 			coreutils.ServerError(w, err)
 			return
 		}
-		recruiter = &brought
+		recruiter = mo.Some(brought)
 	}
 	today, err := s.core.Today(r.Context())
 	if err != nil {
@@ -101,10 +93,8 @@ func (s *OpportunitiesService) getPage(w http.ResponseWriter, r *http.Request) {
 	coreutils.WriteJSON(w, http.StatusOK, careerutils.ToOpportunityPageJSON(o, company, recruiter, today))
 }
 
-// salarySchema is the JSON Schema of a salary range.
 const salarySchema = `{"type":"object","description":"Annual, in JPY.","properties":{"min":{"type":"integer"},"max":{"type":"integer"}}}`
 
-// Tools are what the run and the Owner's chat keep Opportunities with.
 func (s *OpportunitiesService) Tools() []coremodel.Tool {
 	return []coremodel.Tool{{
 		Name: "career_save_opportunity",
@@ -135,26 +125,34 @@ func (s *OpportunitiesService) Tools() []coremodel.Tool {
 			`"officeLocation":{"type":"string"},` +
 			`"workingLanguage":{"type":"string","enum":["ja","en","mixed"]}}},` +
 			`"perks":{"type":"array","items":{"type":"string"},"description":"What it offers beyond pay and conditions, such as a housing allowance."}}}`),
-		Handle: s.saveTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.saveTool(ctx, arguments).Get()
+		},
 	}, {
 		Name: "career_reopen_opportunity",
 		Description: "Reopens a faded Opportunity, one closed because 30 days passed with no message about it, " +
 			"back to the Stage it had. No other closed Opportunity is reopened. Answers the Opportunity.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}`),
-		Handle:      s.reopenTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.reopenTool(ctx, arguments).Get()
+		},
 	}, {
 		Name:        "career_get_opportunity",
 		Description: "Everything about an Opportunity, open or closed, with its Steps by date. Answers the Opportunity.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}`),
 		ReadOnly:    true,
-		Handle:      s.getTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.getTool(ctx, arguments).Get()
+		},
 	}, {
 		Name: "career_delete_opportunity",
 		Description: "Deletes an Opportunity and its Steps for good, for an Opportunity saved by mistake. " +
 			"It can't be undone: ask the Owner first. An Opportunity that ended is closed with an outcome instead. Answers {}.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}`),
 		Destructive: true,
-		Handle:      s.deleteTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.deleteTool(ctx, arguments).Get()
+		},
 	}, {
 		Name: "career_save_step",
 		Description: "Adds a Step to an Opportunity, one dated event in its process of any kind (casual interview, take-home assignment, final interview…), " +
@@ -167,49 +165,52 @@ func (s *OpportunitiesService) Tools() []coremodel.Tool {
 			`"time":{"type":"string","description":"HH:MM"},` +
 			`"notes":{"type":"string"}},` +
 			`"required":["opportunityId","kind","date"]}`),
-		Handle: s.saveStepTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.saveStepTool(ctx, arguments).Get()
+		},
 	}, {
 		Name:        "career_delete_step",
 		Description: "Deletes a Step from an Opportunity for good, for a Step saved by mistake. It can't be undone: ask the Owner first. Answers the Opportunity.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"opportunityId":{"type":"string"},"stepId":{"type":"string"}},"required":["opportunityId","stepId"]}`),
 		Destructive: true,
-		Handle:      s.deleteStepTool,
+		Handle: func(ctx context.Context, arguments json.RawMessage) (any, error) {
+			return s.deleteStepTool(ctx, arguments).Get()
+		},
 	}}
 }
 
-// idArgs are the arguments of a Tool that takes only an id.
 type idArgs struct {
 	ID string `json:"id"`
 }
 
-func (s *OpportunitiesService) getTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *OpportunitiesService) getTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args idArgs
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	o, err := s.opportunity(ctx, args.ID)
+	o, err := s.opportunity(ctx, args.ID).Get()
 	if err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	return s.fullJSON(ctx, o)
+	return mo.TupleToResult[any](s.fullJSON(ctx, o).Get())
 }
 
-func (s *OpportunitiesService) deleteTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *OpportunitiesService) deleteTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args idArgs
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	o, err := s.opportunity(ctx, args.ID)
+	o, err := s.opportunity(ctx, args.ID).Get()
 	if err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	if err := s.opportunities.Delete(ctx, o.ID); err != nil {
-		return nil, err
+	if err := s.opportunities.Delete(ctx, o.ID).Error(); err != nil {
+		return mo.Err[any](err)
 	}
-	return model.OpportunityDeletedJSON{Deleted: o.ID.Hex()}, nil
+	return mo.Ok[any](model.OpportunityDeletedJSON{Deleted: o.ID.Hex()})
 }
 
-func (s *OpportunitiesService) saveStepTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *OpportunitiesService) saveStepTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
 		OpportunityID string `json:"opportunityId"`
 		StepID        string `json:"stepId"`
@@ -219,21 +220,21 @@ func (s *OpportunitiesService) saveStepTool(ctx context.Context, arguments json.
 		Notes         string `json:"notes"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	o, err := s.opportunity(ctx, args.OpportunityID)
+	o, err := s.opportunity(ctx, args.OpportunityID).Get()
 	if err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
 	step := model.Step{Kind: strings.TrimSpace(args.Kind), Date: args.Date, Time: args.Time, Notes: strings.TrimSpace(args.Notes)}
 	if step.Kind == "" {
-		return nil, errors.New("a Step needs its kind, such as \"Casual interview\"")
+		return mo.Err[any](errors.New("a Step needs its kind, such as \"Casual interview\""))
 	}
 	if _, err := time.Parse(time.DateOnly, step.Date); err != nil {
-		return nil, errors.New("a Step's date is YYYY-MM-DD")
+		return mo.Err[any](errors.New("a Step's date is YYYY-MM-DD"))
 	}
 	if _, err := time.Parse("15:04", step.Time); step.Time != "" && err != nil {
-		return nil, errors.New("a Step's time is HH:MM, or left out")
+		return mo.Err[any](errors.New("a Step's time is HH:MM, or left out"))
 	}
 	if args.StepID == "" {
 		step.ID = bson.NewObjectID()
@@ -241,7 +242,7 @@ func (s *OpportunitiesService) saveStepTool(ctx context.Context, arguments json.
 	} else {
 		i := stepIndex(o, args.StepID)
 		if i < 0 {
-			return nil, fmt.Errorf("the Opportunity has no Step with the id %q", args.StepID)
+			return mo.Err[any](fmt.Errorf("the Opportunity has no Step with the id %q", args.StepID))
 		}
 		step.ID = o.Steps[i].ID
 		o.Steps[i] = step
@@ -250,65 +251,62 @@ func (s *OpportunitiesService) saveStepTool(ctx context.Context, arguments json.
 	return s.replace(ctx, o)
 }
 
-func (s *OpportunitiesService) deleteStepTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *OpportunitiesService) deleteStepTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args struct {
 		OpportunityID string `json:"opportunityId"`
 		StepID        string `json:"stepId"`
 	}
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	o, err := s.opportunity(ctx, args.OpportunityID)
+	o, err := s.opportunity(ctx, args.OpportunityID).Get()
 	if err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
 	i := stepIndex(o, args.StepID)
 	if i < 0 {
-		return nil, fmt.Errorf("the Opportunity has no Step with the id %q", args.StepID)
+		return mo.Err[any](fmt.Errorf("the Opportunity has no Step with the id %q", args.StepID))
 	}
 	o.Steps = slices.Delete(o.Steps, i, i+1)
 	return s.replace(ctx, o)
 }
 
-// stepIndex is where the Step with the id is in o's Steps, or -1.
 func stepIndex(o model.Opportunity, hex string) int {
 	return slices.IndexFunc(o.Steps, func(step model.Step) bool { return step.ID.Hex() == hex })
 }
 
-// sortSteps sorts Steps by date, then time, a Step with no time first.
+// sortSteps puts a Step with no time first on its date.
 func sortSteps(steps []model.Step) {
 	slices.SortStableFunc(steps, func(a, b model.Step) int {
 		return strings.Compare(a.Date+" "+a.Time, b.Date+" "+b.Time)
 	})
 }
 
-// replace stores o, changed now through the Tools, and answers it.
-func (s *OpportunitiesService) replace(ctx context.Context, o model.Opportunity) (any, error) {
+func (s *OpportunitiesService) replace(ctx context.Context, o model.Opportunity) mo.Result[any] {
 	o.UpdatedAt = s.core.Now()
-	if err := s.opportunities.Replace(ctx, o); err != nil {
-		return nil, err
+	if err := s.opportunities.Replace(ctx, o).Error(); err != nil {
+		return mo.Err[any](err)
 	}
-	return s.fullJSON(ctx, o)
+	return mo.TupleToResult[any](s.fullJSON(ctx, o).Get())
 }
 
-func (s *OpportunitiesService) reopenTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *OpportunitiesService) reopenTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args idArgs
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
-	o, err := s.opportunity(ctx, args.ID)
+	o, err := s.opportunity(ctx, args.ID).Get()
 	if err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
 	if o.Stage != model.StageClosed || o.Outcome != model.OutcomeFaded {
-		return nil, errors.New("only a faded Opportunity is reopened")
+		return mo.Err[any](errors.New("only a faded Opportunity is reopened"))
 	}
 	o.Stage, o.Outcome, o.ClosedFrom = o.ClosedFrom, "", ""
 	return s.replace(ctx, o)
 }
 
-// optional is a Tool argument that may be left out, sent as null, or sent
-// with a value.
+// optional tells a Tool argument left out from one sent as null.
 type optional[T any] struct {
 	Sent  bool
 	Value *T
@@ -323,8 +321,7 @@ func (o *optional[T]) UnmarshalJSON(b []byte) error {
 	return json.Unmarshal(b, o.Value)
 }
 
-// saveOpportunityArgs are career_save_opportunity's arguments. A field left
-// out is nil, and keeps what is stored.
+// saveOpportunityArgs: a field left out keeps what is stored.
 type saveOpportunityArgs struct {
 	ID          string                `json:"id"`
 	Company     *model.CompanyRefJSON `json:"company"`
@@ -340,41 +337,42 @@ type saveOpportunityArgs struct {
 	Perks       *[]string             `json:"perks"`
 }
 
-func (s *OpportunitiesService) saveTool(ctx context.Context, arguments json.RawMessage) (any, error) {
+func (s *OpportunitiesService) saveTool(ctx context.Context, arguments json.RawMessage) mo.Result[any] {
 	var args saveOpportunityArgs
 	if err := json.Unmarshal(arguments, &args); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
 	now := s.core.Now()
 	var o model.Opportunity
 	if args.ID == "" {
 		if args.Company == nil || args.Role == nil || strings.TrimSpace(*args.Role) == "" {
-			return nil, errors.New("a new Opportunity needs its company and role")
+			return mo.Err[any](errors.New("a new Opportunity needs its company and role"))
 		}
 		o = model.Opportunity{Stage: model.StageIntroduced, Interest: model.InterestNormal, Perks: []string{}, Steps: []model.Step{}, CreatedAt: now}
 	} else {
-		var err error
-		if o, err = s.opportunity(ctx, args.ID); err != nil {
-			return nil, err
+		found, err := s.opportunity(ctx, args.ID).Get()
+		if err != nil {
+			return mo.Err[any](err)
 		}
+		o = found
 	}
 	if err := s.apply(ctx, &o, args); err != nil {
-		return nil, err
+		return mo.Err[any](err)
 	}
 	o.UpdatedAt = now
 	if args.ID == "" {
-		var err error
-		if o, err = s.opportunities.Insert(ctx, o); err != nil {
-			return nil, err
+		inserted, err := s.opportunities.Insert(ctx, o).Get()
+		if err != nil {
+			return mo.Err[any](err)
 		}
-	} else if err := s.opportunities.Replace(ctx, o); err != nil {
-		return nil, err
+		o = inserted
+	} else if err := s.opportunities.Replace(ctx, o).Error(); err != nil {
+		return mo.Err[any](err)
 	}
-	return s.fullJSON(ctx, o)
+	return mo.TupleToResult[any](s.fullJSON(ctx, o).Get())
 }
 
-// apply checks args and makes their changes to o, storing a new Company if
-// args name one. Every check comes before the Company is stored.
+// apply makes every check before it stores a new Company args name.
 func (s *OpportunitiesService) apply(ctx context.Context, o *model.Opportunity, args saveOpportunityArgs) error {
 	if args.Role != nil {
 		if o.Role = strings.TrimSpace(*args.Role); o.Role == "" {
@@ -382,17 +380,17 @@ func (s *OpportunitiesService) apply(ctx context.Context, o *model.Opportunity, 
 		}
 	}
 	if args.RecruiterID.Sent {
-		o.RecruiterID = nil
+		o.RecruiterID = mo.None[bson.ObjectID]()
 		if args.RecruiterID.Value != nil {
-			id, err := careerutils.ID("Recruiter", *args.RecruiterID.Value)
+			id, err := careerutils.ID("Recruiter", *args.RecruiterID.Value).Get()
 			if err != nil {
 				return err
 			}
-			recruiter, err := s.recruiters.GetByID(ctx, id)
+			recruiter, err := s.recruiters.GetByID(ctx, id).Get()
 			if err != nil {
 				return careerutils.Found(err, "Recruiter", *args.RecruiterID.Value)
 			}
-			o.RecruiterID = &recruiter.ID
+			o.RecruiterID = mo.Some(recruiter.ID)
 		}
 	}
 	if err := applyStage(o, args.Stage, args.Outcome); err != nil {
@@ -433,7 +431,7 @@ func (s *OpportunitiesService) apply(ctx context.Context, o *model.Opportunity, 
 		o.Perks = careerutils.Trimmed(*args.Perks)
 	}
 	if args.Company != nil {
-		company, err := s.company(ctx, *args.Company)
+		company, err := s.company(ctx, *args.Company).Get()
 		if err != nil {
 			return err
 		}
@@ -442,11 +440,8 @@ func (s *OpportunitiesService) apply(ctx context.Context, o *model.Opportunity, 
 	return nil
 }
 
-// applyStage moves o to stage, which may only be ahead of its Stage, with
-// outcome, which only a closed Opportunity has.
 func applyStage(o *model.Opportunity, stage, outcome *string) error {
-	// Faded is for an Opportunity that went quiet while open: a closed one
-	// made faded could be reopened, which only a faded one may be.
+	// A closed one made faded could be reopened, which only one that went quiet while open may be.
 	if o.Stage == model.StageClosed && outcome != nil && *outcome == model.OutcomeFaded && o.Outcome != model.OutcomeFaded {
 		return errors.New("a closed Opportunity can't become faded: only one that went quiet while open is")
 	}
@@ -478,43 +473,46 @@ func applyStage(o *model.Opportunity, stage, outcome *string) error {
 	return nil
 }
 
-// company returns the Company ref names: an existing one by id, or by name,
-// ignoring case, or a new one it stores.
-func (s *OpportunitiesService) company(ctx context.Context, ref model.CompanyRefJSON) (model.Company, error) {
+// company is ref's Company by id, else by name, else a new one it stores.
+func (s *OpportunitiesService) company(ctx context.Context, ref model.CompanyRefJSON) mo.Result[model.Company] {
 	if ref.ID != "" {
-		id, err := careerutils.ID("Company", ref.ID)
+		id, err := careerutils.ID("Company", ref.ID).Get()
 		if err != nil {
-			return model.Company{}, err
+			return mo.Err[model.Company](err)
 		}
-		company, err := s.companies.GetByID(ctx, id)
-		return company, careerutils.Found(err, "Company", ref.ID)
+		company, err := s.companies.GetByID(ctx, id).Get()
+		if err != nil {
+			return mo.Err[model.Company](careerutils.Found(err, "Company", ref.ID))
+		}
+		return mo.Ok(company)
 	}
 	name := strings.TrimSpace(ref.Name)
 	if name == "" {
-		return model.Company{}, errors.New("company is {\"id\"} for an existing one or {\"name\"} for a new one")
+		return mo.Err[model.Company](errors.New("company is {\"id\"} for an existing one or {\"name\"} for a new one"))
 	}
-	company, err := s.companies.GetByName(ctx, name)
-	if errors.Is(err, coreutils.ErrNotFound) {
+	company := s.companies.GetByName(ctx, name)
+	if errors.Is(company.Error(), coreutils.ErrNotFound) {
 		return s.companies.Insert(ctx, model.Company{Name: name})
 	}
-	return company, err
+	return company
 }
 
-// opportunity returns the Opportunity with the id from a Tool's arguments.
-func (s *OpportunitiesService) opportunity(ctx context.Context, hex string) (model.Opportunity, error) {
-	id, err := careerutils.ID("Opportunity", hex)
+func (s *OpportunitiesService) opportunity(ctx context.Context, hex string) mo.Result[model.Opportunity] {
+	id, err := careerutils.ID("Opportunity", hex).Get()
 	if err != nil {
-		return model.Opportunity{}, err
+		return mo.Err[model.Opportunity](err)
 	}
-	o, err := s.opportunities.GetByID(ctx, id)
-	return o, careerutils.Found(err, "Opportunity", hex)
+	o, err := s.opportunities.GetByID(ctx, id).Get()
+	if err != nil {
+		return mo.Err[model.Opportunity](careerutils.Found(err, "Opportunity", hex))
+	}
+	return mo.Ok(o)
 }
 
-// fullJSON is everything about o, with its Company's name.
-func (s *OpportunitiesService) fullJSON(ctx context.Context, o model.Opportunity) (model.FullOpportunityJSON, error) {
-	short, err := s.Short(ctx, o)
+func (s *OpportunitiesService) fullJSON(ctx context.Context, o model.Opportunity) mo.Result[model.FullOpportunityJSON] {
+	short, err := s.Short(ctx, o).Get()
 	if err != nil {
-		return model.FullOpportunityJSON{}, err
+		return mo.Err[model.FullOpportunityJSON](err)
 	}
 	j := model.FullOpportunityJSON{
 		OpportunityJSON: short,
@@ -530,37 +528,33 @@ func (s *OpportunitiesService) fullJSON(ctx context.Context, o model.Opportunity
 	for _, step := range o.Steps {
 		j.Steps = append(j.Steps, careerutils.ToStepJSON(step))
 	}
-	return j, nil
+	return mo.Ok(j)
 }
 
-// Short is o in short, with its Company's name, for the Module's other
-// services too.
-func (s *OpportunitiesService) Short(ctx context.Context, o model.Opportunity) (model.OpportunityJSON, error) {
-	company, err := s.companies.GetByID(ctx, o.CompanyID)
+func (s *OpportunitiesService) Short(ctx context.Context, o model.Opportunity) mo.Result[model.OpportunityJSON] {
+	company, err := s.companies.GetByID(ctx, o.CompanyID).Get()
 	if err != nil {
-		return model.OpportunityJSON{}, err
+		return mo.Err[model.OpportunityJSON](err)
 	}
-	return careerutils.ToOpportunityJSON(o, company), nil
+	return mo.Ok(careerutils.ToOpportunityJSON(o, company))
 }
 
-// ByRecruiter is the Opportunities the Recruiter brought, in short.
-func (s *OpportunitiesService) ByRecruiter(ctx context.Context, recruiterID bson.ObjectID) ([]model.OpportunityJSON, error) {
-	brought, err := s.opportunities.ByRecruiter(ctx, recruiterID)
+func (s *OpportunitiesService) ByRecruiter(ctx context.Context, recruiterID bson.ObjectID) mo.Result[[]model.OpportunityJSON] {
+	brought, err := s.opportunities.ByRecruiter(ctx, recruiterID).Get()
 	if err != nil {
-		return nil, err
+		return mo.Err[[]model.OpportunityJSON](err)
 	}
 	return s.shortAll(ctx, brought)
 }
 
-// shortAll is every Opportunity in opportunities, in short.
-func (s *OpportunitiesService) shortAll(ctx context.Context, opportunities []model.Opportunity) ([]model.OpportunityJSON, error) {
+func (s *OpportunitiesService) shortAll(ctx context.Context, opportunities []model.Opportunity) mo.Result[[]model.OpportunityJSON] {
 	all := []model.OpportunityJSON{}
 	for _, o := range opportunities {
-		short, err := s.Short(ctx, o)
+		short, err := s.Short(ctx, o).Get()
 		if err != nil {
-			return nil, err
+			return mo.Err[[]model.OpportunityJSON](err)
 		}
 		all = append(all, short)
 	}
-	return all, nil
+	return mo.Ok(all)
 }
