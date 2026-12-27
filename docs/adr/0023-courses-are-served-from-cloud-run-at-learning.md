@@ -12,7 +12,7 @@ The Owner's courses (`feriosch/nando-learning`: static HTML lessons, one folder 
 ## Consequences
 
 - The site is public, like the repo, and kept out of search engines (`robots.txt` and an `X-Robots-Tag: noindex` header). Only dotfiles are left out of the image.
-- The Nando app does not link to it.
+- The Nando app does not link to it. The lesson pages do call `api.<domain>`, to keep the Completed Lessons (ADR 0024).
 - Everything is served `no-cache`: lesson files have no hashed names, so the browser revalidates and a fix shows at once.
 - The deploy signs in through Workload Identity Federation as nando-web's deploy service account, with the same repo variables. The service runs as its own runtime service account, `nando-learning@`, with no roles. The Owner set this up once by the checklist in #333.
 - If Nando ever needs a course to be private, the options above are where to start.

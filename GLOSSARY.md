@@ -17,7 +17,7 @@ One calendar date in the Owner Time Zone, from 00:00 to 24:00. Japanese's review
 _Avoid_: Date (when meaning the period), 24 hours
 
 **Module**:
-A self-contained area of functionality (such as calorie tracking) that exists as its own slice of both the server and the web app. A Module depends only on Core, never on another Module.
+A self-contained area of functionality (such as calorie tracking) that exists as its own slice of both the server and the web app. A Module depends only on Core, never on another Module. Courses is the one with no part in the web app: its pages are the Lessons themselves (ADR 0024).
 _Avoid_: Feature, app, plugin
 
 **Core**:
@@ -479,6 +479,22 @@ _Avoid_: Spotify list, queue, mix
 **Playlist Sync**:
 Nando making the Inbox Playlist and the Karaoke Playlist match the Songs, after any change to a Song's Progress and once a day. It goes one way: a change made in Spotify is undone.
 _Avoid_: Spotify sync (alone), import, export
+
+## Courses
+
+The Module that remembers which Lessons of their courses the Owner completed (ADR 0024). The Lessons themselves are static pages at `learning.<domain>` (ADR 0023).
+
+**Course**:
+One topic the Owner studies, such as NISA: a folder of Lessons with a page that lists them. Nando knows it only by the folder's name.
+_Avoid_: Subject, class, topic
+
+**Lesson**:
+One page of a Course, with questions to answer. Nando knows it only by its Course and its file name.
+_Avoid_: Chapter, unit, module
+
+**Completed Lesson**:
+A Lesson in which the Owner answered every question, whatever the score, or that they marked by tapping its circle on the Course's page. Tapping again undoes it. It stays completed when the Lesson later changes.
+_Avoid_: Tick (that is Cloud Scheduler's), Progress (that is a Song's), passed, learned
 
 ## Identity
 
