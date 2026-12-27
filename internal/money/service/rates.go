@@ -10,77 +10,72 @@ import (
 	"sort"
 	"time"
 
+	"github.com/samber/mo"
+
 	coremodel "github.com/feriosch/nando-server/internal/core/model"
 	coreutils "github.com/feriosch/nando-server/internal/core/utils"
 	"github.com/feriosch/nando-server/internal/money/model"
 	"github.com/feriosch/nando-server/internal/money/utils"
 )
 
-// RatesService fetches each month's Rate from Frankfurter, which publishes
-// the European Central Bank's reference rates and needs no key, and keeps it
-// once the month has ended (ADR 0014). It calls an outside service, never a
-// model.
+// RatesService fetches each month's Rate from Frankfurter (ADR 0014).
 type RatesService struct {
 	rates model.RatesRepository
 	core  coremodel.CoreService
-	// url is Frankfurter's API, whose time series is at /v1/<from>..<to>.
-	url  string
-	http *http.Client
+	url   string // Frankfurter's API
+	http  *http.Client
 }
 
-// NewRates returns the RatesService over Frankfurter at url.
 func NewRates(rates model.RatesRepository, core coremodel.CoreService, url string) *RatesService {
 	return &RatesService{rates: rates, core: core, url: url, http: &http.Client{Timeout: 20 * time.Second}}
 }
 
-// Rate is month's Rate: the stored one, or else fetched, and stored once the
-// month has ended.
-func (s *RatesService) Rate(ctx context.Context, month string) (model.RateJSON, error) {
-	rate, err := s.rates.Find(ctx, month)
+// Rate is month's stored Rate, or else fetched, and stored once the month has ended.
+func (s *RatesService) Rate(ctx context.Context, month string) mo.Result[model.RateJSON] {
+	rate, err := s.rates.Find(ctx, month).Get()
 	if err == nil {
-		return model.RateJSON{Month: rate.Month, Average: rate.Average, MonthEnd: rate.MonthEnd}, nil
+		return mo.Ok(model.RateJSON{Month: rate.Month, Average: rate.Average, MonthEnd: rate.MonthEnd})
 	}
 	if !errors.Is(err, coreutils.ErrNotFound) {
-		return model.RateJSON{}, err
+		return mo.Err[model.RateJSON](err)
 	}
 	today, err := s.core.Today(ctx)
 	if err != nil {
-		return model.RateJSON{}, err
+		return mo.Err[model.RateJSON](err)
 	}
 	ended := string(today) > utils.LastDay(month)
-	rate, err = s.fetch(ctx, month)
+	rate, err = s.fetch(ctx, month).Get()
 	if err != nil {
-		return model.RateJSON{}, fmt.Errorf("couldn't fetch %s's Rate from Frankfurter just now, try once more: %w", month, err)
+		return mo.Err[model.RateJSON](fmt.Errorf("couldn't fetch %s's Rate from Frankfurter just now, try once more: %w", month, err))
 	}
 	if ended {
-		if err := s.rates.Insert(ctx, rate); err != nil {
-			return model.RateJSON{}, err
+		if err := s.rates.Insert(ctx, rate).Error(); err != nil {
+			return mo.Err[model.RateJSON](err)
 		}
 	}
-	return model.RateJSON{Month: month, Average: rate.Average, MonthEnd: rate.MonthEnd, Provisional: !ended}, nil
+	return mo.Ok(model.RateJSON{Month: month, Average: rate.Average, MonthEnd: rate.MonthEnd, Provisional: !ended})
 }
 
-// fetch asks Frankfurter for month's daily rates of a peso in yen, and works
-// out its Rate: their average, and the last published Day's.
-func (s *RatesService) fetch(ctx context.Context, month string) (model.Rate, error) {
+// fetch works out month's Rate from Frankfurter's daily rates of a peso in yen.
+func (s *RatesService) fetch(ctx context.Context, month string) mo.Result[model.Rate] {
 	url := fmt.Sprintf("%s/v1/%s-01..%s?base=MXN&symbols=JPY", s.url, month, utils.LastDay(month))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return model.Rate{}, err
+		return mo.Err[model.Rate](err)
 	}
 	resp, err := s.http.Do(req)
 	if err != nil {
-		return model.Rate{}, err
+		return mo.Err[model.Rate](err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return model.Rate{}, fmt.Errorf("Frankfurter answered %s", resp.Status)
+		return mo.Err[model.Rate](fmt.Errorf("Frankfurter answered %s", resp.Status))
 	}
 	var body struct {
 		Rates map[string]map[string]float64 `json:"rates"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return model.Rate{}, err
+		return mo.Err[model.Rate](err)
 	}
 	days := make([]string, 0, len(body.Rates))
 	for day, r := range body.Rates {
@@ -89,21 +84,20 @@ func (s *RatesService) fetch(ctx context.Context, month string) (model.Rate, err
 		}
 	}
 	if len(days) == 0 {
-		return model.Rate{}, errors.New("Frankfurter published no rate for that month")
+		return mo.Err[model.Rate](errors.New("Frankfurter published no rate for that month"))
 	}
 	sort.Strings(days)
 	sum := 0.0
 	for _, day := range days {
 		sum += body.Rates[day]["JPY"]
 	}
-	return model.Rate{
+	return mo.Ok(model.Rate{
 		Month:    month,
 		Average:  math.Round(sum/float64(len(days))*10000) / 10000,
 		MonthEnd: body.Rates[days[len(days)-1]]["JPY"],
-	}, nil
+	})
 }
 
-// Tools are what the RatesService offers Connectors.
 func (s *RatesService) Tools() []coremodel.Tool {
 	return []coremodel.Tool{{
 		Name: "money_get_rate",
@@ -122,7 +116,7 @@ func (s *RatesService) Tools() []coremodel.Tool {
 			if !utils.IsMonth(args.Month) {
 				return nil, utils.Refusal{Message: "month must be YYYY-MM"}
 			}
-			return s.Rate(ctx, args.Month)
+			return s.Rate(ctx, args.Month).Get()
 		},
 	}}
 }

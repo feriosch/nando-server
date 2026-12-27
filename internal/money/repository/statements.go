@@ -5,6 +5,7 @@ import (
 	"errors"
 	"regexp"
 
+	"github.com/samber/mo"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -13,10 +14,7 @@ import (
 	"github.com/feriosch/nando-server/internal/money/model"
 )
 
-// NewStatements returns the StatementsRepository over the statements
-// collection in db, with a unique index on Account and period: one Statement
-// per Account and period.
-func NewStatements(ctx context.Context, db *mongo.Database) (model.StatementsRepository, error) {
+func NewStatements(ctx context.Context, db *mongo.Database) mo.Result[model.StatementsRepository] {
 	collection := db.Collection("statements")
 	_, err := collection.Indexes().CreateMany(ctx, []mongo.IndexModel{{
 		Keys:    bson.D{{Key: "accountId", Value: 1}, {Key: "from", Value: 1}, {Key: "to", Value: 1}},
@@ -24,18 +22,19 @@ func NewStatements(ctx context.Context, db *mongo.Database) (model.StatementsRep
 	}, {
 		Keys: bson.D{{Key: "transactions.id", Value: 1}},
 	}})
-	return statements{collection: collection}, err
+	if err != nil {
+		return mo.Err[model.StatementsRepository](err)
+	}
+	return mo.Ok[model.StatementsRepository](statements{collection: collection})
 }
 
-// statements is the statements collection.
 type statements struct {
 	collection *mongo.Collection
 }
 
-// withoutTransactions leaves a Statement's Transactions out of what is read.
 var withoutTransactions = bson.D{{Key: "transactions", Value: 0}}
 
-func (r statements) Save(ctx context.Context, s model.Statement) (model.Statement, error) {
+func (r statements) Save(ctx context.Context, s model.Statement) mo.Result[model.Statement] {
 	period := bson.D{{Key: "accountId", Value: s.AccountID}, {Key: "from", Value: s.From}, {Key: "to", Value: s.To}}
 	var old model.Statement
 	err := r.collection.FindOne(ctx, period, options.FindOne().SetProjection(bson.D{{Key: "_id", Value: 1}})).Decode(&old)
@@ -45,22 +44,30 @@ func (r statements) Save(ctx context.Context, s model.Statement) (model.Statemen
 	case errors.Is(err, mongo.ErrNoDocuments):
 		s.ID = bson.NewObjectID().Hex()
 	default:
-		return s, err
+		return mo.Err[model.Statement](err)
 	}
 	for i := range s.Transactions {
 		s.Transactions[i].ID = bson.NewObjectID().Hex()
 	}
-	_, err = r.collection.ReplaceOne(ctx, period, s, options.Replace().SetUpsert(true))
-	return s, err
+	if _, err := r.collection.ReplaceOne(ctx, period, s, options.Replace().SetUpsert(true)); err != nil {
+		return mo.Err[model.Statement](err)
+	}
+	return mo.Ok(s)
 }
 
-func (r statements) Find(ctx context.Context, id string) (model.Statement, error) {
+func (r statements) Find(ctx context.Context, id string) mo.Result[model.Statement] {
 	var s model.Statement
 	err := r.collection.FindOne(ctx, bson.D{{Key: "_id", Value: id}}).Decode(&s)
-	return s, utils.NotFound(err)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return mo.Err[model.Statement](utils.ErrNotFound)
+	}
+	if err != nil {
+		return mo.Err[model.Statement](err)
+	}
+	return mo.Ok(s)
 }
 
-func (r statements) ForAccount(ctx context.Context, accountID, fromDay, toDay string) ([]model.Statement, error) {
+func (r statements) ForAccount(ctx context.Context, accountID, fromDay, toDay string) mo.Result[[]model.Statement] {
 	filter := bson.D{{Key: "accountId", Value: accountID}}
 	if fromDay != "" {
 		filter = append(filter, bson.E{Key: "to", Value: bson.D{{Key: "$gte", Value: fromDay}}})
@@ -71,26 +78,35 @@ func (r statements) ForAccount(ctx context.Context, accountID, fromDay, toDay st
 	opts := options.Find().SetSort(bson.D{{Key: "from", Value: 1}}).SetProjection(withoutTransactions)
 	cursor, err := r.collection.Find(ctx, filter, opts)
 	if err != nil {
-		return nil, err
+		return mo.Err[[]model.Statement](err)
 	}
 	list := []model.Statement{}
-	return list, cursor.All(ctx, &list)
-}
-
-func (r statements) Delete(ctx context.Context, id string) error {
-	result, err := r.collection.DeleteOne(ctx, bson.D{{Key: "_id", Value: id}})
-	if err == nil && result.DeletedCount == 0 {
-		return utils.ErrNotFound
+	if err := cursor.All(ctx, &list); err != nil {
+		return mo.Err[[]model.Statement](err)
 	}
-	return err
+	return mo.Ok(list)
 }
 
-func (r statements) AccountHasStatements(ctx context.Context, accountID string) (bool, error) {
+func (r statements) Delete(ctx context.Context, id string) mo.Result[bool] {
+	res, err := r.collection.DeleteOne(ctx, bson.D{{Key: "_id", Value: id}})
+	if err != nil {
+		return mo.Err[bool](err)
+	}
+	if res.DeletedCount == 0 {
+		return mo.Err[bool](utils.ErrNotFound)
+	}
+	return mo.Ok(res.Acknowledged)
+}
+
+func (r statements) AccountHasStatements(ctx context.Context, accountID string) mo.Result[bool] {
 	n, err := r.collection.CountDocuments(ctx, bson.D{{Key: "accountId", Value: accountID}}, options.Count().SetLimit(1))
-	return n > 0, err
+	if err != nil {
+		return mo.Err[bool](err)
+	}
+	return mo.Ok(n > 0)
 }
 
-func (r statements) HasTransaction(ctx context.Context, accountID, exceptStatementID, day string, amount int64, rawText string) (bool, error) {
+func (r statements) HasTransaction(ctx context.Context, accountID, exceptStatementID, day string, amount int64, rawText string) mo.Result[bool] {
 	n, err := r.collection.CountDocuments(ctx, bson.D{
 		{Key: "accountId", Value: accountID},
 		{Key: "_id", Value: bson.D{{Key: "$ne", Value: exceptStatementID}}},
@@ -99,10 +115,13 @@ func (r statements) HasTransaction(ctx context.Context, accountID, exceptStateme
 			{Key: "duplicate", Value: bson.D{{Key: "$ne", Value: true}}},
 		}}}},
 	}, options.Count().SetLimit(1))
-	return n > 0, err
+	if err != nil {
+		return mo.Err[bool](err)
+	}
+	return mo.Ok(n > 0)
 }
 
-func (r statements) Transactions(ctx context.Context, f model.TransactionFilter) ([]model.FoundTransaction, error) {
+func (r statements) Transactions(ctx context.Context, f model.TransactionFilter) mo.Result[[]model.FoundTransaction] {
 	var match bson.D
 	if f.AccountID != "" {
 		match = append(match, bson.E{Key: "accountId", Value: f.AccountID})
@@ -125,15 +144,15 @@ func (r statements) Transactions(ctx context.Context, f model.TransactionFilter)
 			lines = append(lines, bson.E{Key: key, Value: value})
 		}
 	}
-	if f.Unconfirmed != nil {
-		if *f.Unconfirmed {
+	if unconfirmed, ok := f.Unconfirmed.Get(); ok {
+		if unconfirmed {
 			lines = append(lines, bson.E{Key: "transaction.unconfirmed", Value: true})
 		} else {
 			lines = append(lines, bson.E{Key: "transaction.unconfirmed", Value: bson.D{{Key: "$ne", Value: true}}})
 		}
 	}
-	if f.OneOff != nil {
-		if *f.OneOff {
+	if oneOff, ok := f.OneOff.Get(); ok {
+		if oneOff {
 			lines = append(lines, bson.E{Key: "transaction.oneOff", Value: true})
 		} else {
 			lines = append(lines, bson.E{Key: "transaction.oneOff", Value: bson.D{{Key: "$ne", Value: true}}})
@@ -163,13 +182,16 @@ func (r statements) Transactions(ctx context.Context, f model.TransactionFilter)
 	}
 	cursor, err := r.collection.Aggregate(ctx, pipeline)
 	if err != nil {
-		return nil, err
+		return mo.Err[[]model.FoundTransaction](err)
 	}
 	list := []model.FoundTransaction{}
-	return list, cursor.All(ctx, &list)
+	if err := cursor.All(ctx, &list); err != nil {
+		return mo.Err[[]model.FoundTransaction](err)
+	}
+	return mo.Ok(list)
 }
 
-func (r statements) Duplicates(ctx context.Context, accountID, exceptStatementID string) ([]model.FoundTransaction, error) {
+func (r statements) Duplicates(ctx context.Context, accountID, exceptStatementID string) mo.Result[[]model.FoundTransaction] {
 	cursor, err := r.collection.Aggregate(ctx, mongo.Pipeline{
 		bson.D{{Key: "$match", Value: bson.D{
 			{Key: "accountId", Value: accountID},
@@ -185,51 +207,61 @@ func (r statements) Duplicates(ctx context.Context, accountID, exceptStatementID
 		bson.D{{Key: "$sort", Value: bson.D{{Key: "statementId", Value: 1}}}},
 	})
 	if err != nil {
-		return nil, err
+		return mo.Err[[]model.FoundTransaction](err)
 	}
 	list := []model.FoundTransaction{}
-	return list, cursor.All(ctx, &list)
+	if err := cursor.All(ctx, &list); err != nil {
+		return mo.Err[[]model.FoundTransaction](err)
+	}
+	return mo.Ok(list)
 }
 
-func (r statements) Count(ctx context.Context, id string) error {
-	_, err := r.collection.UpdateOne(ctx, bson.D{{Key: "transactions.id", Value: id}},
+func (r statements) Count(ctx context.Context, id string) mo.Result[bool] {
+	res, err := r.collection.UpdateOne(ctx, bson.D{{Key: "transactions.id", Value: id}},
 		bson.D{{Key: "$unset", Value: bson.D{{Key: "transactions.$.duplicate", Value: ""}}}})
-	return err
+	if err != nil {
+		return mo.Err[bool](err)
+	}
+	return mo.Ok(res.Acknowledged)
 }
 
-func (r statements) MoveSubcategory(ctx context.Context, from, into, intoCategory string) error {
-	_, err := r.collection.UpdateMany(ctx, bson.D{{Key: "transactions.subcategoryId", Value: from}},
+func (r statements) MoveSubcategory(ctx context.Context, from, into, intoCategory string) mo.Result[bool] {
+	res, err := r.collection.UpdateMany(ctx, bson.D{{Key: "transactions.subcategoryId", Value: from}},
 		bson.D{{Key: "$set", Value: bson.D{
 			{Key: "transactions.$[t].subcategoryId", Value: into}, {Key: "transactions.$[t].category", Value: intoCategory},
 		}}},
 		options.UpdateMany().SetArrayFilters([]any{bson.D{{Key: "t.subcategoryId", Value: from}}}))
-	return err
+	if err != nil {
+		return mo.Err[bool](err)
+	}
+	return mo.Ok(res.Acknowledged)
 }
 
-// errorsIsNoDocuments is whether err is the driver's "no documents".
-func errorsIsNoDocuments(err error) bool {
-	return errors.Is(err, mongo.ErrNoDocuments)
-}
-
-func (r statements) FindTransaction(ctx context.Context, id string) (model.FoundTransaction, error) {
+func (r statements) FindTransaction(ctx context.Context, id string) mo.Result[model.FoundTransaction] {
 	var s model.Statement
 	err := r.collection.FindOne(ctx, bson.D{{Key: "transactions.id", Value: id}}).Decode(&s)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return mo.Err[model.FoundTransaction](utils.ErrNotFound)
+	}
 	if err != nil {
-		return model.FoundTransaction{}, utils.NotFound(err)
+		return mo.Err[model.FoundTransaction](err)
 	}
 	for _, t := range s.Transactions {
 		if t.ID == id {
-			return model.FoundTransaction{Transaction: t, StatementID: s.ID, AccountID: s.AccountID}, nil
+			return mo.Ok(model.FoundTransaction{Transaction: t, StatementID: s.ID, AccountID: s.AccountID})
 		}
 	}
-	return model.FoundTransaction{}, utils.ErrNotFound
+	return mo.Err[model.FoundTransaction](utils.ErrNotFound)
 }
 
-func (r statements) UpdateTransaction(ctx context.Context, t model.Transaction) error {
-	result, err := r.collection.UpdateOne(ctx, bson.D{{Key: "transactions.id", Value: t.ID}},
+func (r statements) UpdateTransaction(ctx context.Context, t model.Transaction) mo.Result[bool] {
+	res, err := r.collection.UpdateOne(ctx, bson.D{{Key: "transactions.id", Value: t.ID}},
 		bson.D{{Key: "$set", Value: bson.D{{Key: "transactions.$", Value: t}}}})
-	if err == nil && result.MatchedCount == 0 {
-		return utils.ErrNotFound
+	if err != nil {
+		return mo.Err[bool](err)
 	}
-	return err
+	if res.MatchedCount == 0 {
+		return mo.Err[bool](utils.ErrNotFound)
+	}
+	return mo.Ok(res.Acknowledged)
 }

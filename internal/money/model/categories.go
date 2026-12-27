@@ -1,19 +1,19 @@
 package model
 
-import "context"
+import (
+	"context"
 
-// Category is where an Expense or Income belongs, from one fixed list so
-// that months always compare (ADR 0014).
+	"github.com/samber/mo"
+)
+
+// Category is where an Expense or Income belongs, from one fixed list so that months always compare (ADR 0014).
 type Category struct {
-	// Key is how the Tools and the database name it; Name is how the Owner
-	// reads it.
-	Key  string
+	Key  string // as the Tools and the database name it
 	Name string
-	// Kind is the kind of Transaction it is for: Expense or Income.
 	Kind TransactionKind
 }
 
-// Categories are every Category, in the order they are shown.
+// Categories are in the order they are shown.
 var Categories = []Category{
 	{"rent", "Rent", Expense},
 	{"utilities", "Water, Gas & Electricity", Expense},
@@ -39,7 +39,6 @@ var Categories = []Category{
 	{"other_income", "Other income", Income},
 }
 
-// CategoryOf is the Category with key, and whether there is one.
 func CategoryOf(key string) (Category, bool) {
 	for _, c := range Categories {
 		if c.Key == key {
@@ -49,8 +48,7 @@ func CategoryOf(key string) (Category, bool) {
 	return Category{}, false
 }
 
-// Subcategory is a finer place inside a Category, which grows as needed, and
-// is Essential or Optional (ADR 0014).
+// Subcategory is a finer place inside a Category, Essential or Optional (ADR 0014).
 type Subcategory struct {
 	ID        string `bson:"_id"`
 	Category  string `bson:"category"`
@@ -58,29 +56,23 @@ type Subcategory struct {
 	Essential bool   `bson:"essential"`
 }
 
-// SubcategoriesRepository reads and writes the subcategories collection.
 type SubcategoriesRepository interface {
-	Insert(ctx context.Context, s Subcategory) (string, error)
-	// Find returns the Subcategory with id, or Core's utils.ErrNotFound.
-	Find(ctx context.Context, id string) (Subcategory, error)
-	// Named returns the Category's Subcategory called name, in any case, or
-	// Core's utils.ErrNotFound.
-	Named(ctx context.Context, category, name string) (Subcategory, error)
-	// List returns every Subcategory, by name.
-	List(ctx context.Context) ([]Subcategory, error)
-	Replace(ctx context.Context, s Subcategory) error
-	Delete(ctx context.Context, id string) error
+	Insert(ctx context.Context, s Subcategory) mo.Result[string]
+	Find(ctx context.Context, id string) mo.Result[Subcategory]
+	// Named is the Category's Subcategory called name, in any case.
+	Named(ctx context.Context, category, name string) mo.Result[Subcategory]
+	// List is by name.
+	List(ctx context.Context) mo.Result[[]Subcategory]
+	Replace(ctx context.Context, s Subcategory) mo.Result[bool]
+	Delete(ctx context.Context, id string) mo.Result[bool]
 }
 
-// MovesSubcategories is a repository whose documents point at Subcategories,
-// and moves them all from one to another.
+// MovesSubcategories is a repository whose documents point at Subcategories.
 type MovesSubcategories interface {
-	// MoveSubcategory points everything at Subcategory from at into, in
-	// intoCategory, instead.
-	MoveSubcategory(ctx context.Context, from, into, intoCategory string) error
+	// MoveSubcategory points everything at from at into, in intoCategory, instead.
+	MoveSubcategory(ctx context.Context, from, into, intoCategory string) mo.Result[bool]
 }
 
-// SubcategoryJSON is a Subcategory as the Tools answer it.
 type SubcategoryJSON struct {
 	ID        string `json:"id"`
 	Category  string `json:"category"`
@@ -88,7 +80,6 @@ type SubcategoryJSON struct {
 	Essential bool   `json:"essential"`
 }
 
-// CategoryJSON is a Category with its Subcategories, as the Tools answer it.
 type CategoryJSON struct {
 	Key           string            `json:"key"`
 	Name          string            `json:"name"`

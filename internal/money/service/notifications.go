@@ -12,17 +12,12 @@ import (
 	"github.com/feriosch/nando-server/internal/money/utils"
 )
 
-// notificationArea is the area of Money's Notifications, which Core sends in
-// the Money Assistant's chat.
 const notificationArea = "money"
 
-// reminderAgain is how many Days after its day a Statement Reminder is sent
-// again, while Statements are still missing.
+// reminderAgain is how many Days after its day a Statement Reminder is sent again.
 const reminderAgain = 3
 
-// NotificationsService is the Module's Notification provider: Statement
-// Reminders, and the asks for each Complete month's Monthly Review
-// (ADR 0014).
+// NotificationsService sends Statement Reminders and Monthly Review asks (ADR 0014).
 type NotificationsService struct {
 	settings   *SettingsService
 	accounts   model.AccountsRepository
@@ -30,26 +25,23 @@ type NotificationsService struct {
 	reviews    model.ReviewsRepository
 }
 
-// NewNotifications returns the NotificationsService.
 func NewNotifications(settings *SettingsService, accounts model.AccountsRepository, statements *StatementsService, reviews model.ReviewsRepository) *NotificationsService {
 	return &NotificationsService{settings: settings, accounts: accounts, statements: statements, reviews: reviews}
 }
 
-// DueNotifications returns, at the reminder time, the Statement Reminders due
-// and the asks for Monthly Reviews of months that became Complete. Its first
-// call ever sets the first month Reviews are asked for: the one before.
+// DueNotifications returns, at the reminder time, the Statement Reminders and Monthly Review asks due (info.md).
 func (s *NotificationsService) DueNotifications(ctx context.Context, slot time.Time) ([]coremodel.Notification, error) {
 	today := string(coremodel.DayOf(slot, slot.Location()))
 	thisMonth := utils.MonthOf(today)
-	from, err := s.reviews.From(ctx, utils.AddMonths(thisMonth, -1))
+	from, err := s.reviews.From(ctx, utils.AddMonths(thisMonth, -1)).Get()
 	if err != nil {
 		return nil, err
 	}
-	settings, err := s.settings.savedOrDefault(ctx)
+	settings, err := s.settings.savedOrDefault(ctx).Get()
 	if err != nil || !coreutils.IsAt(slot, settings.ReminderTime) {
 		return nil, err
 	}
-	accounts, err := s.accounts.List(ctx)
+	accounts, err := s.accounts.List(ctx).Get()
 	if err != nil {
 		return nil, err
 	}
@@ -68,23 +60,22 @@ func (s *NotificationsService) DueNotifications(ctx context.Context, slot time.T
 		}
 	}
 	for m := from; m < thisMonth; m = utils.AddMonths(m, 1) {
-		// Asked before today: done. Asked today: asked again, in case the
-		// tick is being retried, as Core sends each Notification ID once.
-		askedOn, err := s.reviews.Asked(ctx, m)
+		// Asked today: asked again, in case the tick is retried; Core sends each Notification ID once.
+		askedOn, err := s.reviews.Asked(ctx, m).Get()
 		if err != nil {
 			return nil, err
 		}
 		if askedOn != "" && askedOn != today {
 			continue
 		}
-		month, err := s.statements.Month(ctx, m)
+		month, err := s.statements.Month(ctx, m).Get()
 		if err != nil {
 			return nil, err
 		}
 		if !month.Complete || !tracked(accounts, m) {
 			continue
 		}
-		if err := s.reviews.Record(ctx, m, today); err != nil {
+		if err := s.reviews.Record(ctx, m, today).Error(); err != nil {
 			return nil, err
 		}
 		due = append(due, coremodel.Notification{
@@ -97,11 +88,7 @@ func (s *NotificationsService) DueNotifications(ctx context.Context, slot time.T
 	return due, nil
 }
 
-// reminder is group's Statement Reminder due today, if any: on its day, and
-// again reminderAgain Days later, while Statements of its Accounts are
-// missing. A month waits for the Statements reaching its end; an Account that
-// doesn't hold the month, for the cycle that closed the day before the
-// reminder's day.
+// reminder is group's Statement Reminder due today, if any (info.md).
 func (s *NotificationsService) reminder(ctx context.Context, group model.ReminderGroup, accounts map[string]model.Account, today string) (*coremodel.Notification, error) {
 	thisMonth := utils.MonthOf(today)
 	for _, base := range []string{thisMonth, utils.AddMonths(thisMonth, -1)} {
@@ -120,7 +107,7 @@ func (s *NotificationsService) reminder(ctx context.Context, group model.Reminde
 			if !a.HoldsMonth {
 				needed = utils.AddDays(day, -1)
 			}
-			reached, err := s.statements.reaches(ctx, a, needed)
+			reached, err := s.statements.reaches(ctx, a, needed).Get()
 			if err != nil {
 				return nil, err
 			}
@@ -152,7 +139,7 @@ func (s *NotificationsService) reminder(ctx context.Context, group model.Reminde
 	return nil, nil
 }
 
-// monthName is month as the Owner reads it, such as "October 2026".
+// monthName is month as the Owner reads it: "October 2026".
 func monthName(month string) string {
 	t, _ := time.Parse(utils.MonthLayout, month)
 	return t.Format("January 2006")
