@@ -496,6 +496,10 @@ _Avoid_: Chapter, unit, module
 A Lesson in which the Owner answered every question, whatever the score, or that they marked by tapping its circle on the Course's page. Tapping again undoes it. It stays completed when the Lesson later changes.
 _Avoid_: Tick (that is Cloud Scheduler's), Progress (that is a Song's), passed, learned
 
+**Completed Course**:
+A Course in which every Lesson that its page lists is completed. It is never stored, so a new Lesson makes the Course incomplete again.
+_Avoid_: Finished, passed, archived
+
 ## Identity
 
 **Passkey**:

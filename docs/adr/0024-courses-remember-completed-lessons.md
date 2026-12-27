@@ -7,6 +7,7 @@ The Owner's courses (ADR 0023) are static pages, so nothing records that a Lesso
 - **Only completion, in every Course.** Each Lesson on a Course's page gets a circle, filled once the Lesson is completed. Nando keeps the Course, the Lesson and when it was first completed; that date is not shown. Scores and missed questions are not sent.
 - **A Lesson completes by itself once every question in it has been answered**, whatever the score. Its puzzles and practice screens don't count.
 - **The Owner can also tap a circle** to complete a Lesson or undo it. That covers the Lessons done before this, and mistakes.
+- **A Course is completed while all its Lessons are.** The courses' home page marks it. The page works this out from the Lessons that the Course's page lists at that moment, and Nando keeps nothing about it. So a new Lesson makes the Course incomplete again by itself, and completing that Lesson marks it again.
 - **A changed Lesson stays completed.** Nando knows a Lesson by its Course's folder and its file name, so a Lesson's file is never renamed.
 - **An unfinished Lesson keeps its answers in that browser**, so a reload doesn't start it over. Once every question is answered it opens empty again, for practice.
 - **Signed out or offline, the browser keeps what changed** and sends it the next time a course page or Lesson opens with a Session. Every visitor sees the circles; without a Session theirs stay in their browser.
